@@ -1,7 +1,7 @@
 plugins { id 'com.android.library'; id 'expo-module-gradle-plugin' }
 group = 'expo.modules.mlkit'
 version = '1.0.0'
-android { namespace 'expo.modules.mlkit'; defaultConfig { minSdkVersion 24 } }
+android { namespace 'expo.modules.mlkit'; defaultConfig { minSdkVersion 24; versionCode 1; versionName '1.0.0' } }
 dependencies {
   implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
   implementation 'com.google.mlkit:barcode-scanning:17.3.0'
