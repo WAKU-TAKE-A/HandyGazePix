@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsc src/core/*.ts --module commonjs --target es2022 --moduleResolution node --outDir .test-build --skipLibCheck && node --test tests/core.test.cjs",
     "export:android": "expo export --platform android",
-    "postinstall": "node scripts/materialize-assets.mjs"
+    "postinstall": "node scripts/materialize-assets.mjs && node scripts/patch-onnxruntime.mjs"
   },
   "dependencies": {
     "@react-navigation/native": "^7.1.31",
