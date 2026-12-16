@@ -1,0 +1,64 @@
+{
+  "expo": {
+    "name": "HandyGazePix",
+    "slug": "handygazepix",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "カメラ機能を使用して画像を撮像します"
+      }
+    },
+    "android": {
+      "package": "com.wakutakea.handygazepix",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "検査画像を撮像します",
+          "enableMicrophonePermission": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "検査画像を選択します",
+          "cameraPermission": "検査画像を撮像します",
+          "microphonePermission": false
+        }
+      ],
+      "onnxruntime-react-native",
+      "react-native-zip-archive",
+      "expo-secure-store"
+    ],
+    "extra": {},
+    "runtimeVersion": {
+      "policy": "appVersion"
+    }
+  }
+}
