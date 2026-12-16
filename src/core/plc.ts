@@ -1,0 +1,5 @@
+export type PlcSeries='Q'|'iQ-R';
+const deviceCode=(d:string)=>({D:0xA8,M:0x90,X:0x9C,Y:0x9D,B:0xA0,W:0xB4,R:0xAF} as Record<string,number>)[d]??0xA8;
+export function buildMcRead(series:PlcSeries,device:string,address:number,count=1):Uint8Array{const frame=[0x50,0x00,0x00,0xFF,0xFF,0x03,0x00,0x0C,0x00,0x0A,0x00,0x01,0x04,address&255,(address>>8)&255,(address>>16)&255,deviceCode(device),count&255,(count>>8)&255];return new Uint8Array(frame)}
+export function buildMcWrite(series:PlcSeries,device:string,address:number,values:number[]):Uint8Array{const data:number[]=[];for(const v of values)data.push(v&255,(v>>8)&255);const len=12+data.length;return new Uint8Array([0x50,0x00,0x00,0xFF,0xFF,0x03,0x00,len&255,(len>>8)&255,0x0A,0x00,0x01,0x14,address&255,(address>>8)&255,(address>>16)&255,deviceCode(device),values.length&255,(values.length>>8)&255,...data])}
+export function parseMcResponse(bytes:Uint8Array){if(bytes.length<11)throw new Error('MC応答が短すぎます');const end=bytes[9]|(bytes[10]<<8);const values:number[]=[];for(let i=11;i+1<bytes.length;i+=2)values.push(bytes[i]|(bytes[i+1]<<8));return{endCode:end,values}}
