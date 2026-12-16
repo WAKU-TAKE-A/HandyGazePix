@@ -1,29 +1,32 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { Camera, useCameraDevice, useCameraPermission } from 'react-native-vision-camera';
-import * as DocumentPicker from 'expo-document-picker';
+import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Alert, Button, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
+import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, setDebugLogConfig } from './src/platform/logger';
 import { defaultJob, defaultSystem, uid } from './src/core/defaults';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
-import { exportPackage } from './src/core/package';
+import { exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
+import { collectUnits, validatePackage } from './src/core/validate';
+import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
+import { RoiEditor } from './src/ui/RoiEditor';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
-import { inspectNative, nativeCapabilities } from './src/platform/nativeAdapters';
+import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
 import { loadDefinitions, loadRuns, saveDefinitions, saveRun, writeTextFile } from './src/platform/storage';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
-  {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitId:'cap-back'})},
-  {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{minMean:20,maxMean:240}})},
+  {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:'撮像ユニット1_背面'})},
+  {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[{output:'mean',min:20,max:240}]})},
   {label:'エリア＋色',make:()=>({id:uid('unit'),name:'エリア色検査',kind:'inspection',inspectionType:'area-color',params:{}})},
-  {label:'ブロブ',make:()=>({id:uid('unit'),name:'ブロブ検査',kind:'inspection',inspectionType:'blob',params:{threshold:128,minCount:1}})},
+  {label:'ブロブ',make:()=>({id:uid('unit'),name:'ブロブ検査',kind:'inspection',inspectionType:'blob',params:{threshold:128},judgement:[{output:'count',min:1}]})},
   {label:'プロファイル',make:()=>({id:uid('unit'),name:'プロファイル検査',kind:'inspection',inspectionType:'profile',params:{direction:'x'}})},
   {label:'文字認識',make:()=>({id:uid('unit'),name:'文字認識',kind:'inspection',inspectionType:'ocr',method:'mlkit',params:{}})},
-  {label:'コード',make:()=>({id:uid('unit'),name:'コード読取',kind:'inspection',inspectionType:'barcode',method:'mlkit',params:{minCount:1}})},
-  {label:'アナログメーター',make:()=>({id:uid('unit'),name:'アナログメーター',kind:'inspection',inspectionType:'analog-meter',params:{centerX:160,centerY:120,startAngle:-120,endAngle:120,minValue:0,maxValue:100}})},
-  {label:'セグメンテーション',make:()=>({id:uid('unit'),name:'セグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:'',minArea:0}})},
-  {label:'姿勢検出',make:()=>({id:uid('unit'),name:'姿勢検出',kind:'inspection',inspectionType:'pose-mlkit',method:'mlkit',params:{minCount:1}})},
-  {label:'顔検出',make:()=>({id:uid('unit'),name:'顔検出',kind:'inspection',inspectionType:'face',method:'mlkit',params:{minCount:1}})},
+  {label:'コード',make:()=>({id:uid('unit'),name:'コード読取',kind:'inspection',inspectionType:'barcode',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
+  {label:'アナログメーター',make:()=>({id:uid('unit'),name:'アナログメーター',kind:'inspection',inspectionType:'analog-meter',params:{},judgement:[]})},
+  {label:'セグメンテーション',make:()=>({id:uid('unit'),name:'セグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:''},judgement:[]})},
+  {label:'姿勢検出',make:()=>({id:uid('unit'),name:'姿勢検出',kind:'inspection',inspectionType:'pose-mlkit',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
+  {label:'顔検出',make:()=>({id:uid('unit'),name:'顔検出',kind:'inspection',inspectionType:'face',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'ONNX',make:()=>({id:uid('unit'),name:'ONNX検査',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{modelUri:''}})},
   {label:'switch',make:()=>({id:uid('unit'),name:'分岐',kind:'switch',cases:[{id:uid('case'),label:'OK',condition:'true',units:[]},{id:uid('case'),label:'default',units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
@@ -31,14 +34,21 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'四則演算',make:()=>({id:uid('unit'),name:'四則演算',kind:'arithmetic',params:{expression:'job.NG数 = job.NG数 + 1'}})},
   {label:'通信',make:()=>({id:uid('unit'),name:'通信',kind:'communication',params:{protocol:'http',url:'http://127.0.0.1/',payload:'{}'}})},
   {label:'PLC',make:()=>({id:uid('unit'),name:'PLC',kind:'plc',params:{series:'Q',frame:'3E-binary',host:'192.168.0.10',port:5000,device:'D',address:100,operation:'read',pollIntervalMs:100,edge:'rising',handshake:false}})},
-  {label:'ジョブ呼出',make:()=>({id:uid('unit'),name:'ジョブ呼出',kind:'job-call',params:{jobId:'',maxDepth:10}})},
+  {label:'ジョブ呼出',make:()=>({id:uid('unit'),name:'ジョブ呼出',kind:'job-call',params:{jobName:'',maxDepth:10}})},
   {label:'break',make:()=>({id:uid('unit'),name:'break',kind:'break'})},
   {label:'continue',make:()=>({id:uid('unit'),name:'continue',kind:'continue'})},
   {label:'ジョブ終了',make:()=>({id:uid('unit'),name:'ジョブ終了',kind:'job-end',params:{judgement:'OK'}})},
 ];
 const sourceKinds:SourceKind[]=['phone-back','phone-front','usb-uvc','axis-vapix','onvif','image-file','folder'];
 
-export default function App(){
+class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
+  state={error:null as Error|null};
+  static getDerivedStateFromError(error:Error){return{error}}
+  componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
+  render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
+}
+export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
+function AppInner(){
   const [tab,setTab]=useState<'jobs'|'sources'|'run'|'logs'|'settings'>('jobs');
   const [system,setSystem]=useState<SystemDef>(defaultSystem);
   const [jobs,setJobs]=useState<Job[]>([defaultJob()]);
@@ -49,27 +59,32 @@ export default function App(){
   const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
   const [insertAt,setInsertAt]=useState<number|null>(null);
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
-  const cameraRef=useRef<Camera>(null);
-  const device=useCameraDevice(cameraPosition);
-  const {hasPermission,requestPermission}=useCameraPermission();
+  const cameraRef=useRef<CameraPanelHandle>(null);
+  const [hasPermission,setHasPermission]=useState(false);
+  const [nativeStates,setNativeStates]=useState(nativeModuleStates);
+  const [logText,setLogText]=useState('');
+  const [loggerInfo,setLoggerInfo]=useState(getLoggerInfo);
+  const [lastFrameUri,setLastFrameUri]=useState<string|undefined>(undefined);
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
-  const caps=useMemo(()=>nativeCapabilities(),[]);
 
-  useEffect(()=>{(async()=>{const saved=await loadDefinitions();if(saved){setSystem(saved.system);setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns())})()},[]);
-  useEffect(()=>{saveDefinitions(system,jobs).catch(()=>{})},[system,jobs]);
+  useEffect(()=>{logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
+  useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
+  const refreshLog=()=>{setLogText(readDebugLogText());setLoggerInfo(getLoggerInfo())};
 
   const updateJob=(next:Job)=>setJobs(prev=>prev.map(j=>j.id===next.id?next:j));
   const updateUnits=(units:FlowUnit[])=>updateJob({...job,units});
-  const capture=async(captureUnitId:string):Promise<FrameRef>=>{
-    const cap=system.captureUnits.find(c=>c.id===captureUnitId)??system.captureUnits[0];
-    const source=system.sources.find(s=>s.id===cap.sourceId)??system.sources[0];
+  const capture=async(captureUnitId:string,unit?:FlowUnit):Promise<FrameRef>=>{
+    const cap=system.captureUnits.find(c=>c.name===unit?.captureUnitName||c.id===captureUnitId)??system.captureUnits[0];
+    const source=system.sources.find(s=>s.id===cap.sourceId||s.name===cap.sourceName)??system.sources[0];
+    logDebug('info','camera','capture_start',{source:source.name,kind:source.kind,focusMode:cap.focusMode});
     if(source.kind==='phone-back'||source.kind==='phone-front'||source.kind==='usb-uvc'){
       const pos=source.kind==='phone-front'?'front':'back';setCameraPosition(pos);
-      if(!hasPermission)await requestPermission();
-      if(cap.focusMode==='center'&&cameraRef.current)await cameraRef.current.focus({x:200,y:200}).catch(()=>{});
-      const photo=await cameraRef.current?.takePhoto({flash:'off'});
-      if(photo)return{id:uid('frame'),sourceId:source.id,uri:`file://${photo.path}`,width:photo.width,height:photo.height,timestamp:new Date().toISOString(),orientation:0,mirrored:pos==='front'};
+      if(!hasPermission)await cameraRef.current?.requestPermission();
+      if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
+      const photo=await cameraRef.current?.takePhoto();
+      if(photo){setLastFrameUri(`file://${photo.path}`);return{id:uid('frame'),sourceId:source.id,uri:`file://${photo.path}`,width:photo.width,height:photo.height,timestamp:new Date().toISOString(),orientation:0,mirrored:pos==='front'}};
     }
+    logDebug('warn','camera','capture_fallback_demo',{source:source.name,kind:source.kind});
     return{id:uid('frame'),sourceId:source.id,uri:source.uri,width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()};
   };
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
@@ -77,21 +92,58 @@ export default function App(){
     wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
     communicate:(unit)=>communicate(unit),
     inspectNative,
-    onUnit:(r)=>setStatus(`${r.unitName}: ${r.judgement}`),
+    onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
+    onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission]);
 
   const run=async(simulation=false,count=1)=>{
-    try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setRuns(prev=>[r,...prev]);setStatus(`${r.jobName}: ${r.judgement}`);if(r.judgement==='BUSY')break}}
-    catch(e){Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
+    logDebug('info','job','run_start',{job:job.name,simulation,count});
+    try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setRuns(prev=>[r,...prev]);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
+    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
   };
   const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:'新規画像ソース',kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
   const exportCsv=async()=>{const uri=await writeTextFile(`inspection-log-${Date.now()}.csv`,runsToCsv(runs));Alert.alert('CSV出力',uri)};
-  const exportJob=async()=>{const bytes=exportPackage({kind:'job',version:1,payload:job});const uri=await writeTextFile(`${job.name}.json`,new TextDecoder().decode(bytes));Alert.alert('エクスポート',uri)};
-  const pickFile=async()=>{const r=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(!r.canceled)Alert.alert('ファイル選択',r.assets[0].name)};
+  const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await writeTextFile(`${job.name}.json`,new TextDecoder().decode(bytes));Alert.alert('エクスポート',uri)};
+  const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await writeTextFile('system.json',new TextDecoder().decode(bytes));Alert.alert('エクスポート',uri)};
+  const importFromFile=async()=>{
+    const DocumentPicker=loadNativeModule('document-picker');
+    if(!DocumentPicker){Alert.alert('インポート','DocumentPickerを読み込めませんでした');return}
+    const r=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});
+    if(r.canceled)return;
+    try{
+      const FileSystem=require('expo-file-system/legacy');
+      const b64=await FileSystem.readAsStringAsync(r.assets[0].uri,{encoding:FileSystem.EncodingType.Base64});
+      const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+      const pkg=importPackage(bytes);
+      const result=validatePackage(pkg,{system,jobs});
+      logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
+      if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
+      const notes=[...result.warnings,...result.needsReassign].map(e=>`${e.path}: ${e.message}`);
+      const doImport=()=>{
+        if(pkg.kind==='job'){
+          const imported=reassignIds(pkg.payload) as Job;
+          imported.name=uniqueJobName(imported.name,jobs.map(j=>j.name));
+          // Missing capture references are reassigned to the first capture unit.
+          const fix=(units:FlowUnit[])=>units.forEach(u=>{if(u.kind==='capture'&&!system.captureUnits.some(c=>c.name===u.captureUnitName||c.id===u.captureUnitId)){u.captureUnitName=system.captureUnits[0]?.name;u.captureUnitId=system.captureUnits[0]?.id}fix(u.body??[]);(u.cases??[]).forEach(c=>fix(c.units))});
+          fix(imported.units);
+          setJobs([...jobs,imported]);setJobId(imported.id);
+          Alert.alert('インポート完了',`ジョブ「${imported.name}」を追加しました`);
+        }else if(pkg.kind==='system'){
+          setSystem(reassignIds(pkg.payload) as SystemDef);
+          Alert.alert('インポート完了','システム定義を置き換えました');
+        }else{
+          Alert.alert('インポート','unitsパッケージの取り込みは未対応です');
+        }
+      };
+      if(notes.length)Alert.alert('警告があります',notes.join('\n'),[{text:'やめる',style:'cancel'},{text:'取り込む',onPress:doImport}]);
+      else doImport();
+    }catch(e){logDebug('error','job','import_failed',{error:e});Alert.alert('インポート失敗',e instanceof Error?e.message:String(e))}
+  };
+  const pickFile=async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}const r=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(!r.canceled)Alert.alert('ファイル選択',r.assets[0].name)};
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>Vision Inspection</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>setTab(t)} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
+    <View style={styles.tabs}>{(['jobs','sources','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <ScrollView horizontal>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
@@ -110,13 +162,18 @@ export default function App(){
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}>
-            <Text style={styles.label}>ユニット名</Text><TextInput style={styles.input} value={unit.name} onChangeText={name=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,name}:u))}/>
-            <Text style={styles.label}>パラメータJSON</Text><TextInput style={[styles.input,styles.multiline]} multiline value={JSON.stringify(unit.params??{},null,2)} onChangeText={text=>{try{updateUnits(job.units.map(u=>u.id===unit.id?{...u,params:JSON.parse(text)}:u))}catch{}}}/>
-            {unit.kind==='capture'&&<ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,captureUnitId:c.id}:u))}><Text>{c.name}</Text></Pressable>)}</ScrollView>}
+            <UnitSettingsEditor unit={unit} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+              if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
+                const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
+                updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
+              }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
+            }}/>
+            {unit.kind==='inspection'&&<RoiEditor rois={unit.rois??[]} imageWidth={320} imageHeight={240} imageUri={lastFrameUri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>}
+            {unit.kind==='capture'&&<ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,captureUnitId:c.id,captureUnitName:c.name}:u))}><Text>{c.name}</Text></Pressable>)}</ScrollView>}
           </View>}
           <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>
         </View>)}
-        <Button title="ジョブをエクスポート" onPress={exportJob}/>
+        <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
@@ -131,8 +188,8 @@ export default function App(){
         </View>)}
       </>}
       {tab==='run'&&<>
-        <View style={styles.cameraBox}>{device&&hasPermission?<Camera ref={cameraRef} style={StyleSheet.absoluteFill} device={device} isActive photo/>:<View style={styles.center}><Text>カメラ権限またはデバイスがありません</Text><Button title="権限を許可" onPress={requestPermission}/></View>}</View>
-        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>cameraRef.current?.focus({x:200,y:200})}/></View>
+        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
+        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/></View>
         <Text style={styles.section}>{job.name}</Text>
         <Button title="1回実行" onPress={()=>run(false,1)}/>
         <Button title="規定回数実行（5回）" onPress={()=>run(false,5)}/>
@@ -140,13 +197,28 @@ export default function App(){
         <Button title="途中終了" onPress={()=>setStatus('途中終了要求')}/>
       </>}
       {tab==='logs'&&<>
+        <Text style={styles.section}>デバッグログ</Text>
+        <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
+        {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
+        <Text>上限: 1ファイル{Math.round(loggerInfo.maxFileBytes/1024)}KiB × {loggerInfo.generations}世代 / 現在: {loggerInfo.files.map(f=>`${f.name} ${Math.round(f.size/1024)}KiB`).join(', ')||'なし'}</Text>
+        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/></View>
+        <Text selectable style={styles.logText}>{logText||'「再読込」で表示します'}</Text>
+        <Text style={styles.section}>実行ログ</Text>
         <Button title="CSV出力" onPress={exportCsv}/>
         {runs.map(r=><View key={r.runId} style={styles.card}><Text style={styles.cardTitle}>{r.jobName}: {r.judgement}</Text><Text>{r.startedAt}</Text>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</View>)}
       </>}
       {tab==='settings'&&<>
         <View style={styles.row}><Text>バックグラウンドでも実行する</Text><Switch value={system.backgroundExecution} onValueChange={backgroundExecution=>setSystem({...system,backgroundExecution})}/></View>
-        <Text style={styles.section}>ネイティブ機能</Text><Text>{JSON.stringify(caps,null,2)}</Text>
-        <Button title="ファイル／モデルを選択" onPress={pickFile}/>
+        <Text style={styles.section}>デバッグログ</Text>
+        <Text style={styles.label}>1ファイル上限（KiB、64〜16384）</Text>
+        <TextInput key={`logkib-${system.debugLog?.maxFileKiB??1024}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.maxFileKiB??1024)} onEndEditing={e=>{const kib=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(kib)||kib<=0)return;const applied=setDebugLogConfig({maxFileBytes:kib*1024});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
+        <Text style={styles.label}>世代数（1〜50）</Text>
+        <TextInput key={`loggen-${system.debugLog?.generations??10}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.generations??10)} onEndEditing={e=>{const gen=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(gen)||gen<=0)return;const applied=setDebugLogConfig({generations:gen});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
+        <Text>合計上限は約{Math.round((system.debugLog?.maxFileKiB??1024)*(system.debugLog?.generations??10)/1024)}MiB。世代数を減らすと古い世代は削除されます。</Text>
+        <Text style={styles.section}>ネイティブモジュール（個別読み込み確認）</Text>
+        <Text>起動時には読み込みません。1つずつ確認すると、落ちるモジュールを特定できます。</Text>
+        {NATIVE_MODULE_NAMES.map(name=><View key={name} style={styles.row}><Text>{name}: {nativeStates[name]}</Text><Button title="読み込む" onPress={()=>{checkNativeModule(name);setNativeStates(nativeModuleStates())}}/></View>)}
+        <Button title="システムをエクスポート" onPress={exportSystem}/><Button title="ファイル／モデルを選択" onPress={pickFile}/>
         <Text>preview APK＋OTA運用。JS/TS変更はOTA、ネイティブ変更時はAPK再ビルド。</Text>
       </>}
     </ScrollView>
@@ -162,5 +234,5 @@ const styles=StyleSheet.create({
  plus:{alignItems:'center',padding:8},chip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:8,marginRight:8},chipActive:{backgroundColor:'#90caf9'},
  detail:{backgroundColor:'#eef4fa',padding:12,borderRadius:12},section:{fontSize:20,fontWeight:'700',marginTop:12},row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  cameraBox:{height:360,backgroundColor:'#111',borderRadius:16,overflow:'hidden'},center:{flex:1,alignItems:'center',justifyContent:'center',gap:12},
- modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'}
+ modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'},logText:{fontSize:11,backgroundColor:'white',borderRadius:8,padding:8}
 });

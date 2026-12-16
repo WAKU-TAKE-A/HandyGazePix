@@ -44,3 +44,6 @@ yarn-error.*
 
 .test-build/
 dist-check/
+
+# PNG assets are materialized from assets-src/*.b64 on install
+assets/*.png

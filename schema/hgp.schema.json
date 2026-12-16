@@ -1,0 +1,1559 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "handygazepix/hgp.schema.json",
+  "title": "HandyGazePix システム・ジョブ定義",
+  "description": "AIエージェント向け契約。システム・ジョブ・ユニットはこのスキーマに従うJSONで表す。未知キーは警告（無視）、型・範囲違反と参照切れはエラー。ユニット名は1ジョブ内でユニーク、式はユニット名で参照する（例: 濃淡検査.判定 = OK）。",
+  "x-schemaVersion": 1,
+  "x-unitTypes": [
+    {
+      "kind": "capture",
+      "label": "撮像",
+      "implemented": "js",
+      "note": "captureUnitIdでシステム登録の撮像ユニットを指定する。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "frameId",
+          "label": "フレームID",
+          "type": "string"
+        },
+        {
+          "key": "sourceId",
+          "label": "ソースID",
+          "type": "string"
+        },
+        {
+          "key": "width",
+          "label": "幅",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "uri",
+          "label": "画像URI",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "label": "検査",
+      "implemented": "js",
+      "note": "inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。",
+      "params": [],
+      "outputs": []
+    },
+    {
+      "kind": "switch",
+      "label": "分岐",
+      "implemented": "js",
+      "note": "cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "case",
+          "label": "選択ケース",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "repeat",
+      "label": "繰り返し",
+      "implemented": "js",
+      "note": "body配列のユニット列を繰り返す。",
+      "params": [
+        {
+          "key": "count",
+          "label": "回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 0,
+          "max": 100000,
+          "default": 3
+        },
+        {
+          "key": "maxCount",
+          "label": "最大回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 0,
+          "max": 100000,
+          "default": 100
+        },
+        {
+          "key": "timeoutSeconds",
+          "label": "タイムアウト",
+          "type": "number",
+          "effect": "control",
+          "min": 0,
+          "default": 60,
+          "unit": "s"
+        },
+        {
+          "key": "until",
+          "label": "終了条件式",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "成立したら繰り返しを抜ける式"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "timeout",
+          "label": "タイムアウト",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "kind": "break",
+      "label": "break",
+      "implemented": "js",
+      "params": [],
+      "outputs": []
+    },
+    {
+      "kind": "continue",
+      "label": "continue",
+      "implemented": "js",
+      "params": [],
+      "outputs": []
+    },
+    {
+      "kind": "wait",
+      "label": "手動待機",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "message",
+          "label": "表示文",
+          "type": "string",
+          "effect": "control",
+          "default": "ステップ2"
+        },
+        {
+          "key": "timeoutSeconds",
+          "label": "タイムアウト（0で無効）",
+          "type": "number",
+          "effect": "control",
+          "min": 0,
+          "default": 0,
+          "unit": "s"
+        },
+        {
+          "key": "timeoutAction",
+          "label": "タイムアウト時の動作",
+          "type": "enum",
+          "options": [
+            "ng-next",
+            "abort"
+          ],
+          "effect": "control",
+          "default": "ng-next"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "action",
+          "label": "操作",
+          "type": "string"
+        },
+        {
+          "key": "reason",
+          "label": "理由",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "arithmetic",
+      "label": "四則演算",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "expression",
+          "label": "代入式（複数行可）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: job.NG数 = job.NG数 + 1"
+        }
+      ],
+      "outputs": []
+    },
+    {
+      "kind": "job-call",
+      "label": "ジョブ呼出",
+      "implemented": "js",
+      "note": "params.jobNameで呼出先ジョブ名を指定する（旧jobIdも読む）。連鎖時にユニット名衝突をチェックする。",
+      "params": [
+        {
+          "key": "jobName",
+          "label": "呼出先ジョブ名",
+          "type": "string",
+          "effect": "control",
+          "default": ""
+        },
+        {
+          "key": "maxDepth",
+          "label": "深さ上限",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 100,
+          "default": 10
+        }
+      ],
+      "outputs": [
+        {
+          "key": "judgement",
+          "label": "呼出先判定",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "job-end",
+      "label": "ジョブ終了",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "judgement",
+          "label": "終了判定",
+          "type": "enum",
+          "options": [
+            "OK",
+            "NG"
+          ],
+          "effect": "control",
+          "default": "OK"
+        }
+      ],
+      "outputs": []
+    },
+    {
+      "kind": "communication",
+      "label": "通信",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "protocol",
+          "label": "プロトコル",
+          "type": "enum",
+          "options": [
+            "http",
+            "tcp",
+            "udp",
+            "mqtt"
+          ],
+          "effect": "communication",
+          "default": "http"
+        },
+        {
+          "key": "url",
+          "label": "URL（http/mqtt）",
+          "type": "string",
+          "effect": "communication",
+          "default": ""
+        },
+        {
+          "key": "host",
+          "label": "ホスト（tcp/udp）",
+          "type": "string",
+          "effect": "communication",
+          "default": ""
+        },
+        {
+          "key": "port",
+          "label": "ポート（tcp/udp）",
+          "type": "integer",
+          "effect": "communication",
+          "min": 1,
+          "max": 65535
+        },
+        {
+          "key": "topic",
+          "label": "トピック（mqtt）",
+          "type": "string",
+          "effect": "communication",
+          "default": "inspection/result"
+        },
+        {
+          "key": "method",
+          "label": "HTTPメソッド",
+          "type": "enum",
+          "options": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ],
+          "effect": "communication",
+          "default": "POST"
+        },
+        {
+          "key": "payload",
+          "label": "送信データ",
+          "type": "string",
+          "effect": "communication",
+          "default": "{}"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "sent",
+          "label": "送信完了",
+          "type": "boolean"
+        },
+        {
+          "key": "status",
+          "label": "HTTPステータス",
+          "type": "integer"
+        },
+        {
+          "key": "ok",
+          "label": "HTTP成功",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "kind": "plc",
+      "label": "PLC（三菱MC）",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "series",
+          "label": "シリーズ",
+          "type": "enum",
+          "options": [
+            "Q",
+            "iQ-R"
+          ],
+          "effect": "communication",
+          "default": "Q"
+        },
+        {
+          "key": "frame",
+          "label": "フレーム",
+          "type": "enum",
+          "options": [
+            "3E-binary",
+            "4E-binary",
+            "3E-ascii",
+            "4E-ascii"
+          ],
+          "effect": "communication",
+          "default": "3E-binary",
+          "description": "現在は3Eバイナリのみ実装"
+        },
+        {
+          "key": "host",
+          "label": "ホスト",
+          "type": "string",
+          "effect": "communication",
+          "default": "192.168.0.10"
+        },
+        {
+          "key": "port",
+          "label": "ポート",
+          "type": "integer",
+          "effect": "communication",
+          "min": 1,
+          "max": 65535,
+          "default": 5000
+        },
+        {
+          "key": "device",
+          "label": "デバイス",
+          "type": "string",
+          "effect": "communication",
+          "default": "D"
+        },
+        {
+          "key": "address",
+          "label": "アドレス",
+          "type": "integer",
+          "effect": "communication",
+          "min": 0,
+          "default": 100
+        },
+        {
+          "key": "operation",
+          "label": "操作",
+          "type": "enum",
+          "options": [
+            "read",
+            "write"
+          ],
+          "effect": "communication",
+          "default": "read"
+        },
+        {
+          "key": "count",
+          "label": "点数",
+          "type": "integer",
+          "effect": "communication",
+          "min": 1,
+          "max": 960,
+          "default": 1
+        },
+        {
+          "key": "value",
+          "label": "書込値",
+          "type": "integer",
+          "effect": "communication",
+          "default": 0
+        }
+      ],
+      "outputs": [
+        {
+          "key": "endCode",
+          "label": "終了コード",
+          "type": "integer"
+        },
+        {
+          "key": "values",
+          "label": "読出値一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "gray",
+      "label": "濃淡検査",
+      "implemented": "js",
+      "params": [],
+      "outputs": [
+        {
+          "key": "mean",
+          "label": "平均濃淡",
+          "type": "number"
+        },
+        {
+          "key": "min",
+          "label": "最小濃淡",
+          "type": "number"
+        },
+        {
+          "key": "max",
+          "label": "最大濃淡",
+          "type": "number"
+        },
+        {
+          "key": "count",
+          "label": "画素数",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "平均R",
+          "type": "number"
+        },
+        {
+          "key": "meanG",
+          "label": "平均G",
+          "type": "number"
+        },
+        {
+          "key": "meanB",
+          "label": "平均B",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "area-color",
+      "label": "エリア＋色",
+      "implemented": "js",
+      "note": "濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "mean",
+          "label": "平均濃淡",
+          "type": "number"
+        },
+        {
+          "key": "min",
+          "label": "最小濃淡",
+          "type": "number"
+        },
+        {
+          "key": "max",
+          "label": "最大濃淡",
+          "type": "number"
+        },
+        {
+          "key": "count",
+          "label": "画素数",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "平均R",
+          "type": "number"
+        },
+        {
+          "key": "meanG",
+          "label": "平均G",
+          "type": "number"
+        },
+        {
+          "key": "meanB",
+          "label": "平均B",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "blob",
+      "label": "ブロブ",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "threshold",
+          "label": "2値化しきい値",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128,
+          "description": "この値以下の画素をブロブとして数える"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "ブロブ数",
+          "type": "integer"
+        },
+        {
+          "key": "area",
+          "label": "最大ブロブ面積",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "centroidX",
+          "label": "重心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centroidY",
+          "label": "重心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "blobs",
+          "label": "ブロブ一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "profile",
+      "label": "プロファイル",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "direction",
+          "label": "投影方向",
+          "type": "enum",
+          "options": [
+            "x",
+            "y"
+          ],
+          "effect": "processing",
+          "default": "x"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "edgePosition",
+          "label": "エッジ位置",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "edgeWidth",
+          "label": "エッジ幅",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "peak",
+          "label": "ピーク値",
+          "type": "number"
+        },
+        {
+          "key": "valley",
+          "label": "谷値",
+          "type": "number"
+        },
+        {
+          "key": "mean",
+          "label": "平均",
+          "type": "number"
+        },
+        {
+          "key": "min",
+          "label": "最小",
+          "type": "number"
+        },
+        {
+          "key": "max",
+          "label": "最大",
+          "type": "number"
+        },
+        {
+          "key": "profile",
+          "label": "プロファイル点列",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "matching-ncc",
+      "label": "形状マッチング（NCC）",
+      "implemented": "partial",
+      "note": "テンプレート画像の登録は未実装。現在はデモ画像との照合。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "score",
+          "label": "相関スコア",
+          "type": "number"
+        },
+        {
+          "key": "x",
+          "label": "位置X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "位置Y",
+          "type": "number",
+          "unit": "px"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "ocr",
+      "label": "文字認識",
+      "implemented": "native",
+      "note": "ML Kit（日本語）を使用。methodはmlkit。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "text",
+          "label": "認識文字列",
+          "type": "string"
+        },
+        {
+          "key": "count",
+          "label": "テキストブロック数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "barcode",
+      "label": "コード読取",
+      "implemented": "native",
+      "note": "ML Kitバーコードスキャンを使用。methodはmlkit。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "読取数",
+          "type": "integer"
+        },
+        {
+          "key": "values",
+          "label": "読取値一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "object-mlkit",
+      "label": "物体検出（ML Kit）",
+      "implemented": "native",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "検出数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "pose-mlkit",
+      "label": "姿勢検出（ML Kit）",
+      "implemented": "native",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "ランドマーク数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "face",
+      "label": "顔検出",
+      "implemented": "native",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "顔数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "analog-meter",
+      "label": "アナログメーター",
+      "implemented": "unimplemented",
+      "note": "処理は未実装。実行するとcount:0が返る。中心・角度パラメータは将来用で現在は効かないため定義しない。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "検出数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "onnx-detection",
+      "label": "ONNX物体検出",
+      "implemented": "partial",
+      "note": "モデルの読み込み確認まで。前処理・後処理契約はモデル登録時に検証する。",
+      "params": [
+        {
+          "key": "modelUri",
+          "label": "モデルURI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "key": "modelLoaded",
+          "label": "モデル読込",
+          "type": "boolean"
+        },
+        {
+          "key": "inputs",
+          "label": "入力名一覧",
+          "type": "array"
+        },
+        {
+          "key": "outputs",
+          "label": "出力名一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "onnx-segmentation",
+      "label": "セグメンテーション",
+      "implemented": "partial",
+      "note": "モデルの読み込み確認まで。マスク面積判定は未実装。",
+      "params": [
+        {
+          "key": "modelUri",
+          "label": "モデルURI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "key": "modelLoaded",
+          "label": "モデル読込",
+          "type": "boolean"
+        },
+        {
+          "key": "inputs",
+          "label": "入力名一覧",
+          "type": "array"
+        },
+        {
+          "key": "outputs",
+          "label": "出力名一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "onnx-classification",
+      "label": "ONNX分類",
+      "implemented": "partial",
+      "note": "モデルの読み込み確認まで。",
+      "params": [
+        {
+          "key": "modelUri",
+          "label": "モデルURI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "key": "modelLoaded",
+          "label": "モデル読込",
+          "type": "boolean"
+        },
+        {
+          "key": "inputs",
+          "label": "入力名一覧",
+          "type": "array"
+        },
+        {
+          "key": "outputs",
+          "label": "出力名一覧",
+          "type": "array"
+        }
+      ]
+    }
+  ],
+  "x-preprocessTypes": [
+    {
+      "type": "blur",
+      "label": "ぼかし",
+      "params": [
+        {
+          "key": "radius",
+          "label": "半径",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 50,
+          "default": 2,
+          "unit": "px"
+        }
+      ]
+    },
+    {
+      "type": "smoothed-difference",
+      "label": "平滑化差分",
+      "params": [
+        {
+          "key": "smallRadius",
+          "label": "小半径",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 50,
+          "default": 1,
+          "unit": "px"
+        },
+        {
+          "key": "largeRadius",
+          "label": "大半径",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 5,
+          "unit": "px"
+        },
+        {
+          "key": "offset",
+          "label": "オフセット",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        }
+      ]
+    },
+    {
+      "type": "threshold",
+      "label": "2値化",
+      "params": [
+        {
+          "key": "threshold",
+          "label": "しきい値",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        }
+      ]
+    },
+    {
+      "type": "adaptive-threshold",
+      "label": "適応的2値化",
+      "params": [
+        {
+          "key": "threshold",
+          "label": "しきい値",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        }
+      ]
+    },
+    {
+      "type": "invert",
+      "label": "反転",
+      "params": []
+    },
+    {
+      "type": "contrast",
+      "label": "コントラスト",
+      "params": [
+        {
+          "key": "factor",
+          "label": "係数",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 10,
+          "default": 1.2
+        }
+      ]
+    },
+    {
+      "type": "edge",
+      "label": "エッジ抽出",
+      "params": []
+    },
+    {
+      "type": "lens-distortion",
+      "label": "レンズ歪み補正",
+      "params": [
+        {
+          "key": "amount",
+          "label": "補正量",
+          "type": "number",
+          "effect": "processing",
+          "min": -100,
+          "max": 100,
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type": "color-extract",
+      "label": "色抽出",
+      "params": [
+        {
+          "key": "hue",
+          "label": "色相",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 360,
+          "default": 0
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$",
+      "description": "半角英数・日本語・アンダースコアのみ。全角英数・半角カタカナ禁止。"
+    },
+    "roi": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "shape",
+        "x",
+        "y",
+        "width",
+        "height",
+        "maskMode"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "shape": {
+          "enum": [
+            "rect",
+            "rotated-rect",
+            "circle",
+            "polygon",
+            "annulus",
+            "free",
+            "line"
+          ]
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "angle": {
+          "type": "number",
+          "description": "rotated-rectの回転角（度、中心まわり）"
+        },
+        "lineWidth": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "lineの太さ（px）"
+        },
+        "innerRadius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "maskMode": {
+          "enum": [
+            "inside",
+            "outside"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "preprocessStep": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "blur",
+            "smoothed-difference",
+            "threshold",
+            "adaptive-threshold",
+            "invert",
+            "contrast",
+            "edge",
+            "lens-distortion",
+            "color-extract"
+          ]
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "種別ごとのパラメータはx-preprocessTypes参照"
+        }
+      },
+      "additionalProperties": true
+    },
+    "judgementCondition": {
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはx-unitTypesのoutputsに定義されたキー。",
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "equals": {
+          "type": [
+            "number",
+            "string",
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "variable": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "scope",
+        "type",
+        "initial"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "scope": {
+          "enum": [
+            "job",
+            "system"
+          ]
+        },
+        "type": {
+          "enum": [
+            "number",
+            "string",
+            "boolean",
+            "datetime"
+          ]
+        },
+        "initial": {
+          "type": "array",
+          "description": "初期値。変数は基本的に配列として扱い、単一値は要素1つ。"
+        },
+        "persist": {
+          "type": "boolean"
+        },
+        "keepPrevious": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "imageSource": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "kind": {
+          "enum": [
+            "phone-front",
+            "phone-back",
+            "usb-uvc",
+            "axis-vapix",
+            "onvif",
+            "image-file",
+            "folder"
+          ]
+        },
+        "uri": {
+          "type": "string"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "usernameRef": {
+          "type": "string",
+          "description": "認証情報への参照名。パスワード自体は含めない。"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "captureUnit": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "sourceId",
+        "focusMode"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "sourceName": {
+          "$ref": "#/$defs/name"
+        },
+        "focusMode": {
+          "enum": [
+            "tap",
+            "center",
+            "continuous",
+            "manual-distance"
+          ]
+        },
+        "manualFocusDistanceCm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "preprocess": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/preprocessStep"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "unit": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name",
+          "description": "1ジョブ内でユニーク。式はこの名前で参照する。"
+        },
+        "kind": {
+          "enum": [
+            "capture",
+            "inspection",
+            "switch",
+            "repeat",
+            "break",
+            "continue",
+            "wait",
+            "arithmetic",
+            "job-call",
+            "job-end",
+            "communication",
+            "plc"
+          ]
+        },
+        "inspectionType": {
+          "enum": [
+            "gray",
+            "area-color",
+            "blob",
+            "profile",
+            "matching-ncc",
+            "ocr",
+            "barcode",
+            "object-mlkit",
+            "pose-mlkit",
+            "face",
+            "analog-meter",
+            "onnx-detection",
+            "onnx-segmentation",
+            "onnx-classification"
+          ]
+        },
+        "method": {
+          "enum": [
+            "mlkit",
+            "rf-detr",
+            "yolox",
+            "opencv",
+            "js"
+          ]
+        },
+        "captureUnitId": {
+          "type": "string"
+        },
+        "captureUnitName": {
+          "$ref": "#/$defs/name",
+          "description": "撮像ユニット名での参照（推奨）"
+        },
+        "rois": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roi"
+          }
+        },
+        "preprocess": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/preprocessStep"
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "種別ごとのパラメータはx-unitTypes参照。未知キーは警告で無視される。"
+        },
+        "judgement": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/judgementCondition"
+          }
+        },
+        "judgementExpression": {
+          "type": "string",
+          "description": "任意の追加判定式。出力キーをそのまま参照できる（例: count >= 1）。"
+        },
+        "cases": {
+          "type": "array",
+          "description": "switch用。conditionの無いケースがdefault。",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "units"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "condition": {
+                "type": "string"
+              },
+              "units": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/unit"
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          },
+          "description": "repeat用ユニット列"
+        }
+      },
+      "additionalProperties": true
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "units",
+        "finalJudgementExpression"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
+        },
+        "finalJudgementExpression": {
+          "type": "string",
+          "description": "例: 濃淡検査.判定 = OK and ブロブ検査.判定 = OK"
+        },
+        "imageSave": {
+          "enum": [
+            "OK",
+            "NG",
+            "all",
+            "none"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "system": {
+      "type": "object",
+      "required": [
+        "sources",
+        "captureUnits"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/imageSource"
+          }
+        },
+        "captureUnits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/captureUnit"
+          }
+        },
+        "rois": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roi"
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
+        },
+        "backgroundExecution": {
+          "type": "boolean",
+          "default": false
+        },
+        "debugLog": {
+          "type": "object",
+          "properties": {
+            "maxFileKiB": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 16384,
+              "default": 1024
+            },
+            "generations": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "format",
+        "schemaVersion",
+        "kind",
+        "payload"
+      ],
+      "properties": {
+        "format": {
+          "const": "handygazepix"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "job",
+            "units",
+            "system"
+          ]
+        },
+        "exportedAt": {
+          "type": "string"
+        },
+        "payload": {
+          "description": "kindに応じてjob / unit配列 / system"
+        },
+        "assets": {
+          "type": "object",
+          "description": "アセットがある場合はzip化し、manifest.jsonとassets/に分ける"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/package"
+    },
+    {
+      "$ref": "#/$defs/job"
+    },
+    {
+      "$ref": "#/$defs/system"
+    }
+  ]
+}

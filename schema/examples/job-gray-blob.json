@@ -1,0 +1,31 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 1,
+  "kind": "job",
+  "payload": {
+    "id": "job-example",
+    "name": "外観検査_例",
+    "version": 1,
+    "imageSave": "NG",
+    "finalJudgementExpression": "濃淡検査.判定 = OK and ブロブ検査.判定 = OK",
+    "variables": [
+      { "id": "var-ng", "name": "NG数", "scope": "job", "type": "number", "initial": [0] }
+    ],
+    "units": [
+      { "id": "u-capture", "name": "撮像", "kind": "capture", "captureUnitName": "撮像ユニット1_背面" },
+      {
+        "id": "u-gray", "name": "濃淡検査", "kind": "inspection", "inspectionType": "gray",
+        "rois": [{ "id": "roi-gray", "name": "ROI", "shape": "rect", "x": 40, "y": 30, "width": 240, "height": 180, "maskMode": "inside" }],
+        "preprocess": [{ "id": "pre-diff", "type": "smoothed-difference", "params": { "smallRadius": 1, "largeRadius": 5, "offset": 128 } }],
+        "params": {},
+        "judgement": [{ "output": "mean", "min": 20, "max": 240 }]
+      },
+      {
+        "id": "u-blob", "name": "ブロブ検査", "kind": "inspection", "inspectionType": "blob",
+        "params": { "threshold": 100 },
+        "judgement": [{ "output": "count", "min": 1 }, { "output": "area", "min": 50 }]
+      },
+      { "id": "u-wait", "name": "確認待ち", "kind": "wait", "params": { "message": "ステップ2: 対象を確認してください", "timeoutSeconds": 0, "timeoutAction": "ng-next" } }
+    ]
+  }
+}
