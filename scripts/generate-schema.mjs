@@ -1,0 +1,212 @@
+// Generates schema/hgp.schema.json from src/core/unitCatalog.ts, the single
+// source of truth. Run: npm run generate:schema
+import { execSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+
+execSync(
+  'npx tsc src/core/unitCatalog.ts --module commonjs --target es2022 --moduleResolution node --outDir .test-build --skipLibCheck',
+  { stdio: 'inherit' },
+);
+const require = createRequire(import.meta.url);
+const { INSPECTION_TYPES, UNIT_KINDS, PREPROCESS_TYPES } = require('../.test-build/unitCatalog.js');
+
+const NAME_PATTERN = '^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$';
+
+function unitTypeExtension(t) {
+  return {
+    kind: t.kind,
+    ...(t.inspectionType ? { inspectionType: t.inspectionType } : {}),
+    label: t.label,
+    implemented: t.implemented,
+    ...(t.note ? { note: t.note } : {}),
+    params: t.params,
+    outputs: t.outputs,
+  };
+}
+
+const schema = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'handygazepix/hgp.schema.json',
+  title: 'HandyGazePix システム・ジョブ定義',
+  description:
+    'AIエージェント向け契約。システム・ジョブ・ユニットはこのスキーマに従うJSONで表す。' +
+    '未知キーは警告（無視）、型・範囲違反と参照切れはエラー。' +
+    'ユニット名は1ジョブ内でユニーク、式はユニット名で参照する（例: 濃淡検査.判定 = OK）。',
+  'x-schemaVersion': 1,
+  'x-unitTypes': [...UNIT_KINDS, ...INSPECTION_TYPES].map(unitTypeExtension),
+  'x-preprocessTypes': PREPROCESS_TYPES,
+  $defs: {
+    name: { type: 'string', pattern: NAME_PATTERN, description: '半角英数・日本語・アンダースコアのみ。全角英数・半角カタカナ禁止。' },
+    roi: {
+      type: 'object',
+      required: ['id', 'name', 'shape', 'x', 'y', 'width', 'height', 'maskMode'],
+      properties: {
+        id: { type: 'string' },
+        name: { $ref: '#/$defs/name' },
+        shape: { enum: ['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line'] },
+        x: { type: 'number' }, y: { type: 'number' },
+        width: { type: 'number', exclusiveMinimum: 0 },
+        height: { type: 'number', exclusiveMinimum: 0 },
+        points: { type: 'array', items: { type: 'object', required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } } } },
+        angle: { type: 'number', description: 'rotated-rectの回転角（度、中心まわり）' },
+        lineWidth: { type: 'number', exclusiveMinimum: 0, description: 'lineの太さ（px）' },
+        innerRadius: { type: 'number', minimum: 0, maximum: 1 },
+        maskMode: { enum: ['inside', 'outside'] },
+      },
+      additionalProperties: true,
+    },
+    preprocessStep: {
+      type: 'object',
+      required: ['id', 'type', 'params'],
+      properties: {
+        id: { type: 'string' },
+        type: { enum: PREPROCESS_TYPES.map((t) => t.type) },
+        params: { type: 'object', additionalProperties: true, description: '種別ごとのパラメータはx-preprocessTypes参照' },
+      },
+      additionalProperties: true,
+    },
+    judgementCondition: {
+      type: 'object',
+      required: ['output'],
+      description: '出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはx-unitTypesのoutputsに定義されたキー。',
+      properties: {
+        output: { type: 'string' },
+        min: { type: 'number' },
+        max: { type: 'number' },
+        equals: { type: ['number', 'string', 'boolean', 'null'] },
+      },
+      additionalProperties: true,
+    },
+    variable: {
+      type: 'object',
+      required: ['id', 'name', 'scope', 'type', 'initial'],
+      properties: {
+        id: { type: 'string' },
+        name: { $ref: '#/$defs/name' },
+        scope: { enum: ['job', 'system'] },
+        type: { enum: ['number', 'string', 'boolean', 'datetime'] },
+        initial: { type: 'array', description: '初期値。変数は基本的に配列として扱い、単一値は要素1つ。' },
+        persist: { type: 'boolean' },
+        keepPrevious: { type: 'boolean' },
+      },
+      additionalProperties: true,
+    },
+    imageSource: {
+      type: 'object',
+      required: ['id', 'name', 'kind'],
+      properties: {
+        id: { type: 'string' },
+        name: { $ref: '#/$defs/name' },
+        kind: { enum: ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'] },
+        uri: { type: 'string' },
+        deviceId: { type: 'string' },
+        usernameRef: { type: 'string', description: '認証情報への参照名。パスワード自体は含めない。' },
+        capabilities: { type: 'array', items: { type: 'string' } },
+      },
+      additionalProperties: true,
+    },
+    captureUnit: {
+      type: 'object',
+      required: ['id', 'name', 'sourceId', 'focusMode'],
+      properties: {
+        id: { type: 'string' },
+        name: { $ref: '#/$defs/name' },
+        sourceId: { type: 'string' },
+        sourceName: { $ref: '#/$defs/name' },
+        focusMode: { enum: ['tap', 'center', 'continuous', 'manual-distance'] },
+        manualFocusDistanceCm: { type: 'number', minimum: 0 },
+        preprocess: { type: 'array', items: { $ref: '#/$defs/preprocessStep' } },
+      },
+      additionalProperties: true,
+    },
+    unit: {
+      type: 'object',
+      required: ['id', 'name', 'kind'],
+      properties: {
+        id: { type: 'string' },
+        name: { $ref: '#/$defs/name', description: '1ジョブ内でユニーク。式はこの名前で参照する。' },
+        kind: { enum: UNIT_KINDS.map((t) => t.kind) },
+        inspectionType: { enum: INSPECTION_TYPES.map((t) => t.inspectionType) },
+        method: { enum: ['mlkit', 'rf-detr', 'yolox', 'opencv', 'js'] },
+        captureUnitId: { type: 'string' },
+        captureUnitName: { $ref: '#/$defs/name', description: '撮像ユニット名での参照（推奨）' },
+        rois: { type: 'array', items: { $ref: '#/$defs/roi' } },
+        preprocess: { type: 'array', items: { $ref: '#/$defs/preprocessStep' } },
+        params: { type: 'object', additionalProperties: true, description: '種別ごとのパラメータはx-unitTypes参照。未知キーは警告で無視される。' },
+        judgement: { type: 'array', items: { $ref: '#/$defs/judgementCondition' } },
+        judgementExpression: { type: 'string', description: '任意の追加判定式。出力キーをそのまま参照できる（例: count >= 1）。' },
+        cases: {
+          type: 'array',
+          description: 'switch用。conditionの無いケースがdefault。',
+          items: {
+            type: 'object',
+            required: ['id', 'label', 'units'],
+            properties: {
+              id: { type: 'string' },
+              label: { type: 'string' },
+              condition: { type: 'string' },
+              units: { type: 'array', items: { $ref: '#/$defs/unit' } },
+            },
+            additionalProperties: true,
+          },
+        },
+        body: { type: 'array', items: { $ref: '#/$defs/unit' }, description: 'repeat用ユニット列' },
+      },
+      additionalProperties: true,
+    },
+    job: {
+      type: 'object',
+      required: ['id', 'name', 'units', 'finalJudgementExpression'],
+      properties: {
+        id: { type: 'string' },
+        name: { $ref: '#/$defs/name' },
+        version: { type: 'integer', minimum: 1 },
+        units: { type: 'array', items: { $ref: '#/$defs/unit' } },
+        variables: { type: 'array', items: { $ref: '#/$defs/variable' } },
+        finalJudgementExpression: { type: 'string', description: '例: 濃淡検査.判定 = OK and ブロブ検査.判定 = OK' },
+        imageSave: { enum: ['OK', 'NG', 'all', 'none'] },
+      },
+      additionalProperties: true,
+    },
+    system: {
+      type: 'object',
+      required: ['sources', 'captureUnits'],
+      properties: {
+        version: { type: 'integer', minimum: 1 },
+        sources: { type: 'array', items: { $ref: '#/$defs/imageSource' } },
+        captureUnits: { type: 'array', items: { $ref: '#/$defs/captureUnit' } },
+        rois: { type: 'array', items: { $ref: '#/$defs/roi' } },
+        variables: { type: 'array', items: { $ref: '#/$defs/variable' } },
+        backgroundExecution: { type: 'boolean', default: false },
+        debugLog: {
+          type: 'object',
+          properties: {
+            maxFileKiB: { type: 'integer', minimum: 64, maximum: 16384, default: 1024 },
+            generations: { type: 'integer', minimum: 1, maximum: 50, default: 10 },
+          },
+          additionalProperties: true,
+        },
+      },
+      additionalProperties: true,
+    },
+    package: {
+      type: 'object',
+      required: ['format', 'schemaVersion', 'kind', 'payload'],
+      properties: {
+        format: { const: 'handygazepix' },
+        schemaVersion: { type: 'integer', minimum: 1 },
+        kind: { enum: ['job', 'units', 'system'] },
+        exportedAt: { type: 'string' },
+        payload: { description: 'kindに応じてjob / unit配列 / system' },
+        assets: { type: 'object', description: 'アセットがある場合はzip化し、manifest.jsonとassets/に分ける' },
+      },
+      additionalProperties: true,
+    },
+  },
+  oneOf: [{ $ref: '#/$defs/package' }, { $ref: '#/$defs/job' }, { $ref: '#/$defs/system' }],
+};
+
+mkdirSync('schema', { recursive: true });
+writeFileSync('schema/hgp.schema.json', `${JSON.stringify(schema, null, 2)}\n`);
+console.log('wrote schema/hgp.schema.json');

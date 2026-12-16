@@ -11,3 +11,95 @@ test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJo
 test('mc protocol',()=>{assert.equal(buildMcRead('Q','D',100,1)[0],0x50);assert.deepEqual(parseMcResponse(new Uint8Array([0xd0,0,0,255,255,3,0,4,0,0,0,34,0])).values,[34])});
 const {FolderCursor}=require('../.test-build/folder.js');
 test('folder cursor session reset',()=>{const c=new FolderCursor();const files=[{path:'b.jpg',size:1,modified:2},{path:'a.jpg',size:1,modified:1}];c.beginSession(files);assert.equal(c.next(files).path,'a.jpg');assert.equal(c.next(files).path,'b.jpg');assert.equal(c.next(files),null);c.beginSession(files);assert.equal(c.next(files).path,'a.jpg')});
+const {DEBUG_LOG_MAX_FILE_BYTES,DEBUG_LOG_GENERATIONS,debugLogFileName,shouldRotateDebugLog,formatDebugRecord,normalizeDebugLogConfig}=require('../.test-build/debugLog.js');
+test('debug log rotation policy',()=>{
+  assert.equal(DEBUG_LOG_MAX_FILE_BYTES,1024*1024);
+  assert.equal(DEBUG_LOG_GENERATIONS,10);
+  assert.equal(debugLogFileName(0),'app.log');
+  assert.equal(debugLogFileName(9),'app.9.log');
+  assert.equal(shouldRotateDebugLog(0,10),false);
+  assert.equal(shouldRotateDebugLog(DEBUG_LOG_MAX_FILE_BYTES-5,5),false);
+  assert.equal(shouldRotateDebugLog(DEBUG_LOG_MAX_FILE_BYTES-5,6),true);
+});
+test('debug log record format and redaction',()=>{
+  const line=formatDebugRecord({ts:'2026-12-17T00:00:00.000Z',session:'s1',level:'info',category:'native',message:'load_start:opencv',data:{password:'x',nested:{token:'y'},ok:1}});
+  const rec=JSON.parse(line);
+  assert.equal(rec.category,'native');
+  assert.equal(rec.data.password,'[redacted]');
+  assert.equal(rec.data.nested.token,'[redacted]');
+  assert.equal(rec.data.ok,1);
+  const big=formatDebugRecord({ts:'t',session:'s',level:'error',category:'job',message:'m'.repeat(20000),data:{blob:'x'.repeat(20000)}});
+  assert.ok(Buffer.byteLength(big)<=8192+1);
+  JSON.parse(big);
+});
+
+test('debug log config normalization',()=>{
+  assert.deepEqual(normalizeDebugLogConfig(null),{maxFileBytes:1024*1024,generations:10});
+  assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:1024,generations:0}),{maxFileBytes:64*1024,generations:1});
+  assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:999*1024*1024,generations:999}),{maxFileBytes:16*1024*1024,generations:50});
+  assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:512*1024,generations:3}),{maxFileBytes:512*1024,generations:3});
+});
+const {validateJob,validatePackage,isValidName}=require('../.test-build/validate.js');
+const {makePackage,exportPackage,importPackage,reassignIds,uniqueJobName}=require('../.test-build/package.js');
+const {defaultSystem:defSys,defaultJob:defJob}=require('../.test-build/defaults.js');
+test('default job and system validate clean',()=>{
+  const r=validateJob(defJob(),{system:defSys(),jobs:[defJob()]});
+  assert.deepEqual(r.errors,[]);
+});
+test('validation: unknown key warns, range and duplicate name error',()=>{
+  const job=defJob();
+  job.units[2].params={threshold:300,unknownKey:1};
+  job.units.push({...job.units[1]});
+  const r=validateJob(job,{system:defSys(),jobs:[job]});
+  assert.ok(r.warnings.some(w=>w.code==='unknown-key'));
+  assert.ok(r.errors.some(e=>/しきい値/.test(e.message)));
+  assert.ok(r.errors.some(e=>e.code==='duplicate-name'));
+});
+test('name rules',()=>{
+  assert.equal(isValidName('濃淡検査_1'),true);
+  assert.equal(isValidName('USB Web'),false);
+  assert.equal(isValidName('ＵＳＢ'),false);
+  assert.equal(isValidName('ｶﾀｶﾅ'),false);
+  assert.equal(isValidName('a-b'),false);
+});
+test('judgement list and expression',async()=>{
+  const system=defSys();const job=defJob();job.units=job.units.filter(u=>u.kind!=='wait');
+  job.units[2].judgement=[{output:'count',min:99}];
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'NG');
+  assert.ok(JSON.stringify(r.units[2].outputs.judgementReasons).includes('count'));
+});
+test('package roundtrip and id reassignment rewrites references',()=>{
+  const pkg=makePackage('job',defJob());
+  const back=importPackage(exportPackage(pkg));
+  assert.equal(back.format,'handygazepix');
+  assert.equal(back.schemaVersion,1);
+  const copy=reassignIds(defJob());
+  assert.notEqual(copy.id,defJob().id);
+  assert.equal(uniqueJobName('外観検査',['外観検査','外観検査_2']),'外観検査_3');
+  const vr=validatePackage(pkg,{system:defSys(),jobs:[]});
+  assert.deepEqual(vr.errors,[]);
+});
+test('job-call chain collision is an error',async()=>{
+  const system=defSys();
+  const inner={id:'job-inner',name:'内側ジョブ',version:1,imageSave:'none',finalJudgementExpression:'true',variables:[],units:[{id:'u1',name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[]}]};
+  const outer=defJob();outer.units=[{id:'u-call',name:'呼出',kind:'job-call',params:{jobName:'内側ジョブ'}},{id:'u-gray2',name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[]}];
+  outer.finalJudgementExpression='true';
+  const vr=validateJob(outer,{system,jobs:[outer,inner]});
+  assert.ok(vr.errors.some(e=>e.code==='chain-collision'));
+});
+const {pointInRoi,roiPixels}=require('../.test-build/image.js');
+test('roi shapes: rotated rect, freehand polygon, line',()=>{
+  const rr={id:'r',name:'R',shape:'rotated-rect',x:40,y:90,width:100,height:20,angle:90,maskMode:'inside'};
+  assert.equal(pointInRoi(90,50,rr),true);   // rotated: long axis vertical
+  assert.equal(pointInRoi(140,100,rr),false);
+  const free={id:'f',name:'F',shape:'free',x:0,y:0,width:100,height:100,points:[{x:10,y:10},{x:90,y:10},{x:90,y:90},{x:10,y:90}],maskMode:'inside'};
+  assert.equal(pointInRoi(50,50,free),true);
+  assert.equal(pointInRoi(5,5,free),false);
+  const line={id:'l',name:'L',shape:'line',x:0,y:0,width:100,height:100,points:[{x:10,y:50},{x:90,y:50}],lineWidth:6,maskMode:'inside'};
+  assert.equal(pointInRoi(50,52,line),true);
+  assert.equal(pointInRoi(50,60,line),false);
+  const im={width:200,height:200,data:new Uint8ClampedArray(200*200*4)};
+  assert.ok(roiPixels(im,rr).length>1000);
+});

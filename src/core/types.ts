@@ -4,14 +4,15 @@ export type Value = Scalar | Scalar[] | Record<string, unknown> | unknown[];
 export type SourceKind = 'phone-front' | 'phone-back' | 'usb-uvc' | 'axis-vapix' | 'onvif' | 'image-file' | 'folder';
 export type FocusMode = 'tap' | 'center' | 'continuous' | 'manual-distance';
 export interface ImageSource { id:string; name:string; kind:SourceKind; uri?:string; deviceId?:string; usernameRef?:string; capabilities:string[]; }
-export interface CaptureUnit { id:string; name:string; sourceId:string; focusMode:FocusMode; manualFocusDistanceCm?:number; preprocess:PreprocessStep[]; }
-export interface Roi { id:string; name:string; shape:'rect'|'circle'|'polygon'|'annulus'|'free'; x:number; y:number; width:number; height:number; points?:{x:number;y:number}[]; innerRadius?:number; maskMode:'inside'|'outside'; }
+export interface CaptureUnit { id:string; name:string; sourceId:string; sourceName?:string; focusMode:FocusMode; manualFocusDistanceCm?:number; preprocess:PreprocessStep[]; }
+export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; }
 export interface PreprocessStep { id:string; type:string; params:Record<string,number|string|boolean>; }
 export type UnitKind = 'capture'|'inspection'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
-export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; inspectionType?:string; method?:string; rois?:Roi[]; preprocess?:PreprocessStep[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
+export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }
+export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; captureUnitName?:string; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; preprocess?:PreprocessStep[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
-export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; variables:VariableDef[]; backgroundExecution:boolean; }
+export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; variables:VariableDef[]; backgroundExecution:boolean; debugLog?:{maxFileKiB:number; generations:number}; }
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; }

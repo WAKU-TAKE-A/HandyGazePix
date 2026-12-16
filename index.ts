@@ -1,8 +1,11 @@
 import { registerRootComponent } from 'expo';
 
+// Logger first: importing it writes the js_entry boot record and installs
+// global error handlers before App (and anything it pulls in) is evaluated.
+// Native modules are not loaded here; see src/platform/nativeAdapters.ts.
+import { logDebug } from './src/platform/logger';
 import App from './App';
 
-// registerRootComponent calls AppRegistry.registerComponent('main', () => App);
-// It also ensures that whether you load the app in Expo Go or in a native build,
-// the environment is set up appropriately
+logDebug('info', 'boot', 'app_import_ok');
 registerRootComponent(App);
+logDebug('info', 'boot', 'root_registered');
