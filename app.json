@@ -56,9 +56,17 @@
       "react-native-zip-archive",
       "expo-secure-store"
     ],
-    "extra": {},
+    "extra": {
+      "eas": {
+        "projectId": "320d1100-65c8-4f1d-aab7-4ccfe42ab067"
+      }
+    },
     "runtimeVersion": {
       "policy": "appVersion"
+    },
+    "owner": "waku-take-a",
+    "updates": {
+      "url": "https://u.expo.dev/320d1100-65c8-4f1d-aab7-4ccfe42ab067"
     }
   }
 }
