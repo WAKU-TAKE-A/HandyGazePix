@@ -1,0 +1,12 @@
+import * as FileSystem from 'expo-file-system/legacy';
+import * as SQLite from 'expo-sqlite';
+import type { Job, RunResult, SystemDef } from '../core/types';
+const root=()=>`${FileSystem.documentDirectory}vision-inspection/`;
+async function ensure(){await FileSystem.makeDirectoryAsync(root(),{intermediates:true}).catch(()=>{})}
+export async function saveDefinitions(system:SystemDef,jobs:Job[]){await ensure();await FileSystem.writeAsStringAsync(`${root()}definitions.json`,JSON.stringify({version:1,system,jobs},null,2))}
+export async function loadDefinitions():Promise<{system:SystemDef;jobs:Job[]}|null>{try{const s=await FileSystem.readAsStringAsync(`${root()}definitions.json`);return JSON.parse(s)}catch{return null}}
+let dbPromise:Promise<SQLite.SQLiteDatabase>|null=null;
+async function db(){if(!dbPromise)dbPromise=(async()=>{const d=await SQLite.openDatabaseAsync('vision-inspection.db');await d.execAsync(`CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY,job_id TEXT,job_name TEXT,judgement TEXT,started_at TEXT,finished_at TEXT,simulation INTEGER,json TEXT);CREATE TABLE IF NOT EXISTS outputs(run_id TEXT,unit_name TEXT,output_name TEXT,value TEXT);CREATE TABLE IF NOT EXISTS details(run_id TEXT,unit_name TEXT,output_name TEXT,json TEXT);CREATE TABLE IF NOT EXISTS consumed(source_id TEXT,path TEXT,size INTEGER,modified INTEGER,PRIMARY KEY(source_id,path,size,modified));`);return d})();return dbPromise}
+export async function saveRun(run:RunResult){const d=await db();await d.runAsync('INSERT OR REPLACE INTO runs VALUES(?,?,?,?,?,?,?,?)',run.runId,run.jobId,run.jobName,run.judgement,run.startedAt,run.finishedAt,run.simulation?1:0,JSON.stringify(run));for(const u of run.units)for(const [k,v] of Object.entries(u.outputs)){if(v===null||['number','string','boolean'].includes(typeof v))await d.runAsync('INSERT INTO outputs VALUES(?,?,?,?)',run.runId,u.unitName,k,String(v));else await d.runAsync('INSERT INTO details VALUES(?,?,?,?)',run.runId,u.unitName,k,JSON.stringify(v))}}
+export async function loadRuns():Promise<RunResult[]>{try{const d=await db();const rows=await d.getAllAsync<{json:string}>('SELECT json FROM runs ORDER BY started_at DESC LIMIT 200');return rows.map(r=>JSON.parse(r.json))}catch{return[]}}
+export async function writeTextFile(name:string,content:string){await ensure();const uri=`${root()}${name}`;await FileSystem.writeAsStringAsync(uri,content);return uri}
