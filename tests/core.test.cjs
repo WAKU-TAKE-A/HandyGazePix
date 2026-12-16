@@ -1,0 +1,13 @@
+const test=require('node:test'); const assert=require('node:assert/strict');
+const {ExpressionEvaluator}=require('../.test-build/expression.js');
+const {demoRaster,applyPreprocess,blobs,profile}=require('../.test-build/image.js');
+const {ExecutionEngine}=require('../.test-build/engine.js');
+const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
+const {runsToCsv}=require('../.test-build/log.js');
+const {buildMcRead,parseMcResponse}=require('../.test-build/plc.js');
+test('expression',()=>{const e=new ExpressionEvaluator(n=>({'job.NG数':2,'検査.判定':'OK'})[n]);assert.equal(e.evaluate('job.NG数 + 3 * 4'),14);assert.equal(e.evaluate('検査.判定 = OK'),true)});
+test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{smallRadius:1,largeRadius:5,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
+test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJob();job.units=job.units.filter(u=>u.kind!=='wait');const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});const r=await engine.run(job.id,true);assert.equal(r.judgement,'OK');assert.match(runsToCsv([r]),/濃淡検査\.判定/)});
+test('mc protocol',()=>{assert.equal(buildMcRead('Q','D',100,1)[0],0x50);assert.deepEqual(parseMcResponse(new Uint8Array([0xd0,0,0,255,255,3,0,4,0,0,0,34,0])).values,[34])});
+const {FolderCursor}=require('../.test-build/folder.js');
+test('folder cursor session reset',()=>{const c=new FolderCursor();const files=[{path:'b.jpg',size:1,modified:2},{path:'a.jpg',size:1,modified:1}];c.beginSession(files);assert.equal(c.next(files).path,'a.jpg');assert.equal(c.next(files).path,'b.jpg');assert.equal(c.next(files),null);c.beginSession(files);assert.equal(c.next(files).path,'a.jpg')});
