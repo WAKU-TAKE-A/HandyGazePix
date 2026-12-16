@@ -55,3 +55,5 @@ npx expo start --dev-client
 - ジョブ連鎖エラー/深さ上限: 子ジョブNGとして呼び出し元へ戻り、続きを実行
 - ログ保持: 90日または500MB、保存画像2GBを目安に古いものから削除
 - CSV列: ユニットID＋出力名で同名衝突を回避し、ジョブ版ハッシュを記録
+
+PNGアセットは `assets-src/*.png.b64` として保持し、`npm install` 時のpostinstallで `assets/*.png` へ復元します。
