@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.15';
+const JS_BUILD='2026-12-17.16';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -128,8 +128,10 @@ function AppInner(){
     await addMaster(a.uri,a.width,a.height,'file','画像ファイル');
   };
   const addMasterFromCapture=async()=>{
-    if(!lastFrameUri){Alert.alert('マスター画像','先にジョブを実行して撮像してください');return}
-    await addMaster(lastFrameUri,lastFrameSize.width,lastFrameSize.height,'capture',cameraPosition==='back'?'スマホ背面カメラ':'スマホ前面カメラ');
+    const photo=await cameraRef.current?.takePhoto();
+    if(!photo){Alert.alert('マスター画像','実行タブでカメラを表示してから撮像してください');return}
+    setLastFrameUri(photo.path);setLastFrameSize({width:photo.width,height:photo.height});
+    await addMaster(photo.path,photo.width,photo.height,'capture',cameraPosition==='back'?'スマホ背面カメラ':'スマホ前面カメラ');
   };
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(runs),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
@@ -231,7 +233,7 @@ function AppInner(){
       </>}
       {tab==='run'&&<>
         <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
-        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/></View>
+        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
         <Text style={styles.section}>{job.name}</Text>
         <Button title="1回実行" onPress={()=>run(false,1)}/>
         <Button title="規定回数実行（5回）" onPress={()=>run(false,5)}/>
