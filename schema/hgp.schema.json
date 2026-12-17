@@ -2075,6 +2075,13 @@
             "$ref": "#/$defs/roi"
           }
         },
+        "roiRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "description": "システム共通ROIへの名前参照。参照先を直すと全ユニットに効く。個別設定はroisに実体を持つ。"
+        },
         "masterImageId": {
           "type": "string"
         },

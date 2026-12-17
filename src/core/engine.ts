@@ -63,7 +63,7 @@ export class ExecutionEngine{
   if(typeof o.count==='number'&&p.minCount!==undefined&&o.count<Number(p.minCount))reasons.push('countが旧判定下限未満です');
   if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
- private async inspect(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{const frame=ctx.currentFrame;if(!frame)throw new Error('撮像画像がありません');const native=await this.hooks.inspectNative?.(unit,frame);if(native)return native;let roi=unit.rois?.[0];let source=frame.raster;
+ private async inspect(rawUnit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{const frame=ctx.currentFrame;if(!frame)throw new Error('撮像画像がありません');const refs=(rawUnit.roiRefs??[]).map(n=>this.system.rois.find(r=>r.name===n)).filter((r):r is Roi=>Boolean(r));const unit:FlowUnit={...rawUnit,rois:[...refs,...(rawUnit.rois??[])]};const native=await this.hooks.inspectNative?.(unit,frame);if(native)return native;let roi=unit.rois?.[0];let source=frame.raster;
   if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;if(roi&&(region.offsetX||region.offsetY))roi={...roi,x:roi.x-region.offsetX,y:roi.y-region.offsetY,points:roi.points?.map(pt=>({x:pt.x-region.offsetX,y:pt.y-region.offsetY}))}}}
   const raster=applyPreprocess(source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480)),unit.preprocess);const type=unit.inspectionType??'gray';
   if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
