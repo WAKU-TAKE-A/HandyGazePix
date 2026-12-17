@@ -116,7 +116,7 @@ function AppInner(){
     if(r.canceled)return;
     try{
       const FileSystem=require('expo-file-system/legacy');
-      const b64=await FileSystem.readAsStringAsync(r.assets[0].uri,{encoding:FileSystem.EncodingType.Base64});
+      const b64=await FileSystem.readAsStringAsync(r.assets[0].uri,{encoding:'base64'});
       const bin=atob(b64);const bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
       const pkg=importPackage(bytes);
       const result=validatePackage(pkg,{system,jobs});

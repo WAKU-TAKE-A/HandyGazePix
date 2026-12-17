@@ -45,8 +45,8 @@ let cachedBase64: { uri: string; data: string } | null = null;
 
 async function frameBase64(uri: string): Promise<string> {
   if (cachedBase64?.uri === uri) return cachedBase64.data;
-  const FileSystem = require('expo-file-system');
-  const data = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+  const FileSystem = require('expo-file-system/legacy');
+  const data = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
   cachedBase64 = { uri, data };
   return data;
 }
