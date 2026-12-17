@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.18';
+const JS_BUILD='2026-12-17.19';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -114,11 +114,11 @@ function AppInner(){
     const id=uid('master');
     try{
       const stored=await copyToMasterStorage(uri,id);
-      const name=`マスター${(system.masterImages?.length??0)+1}`;
+      let n=(system.masterImages?.length??0)+1;while((system.masterImages??[]).some(m=>m.name===`マスター${n}`))n++;const name=`マスター${n}`;
       setSystem({...system,masterImages:[...(system.masterImages??[]),{id,name,uri:stored,width,height,origin,sourceName,createdAt:new Date().toISOString()}]});
       logDebug('info','master','register',{id,width,height,origin,sourceName});
       Alert.alert('マスター画像',`${name}（${width}×${height}）を登録しました`);
-    }catch(e){Alert.alert('マスター登録エラー',e instanceof Error?e.message:String(e))}
+    }catch(e){Alert.alert('マスター登録エラー',e instanceof Error?e.message:String(e));throw e}
   };
   const addMasterFromFile=async()=>{
     const ImagePicker=loadNativeModule('image-picker');
@@ -137,8 +137,7 @@ function AppInner(){
   const masterSave=async()=>{
     if(!masterFlow?.photo)return;
     const src=system.sources.find(x=>x.id===masterFlow.sourceId);
-    await addMaster(masterFlow.photo.path,masterFlow.photo.width,masterFlow.photo.height,'capture',src?.name);
-    setMasterFlow(null);
+    try{await addMaster(`file://${masterFlow.photo.path}`,masterFlow.photo.width,masterFlow.photo.height,'capture',src?.name);setMasterFlow(null)}catch{/* keep confirm screen for retry */}
   };
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(runs),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
@@ -229,6 +228,7 @@ function AppInner(){
         <Text style={styles.section}>マスター画像</Text>
         <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
         {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>
+          {(system.masterImages??[]).filter(x=>x.name===m.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
           <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/>
@@ -281,7 +281,7 @@ function AppInner(){
       <Text style={styles.section}>マスター画像登録</Text>
       {masterFlow?.step==='source'&&<>
         <Text>1. 画像ソースを選択</Text>
-        {system.sources.map(src=><Button key={src.id} title={`${src.name}（${src.kind}）`} onPress={()=>{if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}}/>)}
+        {system.sources.map(src=><Button key={src.id} title={`${src.name}（${src.kind}）`} onPress={()=>{if(src.kind!=='phone-front'&&src.kind!=='phone-back'){Alert.alert('マスター画像',`${src.kind}からの撮像は未実装です。画像読み込みを使ってください`);return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}}/>)}
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
       {masterFlow?.step==='capture'&&<>
@@ -292,7 +292,7 @@ function AppInner(){
       </>}
       {masterFlow?.step==='confirm'&&masterFlow.photo&&<>
         <Text>3. 確認（{masterFlow.photo.width}×{masterFlow.photo.height}）</Text>
-        <Image source={{uri:masterFlow.photo.path}} style={{width:'100%',height:360,resizeMode:'contain',backgroundColor:'#111'}}/>
+        <Image source={{uri:`file://${masterFlow.photo.path}`}} style={{width:'100%',height:360,resizeMode:'contain',backgroundColor:'#111'}}/>
         <View style={styles.row}><Button title="撮り直し" onPress={()=>setMasterFlow(f=>f?{...f,step:'capture',photo:undefined}:f)}/><Button title="OK、保存" onPress={()=>void masterSave()}/></View>
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
