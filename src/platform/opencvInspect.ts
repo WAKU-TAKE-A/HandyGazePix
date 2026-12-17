@@ -1,6 +1,6 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { pointInRoi, roiBounds } from '../core/image';
-import { logDebug } from './logger';
+import { breadcrumb, logDebug } from './logger';
 
 // Image inspection runs in OpenCV (native), not in JS pixel loops.
 // The captured JPEG is decoded by OpenCV at full resolution; only the
@@ -292,6 +292,7 @@ export async function inspectWithOpenCV(
     const invert = unit.params?.invert !== false; // default: dark blobs
     const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? 3)));
     const maxArea = Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))); // 0 = unlimited
+    breadcrumb('native','blob:threshold');
     const binary = cv.createObject('mat', 0, 0, CV_8UC1);
     cv.invoke('threshold', grayMat, binary, thresholdValue, 255, invert ? THRESH_BINARY_INV : THRESH_BINARY);
     if (mask) {
@@ -299,10 +300,12 @@ export async function inspectWithOpenCV(
       cv.invoke('bitwise_and', binary, mask, masked);
       cv.invoke('copyTo', masked, binary, mask);
     }
+    breadcrumb('native','blob:connectedComponents');
     const labels = cv.createObject('mat', 0, 0, CV_8UC1);
     const stats = cv.createObject('mat', 0, 0, CV_8UC1);
     const centroids = cv.createObject('mat', 0, 0, CV_8UC1);
     const n = cv.invoke('connectedComponentsWithStats', binary, labels, stats, centroids).value;
+    breadcrumb('native','blob:components_done',{n});
     const statsBuf = cv.matToBuffer(stats, 'int32');
     const centBuf = cv.matToBuffer(centroids, 'float64');
     // Real contour measures from findContoursWithHierarchy (RETR_CCOMP):
@@ -311,10 +314,12 @@ export async function inspectWithOpenCV(
     type ContourInfo = { points: { x: number; y: number }[]; holes: number; cx: number; cy: number };
     const outerContours: ContourInfo[] = [];
     try {
-      const contours = cv.createObject('point_vector_vector');
+      breadcrumb('native','blob:findContours');
+    const contours = cv.createObject('point_vector_vector');
       const hierarchy = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_NONE);
-      const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
+      breadcrumb('native','blob:contoursToJS');
+    const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
       const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
       // hierarchy rows: [next, prev, firstChild, parent]
       for (let ci = 0; ci < contourPoints.length; ci++) {
@@ -334,6 +339,7 @@ export async function inspectWithOpenCV(
     } catch (e) {
       logDebug('warn', 'native', 'blob_contours_failed', { error: e });
     }
+    breadcrumb('native','blob:measure');
     const blobs: Record<string, Value>[] = [];
     for (let i = 1; i < n; i++) {
       const area = statsBuf.buffer[i * 5 + 4];
