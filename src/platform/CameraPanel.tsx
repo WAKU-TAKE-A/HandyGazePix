@@ -47,9 +47,11 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
       return photo;
     },
     focusCenter: async () => {
-      await cameraRef.current?.focus({ x: 200, y: 200 }).catch((e: unknown) =>
-        logDebug('warn', 'camera', 'focus_failed', { error: e }),
-      );
+      await cameraRef.current?.focus({ x: 200, y: 200 }).catch((e: unknown) => {
+        // A newer focus request cancels the previous one; that is normal.
+        if (String((e as Error)?.message ?? e).includes('focus-canceled')) return;
+        logDebug('warn', 'camera', 'focus_failed', { error: e });
+      });
     },
     requestPermission: async () => {
       const granted = await requestPermission();

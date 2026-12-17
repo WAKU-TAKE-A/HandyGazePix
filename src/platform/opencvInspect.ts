@@ -1,0 +1,646 @@
+import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
+import { pointInRoi, roiBounds } from '../core/image';
+import { logDebug } from './logger';
+
+// Image inspection runs in OpenCV (native), not in JS pixel loops.
+// The captured JPEG is decoded by OpenCV at full resolution; only the
+// measured numbers come back to JS. JS raster code remains as the
+// simulation / fallback path.
+const COLOR_BGR2GRAY = 6;
+const COLOR_BGR2HSV = 40;
+const TM_SQDIFF_NORMED = 1;
+const TM_CCORR_NORMED = 3;
+const TM_CCOEFF_NORMED = 5;
+const WARP_POLAR_LINEAR = 0;
+const INTER_LINEAR = 1;
+const THRESH_BINARY = 0;
+const THRESH_BINARY_INV = 1;
+const THRESH_TYPES: Record<string, number> = {
+  THRESH_BINARY: 0, THRESH_BINARY_INV: 1, THRESH_TRUNC: 2, THRESH_TOZERO: 3,
+  THRESH_TOZERO_INV: 4, THRESH_OTSU: 8, THRESH_OTSU_INV: 8 | 1, THRESH_TRIANGLE: 16,
+};
+const BORDER_TYPES: Record<string, number> = {
+  BORDER_CONSTANT: 0, BORDER_REPLICATE: 1, BORDER_REFLECT: 2,
+  BORDER_REFLECT101: 4, BORDER_ISOLATED: 16,
+};
+const borderTypeOf = (p: Record<string, unknown>) =>
+  BORDER_TYPES[String(p.borderType ?? 'BORDER_REFLECT')] ?? 2;
+const oddKsize = (v: unknown, fallback: number) => {
+  const k = Math.max(1, Math.round(Number(v ?? fallback)));
+  return k % 2 === 0 ? k + 1 : k;
+};
+const ADAPTIVE_THRESH_MEAN = 0;
+const ADAPTIVE_THRESH_GAUSSIAN = 1;
+const MORPH_OPERATIONS: Record<string, number> = {
+  MORPH_ERODE: 0, MORPH_DILATE: 1, MORPH_OPEN: 2, MORPH_CLOSE: 3,
+  MORPH_GRADIENT: 4, MORPH_TOPHAT: 5, MORPH_BLACKHAT: 6,
+};
+const MORPH_SHAPES: Record<string, number> = { MORPH_RECT: 0, MORPH_CROSS: 1, MORPH_ELLIPSE: 2 };
+const RETR_CCOMP = 2;
+const CHAIN_APPROX_NONE = 1;
+const CV_8UC1 = 0;
+const CV_8UC3 = 16;
+
+let cachedBase64: { uri: string; data: string } | null = null;
+
+async function frameBase64(uri: string): Promise<string> {
+  if (cachedBase64?.uri === uri) return cachedBase64.data;
+  const FileSystem = require('expo-file-system');
+  const data = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+  cachedBase64 = { uri, data };
+  return data;
+}
+
+function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: number, offsetY: number): any {
+  const buf = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (pointInRoi(x + offsetX, y + offsetY, roi)) buf[y * width + x] = 255;
+    }
+  }
+  return cv.bufferToMat('uint8', height, width, 1, buf);
+}
+
+const SUPPORTED_PREPROCESS = new Set([
+  'blur',
+  'median',
+  'threshold',
+  'adaptive-threshold',
+  'invert',
+  'contrast',
+  'edge',
+  'smoothed-difference',
+  'color-extract',
+  'morphology',
+  'bilateral',
+]);
+
+// Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
+// Difference modes carry a 128 offset so sign survives in uint8.
+function monoConvert(cv: any, mat: any, mode: string): any {
+  const channel = (idx: number) => {
+    const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('extractChannel', mat, dst, idx);
+    return dst;
+  };
+  const diff = (a: any, b: any) => {
+    const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('addWeighted', a, 0.5, b, -0.5, 128, dst);
+    return dst;
+  };
+  switch (mode) {
+    case 'r': return channel(2);
+    case 'g': return channel(1);
+    case 'b': return channel(0);
+    case 'r-g': return diff(channel(2), channel(1));
+    case 'g-b': return diff(channel(1), channel(0));
+    case 'b-r': return diff(channel(0), channel(2));
+    case '2r-g': {
+      const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('addWeighted', channel(2), 2 / 3, channel(1), -1 / 3, 85, dst);
+      return dst;
+    }
+    default: {
+      const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('cvtColor', mat, dst, COLOR_BGR2GRAY);
+      return dst;
+    }
+  }
+}
+
+export async function inspectWithOpenCV(
+  unit: FlowUnit,
+  frame: FrameRef,
+  mod: any,
+): Promise<Record<string, Value> | null> {
+  const type = unit.inspectionType ?? '';
+  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter'].includes(type)) return null;
+  if (!frame.uri) return null;
+  if ((unit.preprocess ?? []).some((s) => !SUPPORTED_PREPROCESS.has(s.type))) return null;
+  const cv = mod?.OpenCV;
+  if (!cv) return null;
+
+  const started = Date.now();
+  if (type === 'analog-meter') {
+    const result = await inspectAnalogMeter(cv, unit, frame);
+    logDebug('info', 'native', 'opencv_inspect:analog-meter', { ms: Date.now() - started });
+    cv.clearBuffers?.();
+    return result;
+  }
+  const roi = unit.rois?.[0];
+  const b = roiBounds(frame, roi);
+  const base64 = await frameBase64(frame.uri);
+  let mat = cv.base64ToMat(base64); // BGR, full resolution
+  if (b.x1 - b.x0 < frame.width || b.y1 - b.y0 < frame.height) {
+    const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
+    cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
+    mat = cropped;
+  }
+  const width = b.x1 - b.x0;
+  const height = b.y1 - b.y0;
+  const needsMask = roi && (roi.shape !== 'rect' || roi.maskMode === 'outside');
+  const mask = needsMask ? buildMask(cv, width, height, roi, b.x0, b.y0) : undefined;
+
+  // Preprocess in OpenCV.
+  for (const step of unit.preprocess ?? []) {
+    const p = step.params ?? {};
+    const dst = cv.createObject('mat', 0, 0, CV_8UC3);
+    switch (step.type) {
+      case 'blur': {
+        cv.invoke(
+          'GaussianBlur', mat, dst,
+          cv.createObject('size', oddKsize(p.ksize_x, 3), oddKsize(p.ksize_y, 3)),
+          Math.max(0, Number(p.sigma_x ?? 0)),
+          Math.max(0, Number(p.sigma_y ?? 0)),
+          borderTypeOf(p),
+        );
+        break;
+      }
+      case 'median': {
+        cv.invoke('medianBlur', mat, dst, oddKsize(p.ksize, 3));
+        break;
+      }
+      case 'morphology': {
+        const op = MORPH_OPERATIONS[String(p.operation ?? 'MORPH_ERODE')] ?? 0;
+        const shape = MORPH_SHAPES[String(p.shape ?? 'MORPH_RECT')] ?? 0;
+        const kx = Math.max(1, Math.round(Number(p.ksize_x ?? 3)));
+        const ky = Math.max(1, Math.round(Number(p.ksize_y ?? 3)));
+        const kernel = cv.invoke('getStructuringElement', shape, cv.createObject('size', kx, ky));
+        const iterations = Math.max(1, Math.round(Number(p.iterations ?? 1)));
+        cv.invoke('morphologyEx', mat, dst, op, kernel, cv.createObject('point', -1, -1), iterations);
+        break;
+      }
+      case 'bilateral': {
+        cv.invoke(
+          'bilateralFilter', mat, dst,
+          Math.max(0, Math.round(Number(p.diameter ?? 5))),
+          Math.max(0, Number(p.sigmaColor ?? 15)),
+          Math.max(0, Number(p.sigmaSpace ?? 8)),
+          borderTypeOf(p),
+        );
+        break;
+      }
+      case 'threshold':
+      case 'adaptive-threshold': {
+        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        if (step.type === 'threshold') {
+          const tType = THRESH_TYPES[String(p.type ?? 'THRESH_BINARY')] ?? THRESH_BINARY;
+          cv.invoke('threshold', gray, dst, Number(p.thresh ?? 125), Number(p.maxval ?? 255), tType);
+        } else {
+          const blockSizeRaw = Math.max(3, Math.round(Number(p.blockSize ?? 5)));
+          const blockSize = blockSizeRaw % 2 === 0 ? blockSizeRaw + 1 : blockSizeRaw;
+          const method = String(p.adaptiveMethod ?? 'ADAPTIVE_THRESH_MEAN_C') === 'ADAPTIVE_THRESH_GAUSSIAN_C' ? ADAPTIVE_THRESH_GAUSSIAN : ADAPTIVE_THRESH_MEAN;
+          const tType = String(p.thresholdType ?? 'THRESH_BINARY') === 'THRESH_BINARY_INV' ? THRESH_BINARY_INV : THRESH_BINARY;
+          cv.invoke('adaptiveThreshold', gray, dst, Number(p.maxValue ?? 255), method, tType, blockSize, Number(p.constSubtractedFromMean ?? 10));
+        }
+        break;
+      }
+      case 'invert':
+        cv.invoke('bitwise_not', mat, dst);
+        break;
+      case 'contrast':
+        cv.invoke('convertScaleAbs', mat, dst, Number(p.factor ?? 1.2), Number(p.beta ?? 0));
+        break;
+      case 'edge': {
+        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        cv.invoke('Canny', gray, dst, Number(p.threshold1 ?? 0), Number(p.threshold2 ?? 0));
+        break;
+      }
+      case 'smoothed-difference': {
+        // OCUtil_BluredImageDiff: small blur - large blur + offset.
+        const small = cv.createObject('mat', 0, 0, CV_8UC3);
+        const large = cv.createObject('mat', 0, 0, CV_8UC3);
+        cv.invoke('GaussianBlur', mat, small, cv.createObject('size', oddKsize(p.small_ksize_x, 3), oddKsize(p.small_ksize_y, 3)), 0, 0, borderTypeOf(p));
+        cv.invoke('GaussianBlur', mat, large, cv.createObject('size', oddKsize(p.large_ksize_x, 31), oddKsize(p.large_ksize_y, 31)), 0, 0, borderTypeOf(p));
+        cv.invoke('addWeighted', small, 1, large, -1, Number(p.offset ?? 128), dst);
+        break;
+      }
+      case 'color-extract': {
+        // Hue-centred extraction in HSV. hue is degrees 0-360,
+        // hueTolerance is the half-width in degrees (default 15).
+        const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
+        cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV);
+        const hueDeg = ((Number(p.hue ?? 0) % 360) + 360) % 360;
+        const tolDeg = Math.max(1, Number(p.hueTolerance ?? 15));
+        const satMin = Number(p.saturationMin ?? 50);
+        const valMin = Number(p.valueMin ?? 50);
+        const hCenter = hueDeg / 2; // OpenCV hue unit: 0-179
+        const hTol = tolDeg / 2;
+        const ranges: [number, number][] = [];
+        const lo = hCenter - hTol;
+        const hi = hCenter + hTol;
+        if (lo < 0) ranges.push([0, hi], [lo + 180, 179]);
+        else if (hi > 179) ranges.push([lo, 179], [0, hi - 180]);
+        else ranges.push([lo, hi]);
+        let acc: any = null;
+        for (const [rLo, rHi] of ranges) {
+          const part = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke(
+            'inRange',
+            hsv,
+            cv.createObject('scalar', rLo, satMin, valMin),
+            cv.createObject('scalar', rHi, 255, 255),
+            part,
+          );
+          if (!acc) acc = part;
+          else {
+            const merged = cv.createObject('mat', 0, 0, CV_8UC1);
+            cv.invoke('bitwise_or', acc, part, merged);
+            acc = merged;
+          }
+        }
+        // dst receives the single-channel mask (255 = extracted colour).
+        cv.invoke('copyTo', acc, dst, acc);
+        break;
+      }
+      default:
+        return null;
+    }
+    mat = dst;
+  }
+
+  // Measurement channel selected by monoConversion (default gray).
+  // After threshold/edge steps mat may already be single-channel and
+  // conversion would fail; guard by trying and falling back to mat.
+  let grayMat = mat;
+  try {
+    grayMat = monoConvert(cv, mat, String(unit.params?.monoConversion ?? 'gray'));
+  } catch {
+    grayMat = mat;
+  }
+
+  let result: Record<string, Value>;
+  if (type === 'gray' || type === 'area-color') {
+    const meanGray = cv.toJSValue(cv.invoke('mean', grayMat, mask));
+    const minMax = cv.invoke('minMaxLoc', grayMat, mask);
+    const meanColor = cv.toJSValue(cv.invoke('mean', mat, mask));
+    const count = mask ? cv.invoke('countNonZero', mask).value : width * height;
+    result = {
+      count,
+      mean: meanGray.a,
+      min: minMax.minVal,
+      max: minMax.maxVal,
+      // Mat is BGR.
+      meanB: meanColor.a,
+      meanG: meanColor.b ?? meanColor.a,
+      meanR: meanColor.c ?? meanColor.a,
+    };
+  } else if (type === 'blob') {
+    const thresholdValue = Number(unit.params?.threshold ?? 128);
+    const invert = unit.params?.invert !== false; // default: dark blobs
+    const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? 3)));
+    const maxArea = Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))); // 0 = unlimited
+    const binary = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('threshold', grayMat, binary, thresholdValue, 255, invert ? THRESH_BINARY_INV : THRESH_BINARY);
+    if (mask) {
+      const masked = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('bitwise_and', binary, mask, masked);
+      cv.invoke('copyTo', masked, binary, mask);
+    }
+    const labels = cv.createObject('mat', 0, 0, CV_8UC1);
+    const stats = cv.createObject('mat', 0, 0, CV_8UC1);
+    const centroids = cv.createObject('mat', 0, 0, CV_8UC1);
+    const n = cv.invoke('connectedComponentsWithStats', binary, labels, stats, centroids).value;
+    const statsBuf = cv.matToBuffer(stats, 'int32');
+    const centBuf = cv.matToBuffer(centroids, 'float64');
+    // Real contour measures from findContoursWithHierarchy (RETR_CCOMP):
+    // outer contours with their hole children. Contour points are data;
+    // perimeter / angle (second moments) / holes are computed from them.
+    type ContourInfo = { points: { x: number; y: number }[]; holes: number; cx: number; cy: number };
+    const outerContours: ContourInfo[] = [];
+    try {
+      const contours = cv.createObject('point_vector_vector');
+      const hierarchy = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_NONE);
+      const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
+      const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
+      // hierarchy rows: [next, prev, firstChild, parent]
+      for (let ci = 0; ci < contourPoints.length; ci++) {
+        const parent = hierBuf[ci * 4 + 3];
+        if (parent !== -1) continue;
+        let holes = 0;
+        let child = hierBuf[ci * 4 + 2];
+        while (child !== -1 && child !== undefined) {
+          holes++;
+          child = hierBuf[child * 4];
+        }
+        const pts = contourPoints[ci] ?? [];
+        const cx = pts.reduce((a, q) => a + q.x, 0) / Math.max(1, pts.length);
+        const cy = pts.reduce((a, q) => a + q.y, 0) / Math.max(1, pts.length);
+        outerContours.push({ points: pts, holes, cx, cy });
+      }
+    } catch (e) {
+      logDebug('warn', 'native', 'blob_contours_failed', { error: e });
+    }
+    const blobs: Record<string, Value>[] = [];
+    for (let i = 1; i < n; i++) {
+      const area = statsBuf.buffer[i * 5 + 4];
+      if (area < minArea || (maxArea > 0 && area > maxArea)) continue;
+      const x = statsBuf.buffer[i * 5];
+      const y = statsBuf.buffer[i * 5 + 1];
+      const w = statsBuf.buffer[i * 5 + 2];
+      const h = statsBuf.buffer[i * 5 + 3];
+      const centroidX = centBuf.buffer[i * 2];
+      const centroidY = centBuf.buffer[i * 2 + 1];
+      // Match the outer contour whose point-average is nearest the centroid.
+      let best: ContourInfo | null = null;
+      let bestDist = Infinity;
+      for (const c of outerContours) {
+        const d = (c.cx - centroidX) ** 2 + (c.cy - centroidY) ** 2;
+        if (d < bestDist) { bestDist = d; best = c; }
+      }
+      let perimeter = 0;
+      let angle = 0;
+      let holes = 0;
+      if (best && best.points.length > 1) {
+        const pts = best.points;
+        holes = best.holes;
+        let mu20 = 0; let mu02 = 0; let mu11 = 0;
+        for (let k = 0; k < pts.length; k++) {
+          const q = pts[k];
+          const r = pts[(k + 1) % pts.length];
+          perimeter += Math.hypot(r.x - q.x, r.y - q.y);
+          const dx = q.x - centroidX;
+          const dy = q.y - centroidY;
+          mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
+        }
+        angle = (0.5 * Math.atan2(2 * mu11, mu20 - mu02) * 180) / Math.PI;
+      }
+      // meanGray over the blob pixels via label mask (OpenCV mean).
+      let meanGray = 0;
+      try {
+        const labelMask = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('inRange', labels, cv.createObject('scalar', i), cv.createObject('scalar', i), labelMask);
+        meanGray = cv.toJSValue(cv.invoke('mean', grayMat, labelMask)).a;
+      } catch (e) {
+        logDebug('warn', 'native', 'blob_mean_failed', { label: i, error: e });
+      }
+      blobs.push({
+        area,
+        perimeter,
+        centroidX: centroidX + b.x0,
+        centroidY: centroidY + b.y0,
+        x: x + b.x0,
+        y: y + b.y0,
+        width: w,
+        height: h,
+        circularity: perimeter ? (4 * Math.PI * area) / (perimeter * perimeter) : 0,
+        aspectRatio: w / Math.max(1, h),
+        angle,
+        holes,
+        meanGray,
+      });
+    }
+    blobs.sort((a, c) => Number(c.area) - Number(a.area));
+    result = {
+      count: blobs.length,
+      area: blobs[0]?.area ?? 0,
+      centroidX: blobs[0]?.centroidX ?? 0,
+      centroidY: blobs[0]?.centroidY ?? 0,
+      blobs: blobs as unknown as Value,
+    };
+  } else if (type === 'matching-ncc') {
+    // NCC template matching (not shape matching). No template -> null.
+    const templateUri = String(unit.params?.templateUri ?? '');
+    if (!templateUri) return null;
+    const templateBase64 = await frameBase64(templateUri);
+    const templateMat = cv.base64ToMat(templateBase64);
+    let templ = templateMat;
+    try {
+      templ = monoConvert(cv, templateMat, String(unit.params?.monoConversion ?? 'gray'));
+    } catch {
+      // Template already single-channel.
+    }
+    const matchResult = cv.createObject('mat', 0, 0, CV_8UC1);
+    const emptyMask = cv.createObject('mat', 0, 0, CV_8UC1);
+    const methodName = String(unit.params?.method ?? 'TM_CCORR_NORMED');
+    const method =
+      methodName === 'TM_CCOEFF_NORMED' ? TM_CCOEFF_NORMED : methodName === 'TM_SQDIFF_NORMED' ? TM_SQDIFF_NORMED : TM_CCORR_NORMED;
+    cv.invoke('matchTemplate', grayMat, templ, matchResult, method, emptyMask);
+    const minMax = cv.invoke('minMaxLoc', matchResult);
+    // SQDIFF family: minimum is the best match; others: maximum.
+    const useMin = methodName === 'TM_SQDIFF_NORMED';
+    result = {
+      score: useMin ? minMax.minVal : minMax.maxVal,
+      x: (useMin ? minMax.minX : minMax.maxX) + b.x0,
+      y: (useMin ? minMax.minY : minMax.maxY) + b.y0,
+    };
+  } else {
+    // profile: mean along rows/columns via reduce.
+    const direction = unit.params?.direction === 'y' ? 'y' : 'x';
+    const reduced = cv.createObject('mat', 0, 0, CV_8UC1);
+    // dim 0: reduce to single row (per-column mean); dim 1: single column.
+    cv.invoke('reduce', grayMat, reduced, direction === 'x' ? 0 : 1, 1); // REDUCE_AVG = 1
+    const buf = cv.matToBuffer(reduced, 'uint8');
+    const raw = Array.from(buf.buffer as Uint8Array);
+    const smoothingWidth = Math.max(1, Math.round(Number(unit.params?.smoothingWidth ?? 1)));
+    const smoothed =
+      smoothingWidth <= 1
+        ? raw
+        : raw.map((_, i) => {
+            const half = Math.floor(smoothingWidth / 2);
+            let sum = 0;
+            let n = 0;
+            for (let j = Math.max(0, i - half); j <= Math.min(raw.length - 1, i + half); j++) {
+              sum += raw[j];
+              n++;
+            }
+            return sum / n;
+          });
+    const points = smoothed.map((value, pos) => ({
+      pos: pos + (direction === 'x' ? b.x0 : b.y0),
+      value,
+    }));
+    let edge = points[0];
+    let maxDiff = 0;
+    for (let i = 1; i < points.length; i++) {
+      const d = Math.abs(points[i].value - points[i - 1].value);
+      if (d > maxDiff) {
+        maxDiff = d;
+        edge = points[i];
+      }
+    }
+    const vals = points.map((p) => p.value);
+    result = {
+      edgePosition: edge?.pos ?? 0,
+      edgeWidth: maxDiff ? Math.abs((Math.max(...vals) - Math.min(...vals)) / maxDiff) : 0,
+      peak: Math.max(...vals),
+      valley: Math.min(...vals),
+      mean: vals.reduce((a, c) => a + c, 0) / Math.max(1, vals.length),
+      min: Math.min(...vals),
+      max: Math.max(...vals),
+      profile: points as unknown as Value,
+    };
+  }
+
+  logDebug('info', 'native', `opencv_inspect:${type}`, {
+    region: `${width}x${height}`,
+    ms: Date.now() - started,
+  });
+  cv.clearBuffers?.();
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Analog meter reading.
+//
+// Angle convention (used consistently for every angle parameter/output):
+//   0 deg = +x direction (3 o'clock), positive = clockwise in image
+//   coordinates (y axis points down), so 90 deg = 6 o'clock,
+//   180 deg = 9 o'clock, 270 deg = 12 o'clock.
+//   sweepAngleDeg is signed: positive sweeps clockwise, negative
+//   counter-clockwise (VE manual: clockwise is negative there; here the
+//   sign follows the convention above, so flip the sign when porting
+//   VE settings).
+//   maxAngleDeg is the rotation from minAngleDeg to the maximum-value
+//   position (VE: "rotation angle to maximum value"), signed the same
+//   way as sweepAngleDeg; if omitted, sweepAngleDeg is used.
+// Image-scale work (mono conversion, warpPolar, radial averaging) runs in
+// OpenCV; only the resulting 1-D angular profile is processed in JS.
+// ---------------------------------------------------------------------------
+async function inspectAnalogMeter(
+  cv: any,
+  unit: FlowUnit,
+  frame: FrameRef,
+): Promise<Record<string, Value> | null> {
+  if (!frame.uri) return null;
+  const p = unit.params ?? {};
+  const num = (key: string, fallback: number) => {
+    const v = Number(p[key]);
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const roi = unit.rois?.[0];
+  const roiIsCircle = roi && (roi.shape === 'annulus' || roi.shape === 'circle');
+  const centerX = num('centerX', roiIsCircle ? roi.x + roi.width / 2 : frame.width / 2);
+  const centerY = num('centerY', roiIsCircle ? roi.y + roi.height / 2 : frame.height / 2);
+  const radius = Math.max(
+    8,
+    num('radius', roiIsCircle ? Math.min(roi.width, roi.height) / 2 : Math.min(frame.width, frame.height) / 2),
+  );
+  const innerRatio = Math.min(
+    0.95,
+    Math.max(0, num('innerRadiusRatio', roi?.shape === 'annulus' ? roi.innerRadius ?? 0.5 : 0.5)),
+  );
+  const minAngleDeg = num('minAngleDeg', 135);
+  const minValue = num('minValue', 0);
+  const maxValue = num('maxValue', 100);
+  const sweepAngleDeg = num('sweepAngleDeg', num('maxAngleDeg', 270));
+  const maxAngleDeg = num('maxAngleDeg', sweepAngleDeg);
+  const startAngleDeg = num('startAngleDeg', minAngleDeg);
+  const edgeDirection = String(p.edgeDirection ?? 'all');
+  const edgeThreshold = num('edgeThreshold', 10);
+  const filterWidthDeg = Math.max(0, num('filterWidth', 1));
+  const needleWidthMinDeg = Math.max(0, num('needleWidthMinDeg', 0.5));
+  const needleWidthMaxDeg = Math.max(needleWidthMinDeg, num('needleWidthMaxDeg', 10));
+  const centerCorrectionDeg = num('centerCorrectionDeg', 0);
+  const monoConversion = String(p.monoConversion ?? 'gray');
+
+  const base64 = await frameBase64(frame.uri);
+  const mat = cv.base64ToMat(base64); // BGR
+
+  const mono = monoConvert(cv, mat, monoConversion);
+
+  // Unwrap the annulus: rows = angle (0 deg at top row, increasing
+  // clockwise), cols = radius. Angular resolution follows arc length.
+  const stepsPerDeg = Math.min(10, Math.max(1, Math.round((2 * Math.PI * radius) / 360)));
+  const rows = 360 * stepsPerDeg;
+  const polar = cv.createObject('mat', 0, 0, CV_8UC1);
+  cv.invoke(
+    'warpPolar',
+    mono,
+    polar,
+    cv.createObject('size', Math.round(radius), rows),
+    cv.createObject('point2f', centerX, centerY),
+    radius,
+    INTER_LINEAR + WARP_POLAR_LINEAR,
+  );
+  const innerPx = Math.floor(radius * innerRatio);
+  const band = cv.createObject('mat', 0, 0, CV_8UC1);
+  cv.invoke(
+    'crop',
+    polar,
+    band,
+    cv.createObject('rect', innerPx, 0, Math.max(1, Math.round(radius) - innerPx), rows),
+  );
+  const reduced = cv.createObject('mat', 0, 0, CV_8UC1);
+  cv.invoke('reduce', band, reduced, 1, 1); // per-row (per-angle) mean
+  const profileBuf = cv.matToBuffer(reduced, 'uint8').buffer as Uint8Array;
+
+  // 1-D angular profile over the sweep range, in sweep order.
+  const sweepSign = sweepAngleDeg < 0 ? -1 : 1;
+  const sweepSteps = Math.max(2, Math.round(Math.abs(sweepAngleDeg) * stepsPerDeg));
+  const values = new Float64Array(sweepSteps + 1);
+  for (let i = 0; i <= sweepSteps; i++) {
+    const angle = startAngleDeg + (sweepSign * i) / stepsPerDeg;
+    const row = ((Math.round(angle * stepsPerDeg) % rows) + rows) % rows;
+    values[i] = profileBuf[row];
+  }
+  // Smoothing filter (filter width in degrees).
+  const filterSteps = Math.round(filterWidthDeg * stepsPerDeg);
+  let smoothed = values;
+  if (filterSteps > 0) {
+    smoothed = new Float64Array(values.length);
+    const half = Math.floor(filterSteps / 2);
+    for (let i = 0; i < values.length; i++) {
+      let sum = 0;
+      let n = 0;
+      for (let j = Math.max(0, i - half); j <= Math.min(values.length - 1, i + half); j++) {
+        sum += values[j];
+        n++;
+      }
+      smoothed[i] = sum / n;
+    }
+  }
+  const deriv = new Float64Array(smoothed.length - 1);
+  for (let i = 0; i < deriv.length; i++) deriv[i] = smoothed[i + 1] - smoothed[i];
+
+  let bestIndex = -1;
+  let bestStrength = 0;
+  if (edgeDirection === 'center-dark' || edgeDirection === 'center-light') {
+    // Needle centre: a falling+rising edge pair (dark needle) or the
+    // reverse (light needle), separated by the needle width range.
+    const minSteps = Math.max(1, Math.round(needleWidthMinDeg * stepsPerDeg));
+    const maxSteps = Math.max(minSteps, Math.round(needleWidthMaxDeg * stepsPerDeg));
+    const dark = edgeDirection === 'center-dark';
+    for (let i = 0; i < deriv.length; i++) {
+      const first = dark ? -deriv[i] : deriv[i];
+      if (first <= 0) continue;
+      for (let w = minSteps; w <= maxSteps && i + w < deriv.length; w++) {
+        const second = dark ? deriv[i + w] : -deriv[i + w];
+        const strength = Math.min(first, second);
+        if (strength > bestStrength) {
+          bestStrength = strength;
+          bestIndex = i + w / 2;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < deriv.length; i++) {
+      const strength =
+        edgeDirection === 'dark-to-light'
+          ? deriv[i]
+          : edgeDirection === 'light-to-dark'
+            ? -deriv[i]
+            : Math.abs(deriv[i]);
+      if (strength > bestStrength) {
+        bestStrength = strength;
+        bestIndex = i + 0.5;
+      }
+    }
+  }
+
+  if (bestIndex < 0 || bestStrength < edgeThreshold) {
+    return { value: 0, angleDeg: 0, edgeStrength: bestStrength, count: 0 };
+  }
+  const needleAngleDeg =
+    startAngleDeg + (sweepSign * bestIndex) / stepsPerDeg + centerCorrectionDeg;
+  // Angular travel from the minimum position, measured along the sweep.
+  const travel = (((needleAngleDeg - minAngleDeg) * sweepSign) % 360 + 360) % 360;
+  const totalTravel = Math.abs(maxAngleDeg) || Math.abs(sweepAngleDeg);
+  const t = totalTravel > 0 ? travel / totalTravel : 0;
+  const value = minValue + t * (maxValue - minValue);
+  const normalizedAngle = ((needleAngleDeg % 360) + 360) % 360;
+  return { value, angleDeg: normalizedAngle, edgeStrength: bestStrength, count: 1 };
+}

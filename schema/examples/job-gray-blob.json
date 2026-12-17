@@ -16,7 +16,7 @@
       {
         "id": "u-gray", "name": "濃淡検査", "kind": "inspection", "inspectionType": "gray",
         "rois": [{ "id": "roi-gray", "name": "ROI", "shape": "rect", "x": 40, "y": 30, "width": 240, "height": 180, "maskMode": "inside" }],
-        "preprocess": [{ "id": "pre-diff", "type": "smoothed-difference", "params": { "smallRadius": 1, "largeRadius": 5, "offset": 128 } }],
+        "preprocess": [{ "id": "pre-diff", "type": "smoothed-difference", "params": { "small_ksize_x": 3, "small_ksize_y": 3, "large_ksize_x": 31, "large_ksize_y": 31, "offset": 128 } }],
         "params": {},
         "judgement": [{ "output": "mean", "min": 20, "max": 240 }]
       },

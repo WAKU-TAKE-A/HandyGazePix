@@ -6,7 +6,7 @@ const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
 const {runsToCsv}=require('../.test-build/log.js');
 const {buildMcRead,parseMcResponse}=require('../.test-build/plc.js');
 test('expression',()=>{const e=new ExpressionEvaluator(n=>({'job.NG数':2,'検査.判定':'OK'})[n]);assert.equal(e.evaluate('job.NG数 + 3 * 4'),14);assert.equal(e.evaluate('検査.判定 = OK'),true)});
-test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{smallRadius:1,largeRadius:5,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
+test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
 test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJob();job.units=job.units.filter(u=>u.kind!=='wait');const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});const r=await engine.run(job.id,true);assert.equal(r.judgement,'OK');assert.match(runsToCsv([r]),/濃淡検査\.判定/)});
 test('mc protocol',()=>{assert.equal(buildMcRead('Q','D',100,1)[0],0x50);assert.deepEqual(parseMcResponse(new Uint8Array([0xd0,0,0,255,255,3,0,4,0,0,0,34,0])).values,[34])});
 const {FolderCursor}=require('../.test-build/folder.js');
@@ -102,4 +102,19 @@ test('roi shapes: rotated rect, freehand polygon, line',()=>{
   assert.equal(pointInRoi(50,60,line),false);
   const im={width:200,height:200,data:new Uint8ClampedArray(200*200*4)};
   assert.ok(roiPixels(im,rr).length>1000);
+});
+
+const {formatLocalIso}=require('../.test-build/debugLog.js');
+test('log timestamp is local time with offset',()=>{
+  const s=formatLocalIso(new Date(2026,11,17,11,26,20,123));
+  assert.match(s,/^2026-12-17T11:26:20\.123[+-]\d{2}:\d{2}$/);
+  assert.equal(Date.parse(s),new Date(2026,11,17,11,26,20,123).getTime());
+});
+const {downscaleRaster}=require('../.test-build/image.js');
+test('downscaleRaster caps huge rasters',()=>{
+  const big={width:4032,height:3024,data:new Uint8ClampedArray(4032*3024*4)};
+  const small=downscaleRaster(big);
+  assert.equal(Math.max(small.width,small.height),1280);
+  const tiny={width:320,height:240,data:new Uint8ClampedArray(320*240*4)};
+  assert.equal(downscaleRaster(tiny),tiny);
 });

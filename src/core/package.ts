@@ -1,5 +1,6 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { uid } from './defaults';
+import { formatLocalIso } from './debugLog';
 
 export const SCHEMA_VERSION = 1;
 
@@ -15,7 +16,7 @@ export interface ExportPackage {
 }
 
 export function makePackage(kind: ExportPackage['kind'], payload: unknown, assets?: Record<string, string>): ExportPackage {
-  return { format: 'handygazepix', schemaVersion: SCHEMA_VERSION, kind, exportedAt: new Date().toISOString(), payload, assets };
+  return { format: 'handygazepix', schemaVersion: SCHEMA_VERSION, kind, exportedAt: formatLocalIso(new Date()), payload, assets };
 }
 
 export function exportPackage(pkg: ExportPackage): Uint8Array {

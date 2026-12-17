@@ -28,7 +28,9 @@ export async function loadDefinitions(): Promise<{ system: SystemDef; jobs: Job[
     const s = await fs().readAsStringAsync(`${root()}definitions.json`);
     return JSON.parse(s);
   } catch (e) {
-    logDebug('warn', 'storage', 'load_definitions_failed', { error: e });
+    // First launch has no definitions file yet; that is normal, not a warning.
+    if (String((e as Error)?.message ?? e).includes('ENOENT')) logDebug('info', 'storage', 'definitions_not_found_first_launch');
+    else logDebug('warn', 'storage', 'load_definitions_failed', { error: e });
     return null;
   }
 }
