@@ -5,7 +5,7 @@ export type SourceKind = 'phone-front' | 'phone-back' | 'usb-uvc' | 'axis-vapix'
 export type FocusMode = 'tap' | 'center' | 'continuous' | 'manual-distance';
 export interface ImageSource { id:string; name:string; kind:SourceKind; uri?:string; deviceId?:string; usernameRef?:string; capabilities:string[]; }
 export interface CaptureUnit { id:string; name:string; sourceId:string; sourceName?:string; focusMode:FocusMode; manualFocusDistanceCm?:number; preprocess:PreprocessStep[]; }
-export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; }
+export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; captureConditionName?:string; anchor?:'full'|'center'|'top-left'|'top-right'|'bottom-right'|'bottom-left'|'arbitrary'; }
 export interface PreprocessStep { id:string; type:string; params:Record<string,number|string|boolean>; }
 export type UnitKind = 'capture'|'inspection'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
 export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }

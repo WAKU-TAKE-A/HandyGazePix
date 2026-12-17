@@ -385,7 +385,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
 
   const renderRoi = (roi: Roi, isDraft: boolean) => {
     const isSelected = !isDraft && roi.id === selectedId;
-    const color = isSelected ? '#d32f2f' : '#1976d2';
+    const palette=['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'];const idx=props.rois.findIndex(r=>r.id===roi.id);const color=palette[Math.max(0,idx)%palette.length];
     const fill = isSelected ? 'rgba(211,47,47,0.12)' : 'rgba(25,118,210,0.12)';
     const borderWidth = isSelected ? 3 : 2;
     const common = {
@@ -454,14 +454,6 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
     return (
       <React.Fragment key={roi.id}>
         {shapeView}
-        {!isDraft && (
-          <View
-            pointerEvents="none"
-            style={{ position: 'absolute', left: roi.x * scale, top: Math.max(0, roi.y * scale - 18), backgroundColor: color, borderRadius: 4, paddingHorizontal: 4 }}
-          >
-            <Text style={{ color: 'white', fontSize: 11 }}>{roi.name}</Text>
-          </View>
-        )}
       </React.Fragment>
     );
   };
@@ -574,7 +566,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
           {props.rois.map((roi) => (
             <View key={roi.id} style={[styles.roiChip, roi.id === selectedId && styles.chipActive]}>
               <Pressable onPress={() => setSelectedId(roi.id)}>
-                <Text>{roi.name}（{SHAPE_LABELS[roi.shape]}）</Text>
+                <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][props.rois.findIndex(r=>r.id===roi.id)%8]}}>■</Text> {roi.name}（{SHAPE_LABELS[roi.shape]}）</Text>
               </Pressable>
               <Pressable
                 hitSlop={8}
