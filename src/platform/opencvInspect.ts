@@ -37,7 +37,7 @@ const MORPH_OPERATIONS: Record<string, number> = {
 };
 const MORPH_SHAPES: Record<string, number> = { MORPH_RECT: 0, MORPH_CROSS: 1, MORPH_ELLIPSE: 2 };
 const RETR_CCOMP = 2;
-const CHAIN_APPROX_NONE = 1;
+const CHAIN_APPROX_SIMPLE = 2;
 const CV_8UC1 = 0;
 const CV_8UC3 = 16;
 
@@ -273,9 +273,9 @@ export async function inspectWithOpenCV(
 
   let result: Record<string, Value>;
   if (type === 'gray' || type === 'area-color') {
-    const meanGray = cv.toJSValue(cv.invoke('mean', grayMat, mask));
-    const minMax = cv.invoke('minMaxLoc', grayMat, mask);
-    const meanColor = cv.toJSValue(cv.invoke('mean', mat, mask));
+    const meanGray = cv.toJSValue(mask ? cv.invoke('mean', grayMat, mask) : cv.invoke('mean', grayMat));
+    const minMax = mask ? cv.invoke('minMaxLoc', grayMat, mask) : cv.invoke('minMaxLoc', grayMat);
+    const meanColor = cv.toJSValue(mask ? cv.invoke('mean', mat, mask) : cv.invoke('mean', mat));
     const count = mask ? cv.invoke('countNonZero', mask).value : width * height;
     result = {
       count,
@@ -317,7 +317,7 @@ export async function inspectWithOpenCV(
       breadcrumb('native','blob:findContours');
     const contours = cv.createObject('point_vector_vector');
       const hierarchy = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_NONE);
+      cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_SIMPLE);
       breadcrumb('native','blob:contoursToJS');
     const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
       const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
@@ -341,7 +341,16 @@ export async function inspectWithOpenCV(
     }
     breadcrumb('native','blob:measure');
     const blobs: Record<string, Value>[] = [];
+    const candidates: number[] = [];
     for (let i = 1; i < n; i++) {
+      const a = statsBuf.buffer[i * 5 + 4];
+      if (a >= minArea && (maxArea === 0 || a <= maxArea)) candidates.push(i);
+    }
+    candidates.sort((x, y) => statsBuf.buffer[y * 5 + 4] - statsBuf.buffer[x * 5 + 4]);
+    const totalCount = candidates.length;
+    let measured = 0;
+    for (const i of candidates.slice(0, 200)) {
+      measured++;
       const area = statsBuf.buffer[i * 5 + 4];
       if (area < minArea || (maxArea > 0 && area > maxArea)) continue;
       const x = statsBuf.buffer[i * 5];
@@ -377,6 +386,7 @@ export async function inspectWithOpenCV(
       // meanGray over the blob pixels via label mask (OpenCV mean).
       let meanGray = 0;
       try {
+        if (measured > 50) throw new Error('meanGray skipped beyond 50 blobs');
         const labelMask = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('inRange', labels, cv.createObject('scalar', i), cv.createObject('scalar', i), labelMask);
         meanGray = cv.toJSValue(cv.invoke('mean', grayMat, labelMask)).a;
@@ -401,7 +411,7 @@ export async function inspectWithOpenCV(
     }
     blobs.sort((a, c) => Number(c.area) - Number(a.area));
     result = {
-      count: blobs.length,
+      count: totalCount,
       area: blobs[0]?.area ?? 0,
       centroidX: blobs[0]?.centroidX ?? 0,
       centroidY: blobs[0]?.centroidY ?? 0,
