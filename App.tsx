@@ -49,6 +49,8 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
+const JS_BUILD='2026-12-17.3';
+function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
   const [tab,setTab]=useState<'jobs'|'sources'|'run'|'logs'|'settings'>('jobs');
@@ -212,6 +214,9 @@ function AppInner(){
         {[...runs].sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).map(r=><View key={r.runId} style={styles.card}><Text style={styles.cardTitle}>{r.jobName}: {r.judgement}</Text><Text>{r.startedAt}</Text>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</View>)}
       </>}
       {tab==='settings'&&<>
+        <Text style={styles.section}>バージョン</Text>
+        <Text>JSビルド: {JS_BUILD}</Text>
+        <Text>{updateInfo()}</Text>
         <View style={styles.row}><Text>バックグラウンドでも実行する</Text><Switch value={system.backgroundExecution} onValueChange={backgroundExecution=>setSystem({...system,backgroundExecution})}/></View>
         <Text style={styles.section}>デバッグログ</Text>
         <Text style={styles.label}>1ファイル上限（KiB、64〜16384）</Text>
