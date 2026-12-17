@@ -49,11 +49,11 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.1';
+const JS_BUILD='2026-12-18.2';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
-  const [tab,setTab]=useState<'jobs'|'sources'|'run'|'logs'|'settings'>('jobs');
+  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'run'|'logs'|'settings'>('jobs');
   const [system,setSystem]=useState<SystemDef>(defaultSystem);
   const [jobs,setJobs]=useState<Job[]>([defaultJob()]);
   const [jobId,setJobId]=useState('job-demo');
@@ -181,7 +181,7 @@ function AppInner(){
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>Vision Inspection</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <ScrollView horizontal>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
@@ -260,6 +260,31 @@ function AppInner(){
           <Text>フォーカス: {cap.focusMode}</Text>
           <ScrollView horizontal>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{mode}</Text></Pressable>)}</ScrollView>
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${cap.name}"`));if(used){Alert.alert('撮像ユニット','ジョブで参照中のため削除できません');return}setSystem({...system,captureUnits:system.captureUnits.filter(c=>c.id!==cap.id)})}}/>
+        </View>)}
+      </>}
+      {tab==='roi'&&<>
+        <Text style={styles.section}>ROI</Text>
+        <Button title="ROI追加" onPress={()=>{let n=system.rois.length+1;while(system.rois.some(r=>r.name===`ROI${n}`))n++;setSystem({...system,rois:[...system.rois,{id:uid('roi'),name:`ROI${n}`,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]})}}/>
+        {system.rois.map((r,idx)=><View key={r.id} style={styles.card}>
+          {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
+          <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
+          <TextInput style={styles.input} value={r.name} onChangeText={name=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)})}/>
+          <Text>撮像条件</Text>
+          <ScrollView horizontal>
+            <Pressable style={[styles.chip,!r.captureConditionName&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:undefined,anchor:x.anchor??'full'}:x)})}><Text>選択しない</Text></Pressable>
+            {system.captureUnits.map(c=><Pressable key={c.id} style={[styles.chip,r.captureConditionName===c.name&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:c.name,anchor:undefined}:x)})}><Text>{c.name}</Text></Pressable>)}
+          </ScrollView>
+          {!r.captureConditionName&&<>
+            <Text>決め方</Text>
+            <ScrollView horizontal>{([['full','全画面'],['center','中央'],['top-left','左上'],['top-right','右上'],['bottom-right','右下'],['bottom-left','左下'],['arbitrary','任意']] as const).map(([a,label])=><Pressable key={a} style={[styles.chip,(r.anchor??'full')===a&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,anchor:a}:x)})}><Text>{label}</Text></Pressable>)}</ScrollView>
+            {r.anchor&&r.anchor!=='full'&&r.anchor!=='arbitrary'&&<View style={styles.row}>
+              <Text>幅</Text><TextInput style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(r.width)} onEndEditing={e=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,width:Math.max(1,Number(e.nativeEvent.text)||1)}:x)})}/>
+              <Text>高さ</Text><TextInput style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(r.height)} onEndEditing={e=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,height:Math.max(1,Number(e.nativeEvent.text)||1)}:x)})}/>
+            </View>}
+            {r.anchor==='arbitrary'&&<RoiEditor rois={[r]} imageWidth={640} imageHeight={480} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,anchor:'arbitrary'}:x)})}}/>}
+          </>}
+          {r.captureConditionName&&(()=>{const m=(system.masterImages??[]).find(x=>x.name===r.masterImageName)??(system.masterImages??[])[0];return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>マスター画像がありません</Text>})()}
+          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${r.name}"`));if(used){Alert.alert('ROI','ジョブで参照中のため削除できません');return}setSystem({...system,rois:system.rois.filter(x=>x.id!==r.id)})}}/>
         </View>)}
       </>}
       {tab==='run'&&<>
