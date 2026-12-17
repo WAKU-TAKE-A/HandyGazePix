@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.13';
+const JS_BUILD='2026-12-17.14';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -108,7 +108,7 @@ function AppInner(){
     try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setRuns(prev=>[r,...prev]);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
   };
-  const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:'新規画像ソース',kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
+  const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:`新規画像ソース${system.sources.length+1}`,kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
   const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
     const id=uid('master');
     try{
