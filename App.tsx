@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.20';
+const JS_BUILD='2026-12-17.21';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -208,8 +208,8 @@ function AppInner(){
             }}/>
             {unit.kind==='inspection'&&<>
               <Text style={styles.label}>共通ROI（参照）</Text>
-              <ScrollView horizontal>{system.rois.map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}</Text></Pressable>})}</ScrollView>
-              <ScrollView horizontal>{system.rois.map(r=><Pressable key={`copy-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois:[...(u.rois??[]),{...r,id:uid('roi'),name:`${r.name}_個別`}]}:u))}><Text>{r.name}をコピー</Text></Pressable>)}</ScrollView>
+              <ScrollView horizontal>{system.rois.filter(r=>!r.masterImageId||!unit.masterImageId||r.masterImageId===unit.masterImageId).map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}</Text></Pressable>})}</ScrollView>
+              <ScrollView horizontal>{system.rois.filter(r=>!r.masterImageId||!unit.masterImageId||r.masterImageId===unit.masterImageId).map(r=><Pressable key={`copy-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois:[...(u.rois??[]),{...r,id:uid('roi'),name:`${r.name}_個別`}]}:u))}><Text>{r.name}をコピー</Text></Pressable>)}</ScrollView>
               <Text style={styles.label}>マスター画像</Text>
               <ScrollView horizontal>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,unit.masterImageId===m.id&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,masterImageId:m.id,masterImageName:m.name}:u))}><Text>{m.name}（{m.width}×{m.height}）</Text></Pressable>)}</ScrollView>
               {!(system.masterImages?.length)&&<Text>マスター画像が未登録です。画像ソースタブで登録してください。</Text>}
@@ -239,8 +239,17 @@ function AppInner(){
         </View>)}
         <Text style={styles.section}>共通ROI</Text>
         <Text>名前で参照され、直すと参照する全ユニットに効きます。ユニット個別にしたい場合はコピーしてください。</Text>
+        {system.rois.some(r=>system.rois.filter(x=>x.name===r.name).length>1)&&<Text style={{color:'red'}}>共通ROI名が重複しています</Text>}
         <ScrollView horizontal>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,commonRoiMasterId===m.id&&styles.chipActive]} onPress={()=>setCommonRoiMasterId(m.id)}><Text>{m.name}</Text></Pressable>)}</ScrollView>
-        {(()=>{const m=(system.masterImages??[]).find(x=>x.id===commonRoiMasterId)??(system.masterImages??[])[0];return m?<RoiEditor rois={system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id)} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>setSystem({...system,rois:[...system.rois.filter(r=>r.masterImageId&&r.masterImageId!==m.id),...rois.map(r=>({...r,masterImageId:m.id,masterImageName:m.name}))]})}/>:<Text>マスター画像を登録すると共通ROIを描けます。</Text>})()}
+        {(()=>{const m=(system.masterImages??[]).find(x=>x.id===commonRoiMasterId)??(system.masterImages??[])[0];return m?<RoiEditor rois={system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id)} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{
+          const before=system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id);
+          const removed=before.filter(b=>!rois.some(r=>r.id===b.id));
+          const referenced=removed.filter(b=>jobs.some(j=>JSON.stringify(j).includes(`"${b.name}"`)));
+          if(referenced.length){Alert.alert('共通ROI',`参照中のため削除できません: ${referenced.map(r=>r.name).join(', ')}`);return}
+          const renames=rois.flatMap(r=>{const b=before.find(x=>x.id===r.id);return b&&b.name!==r.name?[{from:b.name,to:r.name}]:[]});
+          if(renames.length){const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>renames.find(x=>x.from===n)?.to??n),body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));setJobs(prev=>prev.map(j=>({...j,units:fix(j.units)})))}
+          setSystem({...system,rois:[...system.rois.filter(r=>r.masterImageId&&r.masterImageId!==m.id),...rois.map(r=>({...r,masterImageId:m.id,masterImageName:m.name}))]});
+        }}/>:<Text>マスター画像を登録すると共通ROIを描けます。</Text>})()}
         <Text style={styles.section}>撮像ユニット</Text>
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}><Text style={styles.cardTitle}>{cap.name}</Text><Text>フォーカス: {cap.focusMode}</Text>
           <ScrollView horizontal>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{mode}</Text></Pressable>)}</ScrollView>

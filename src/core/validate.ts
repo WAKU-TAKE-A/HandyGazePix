@@ -208,7 +208,9 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         }
       }
       for (const ref of unit.roiRefs ?? []) {
-        if (ctx.system && !ctx.system.rois.some((r: any) => r.name === ref)) c.reassign(p, `共通ROI「${ref}」がシステムにありません。再割り当てが必要です`);
+        const roi = ctx.system?.rois.find((r: any) => r.name === ref);
+        if (ctx.system && !roi) c.reassign(p, `共通ROI「${ref}」がシステムにありません。再割り当てが必要です`);
+        else if (roi?.masterImageId && unit.masterImageId && roi.masterImageId !== unit.masterImageId) c.error(p, `共通ROI「${ref}」は別マスター画像用です`, 'master-mismatch');
       }
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
