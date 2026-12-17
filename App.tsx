@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Button, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Button, FlatList, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, setDebugLogConfig } from './src/platform/logger';
 import { defaultJob, defaultSystem, uid } from './src/core/defaults';
@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.5';
+const JS_BUILD='2026-12-17.6';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -211,7 +211,8 @@ function AppInner(){
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
         <Text>上限: 1ファイル{Math.round(loggerInfo.maxFileBytes/1024)}KiB × {loggerInfo.generations}世代 / 現在: {loggerInfo.files.map(f=>`${f.name} ${Math.round(f.size/1024)}KiB`).join(', ')||'なし'}</Text>
         <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/></View>
-        <TextInput style={styles.logBox} multiline editable={false} scrollEnabled value={logText||'「再読込」で表示します'} textAlignVertical="top"/>
+        <FlatList style={styles.logBox} data={(logText||'「再読込」で表示します').split(String.fromCharCode(10))} keyExtractor={(_,i)=>String(i)} renderItem={({item})=><Text selectable style={styles.logText}>{item}</Text>} showsVerticalScrollIndicator persistentScrollbar nestedScrollEnabled/>
+
       </>}
       {tab==='settings'&&<>
         <Text style={styles.section}>バージョン</Text>
