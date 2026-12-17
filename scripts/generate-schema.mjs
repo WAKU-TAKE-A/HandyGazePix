@@ -132,6 +132,7 @@ const schema = {
         captureUnitId: { type: 'string' },
         captureUnitName: { $ref: '#/$defs/name', description: '撮像ユニット名での参照（推奨）' },
         rois: { type: 'array', items: { $ref: '#/$defs/roi' } },
+        roiRefs: { type: 'array', items: { $ref: '#/$defs/name' }, description: 'システム共通ROIへの名前参照。参照先を直すと全ユニットに効く。個別設定はroisに実体を持つ。' },
         masterImageId: { type: 'string' },
         masterImageName: { $ref: '#/$defs/name', description: 'マスター画像名での参照。ROIはこのマスター画像に対して定義される。' },
         preprocess: { type: 'array', items: { $ref: '#/$defs/preprocessStep' } },

@@ -207,6 +207,9 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (!found) c.reassign(p, `マスター画像「${String(unit.masterImageName ?? unit.masterImageId)}」がシステムにありません。再割り当てが必要です`);
         }
       }
+      for (const ref of unit.roiRefs ?? []) {
+        if (ctx.system && !ctx.system.rois.some((r: any) => r.name === ref)) c.reassign(p, `共通ROI「${ref}」がシステムにありません。再割り当てが必要です`);
+      }
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
         const targetId = unit.params?.jobId;
@@ -275,6 +278,12 @@ export function validateSystem(system: any): ValidationResult {
     if (!['tap', 'center', 'continuous', 'manual-distance'].includes(cu.focusMode)) {
       c.error(`system.captureUnits[${i}].focusMode`, `未知のフォーカス方式です: ${String(cu.focusMode)}`);
     }
+  }
+  const roiNames = new Set<string>();
+  for (const [i, r] of (system.rois ?? []).entries()) {
+    if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, '共通ROI名は半角英数・日本語・アンダースコアのみ使えます');
+    if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `共通ROI名「${r.name}」が重複しています`, 'duplicate-name');
+    roiNames.add(r.name);
   }
   const masterNames = new Set<string>();
   for (const [i, m] of (system.masterImages ?? []).entries()) {
