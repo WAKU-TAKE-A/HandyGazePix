@@ -201,6 +201,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (!found) c.reassign(p, `撮像ユニット「${String(refName ?? refId)}」がシステムにありません。再割り当てが必要です`);
         }
       }
+      if (unit.masterImageName || unit.masterImageId) {
+        if (ctx.system) {
+          const found = (ctx.system.masterImages ?? []).some((m: any) => m.name === unit.masterImageName || m.id === unit.masterImageId);
+          if (!found) c.reassign(p, `マスター画像「${String(unit.masterImageName ?? unit.masterImageId)}」がシステムにありません。再割り当てが必要です`);
+        }
+      }
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
         const targetId = unit.params?.jobId;
@@ -269,6 +275,14 @@ export function validateSystem(system: any): ValidationResult {
     if (!['tap', 'center', 'continuous', 'manual-distance'].includes(cu.focusMode)) {
       c.error(`system.captureUnits[${i}].focusMode`, `未知のフォーカス方式です: ${String(cu.focusMode)}`);
     }
+  }
+  const masterNames = new Set<string>();
+  for (const [i, m] of (system.masterImages ?? []).entries()) {
+    if (!isValidName(m.name)) c.error(`system.masterImages[${i}].name`, 'マスター画像名は半角英数・日本語・アンダースコアのみ使えます');
+    if (masterNames.has(m.name)) c.error(`system.masterImages[${i}]`, `マスター画像名「${m.name}」が重複しています`, 'duplicate-name');
+    masterNames.add(m.name);
+    if (!(m.width > 0) || !(m.height > 0)) c.error(`system.masterImages[${i}]`, 'マスター画像のサイズが不正です');
+    if (!['capture', 'file'].includes(m.origin)) c.error(`system.masterImages[${i}].origin`, `未知の登録方法です: ${String(m.origin)}`);
   }
   if (system.debugLog) {
     const { maxFileKiB, generations } = system.debugLog;
