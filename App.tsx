@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.6';
+const JS_BUILD='2026-12-17.7';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -64,6 +64,7 @@ function AppInner(){
   const [insertAt,setInsertAt]=useState<number|null>(null);
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
   const cameraRef=useRef<CameraPanelHandle>(null);
+  const logListRef=useRef<FlatList<string>>(null);
   const [hasPermission,setHasPermission]=useState(false);
   const [nativeStates,setNativeStates]=useState(nativeModuleStates);
   const [logText,setLogText]=useState('');
@@ -74,7 +75,7 @@ function AppInner(){
 
   useEffect(()=>{logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
-  const refreshLog=()=>{setLogText(readDebugLogText().split('\n').reverse().join('\n'));setLoggerInfo(getLoggerInfo())};
+  const refreshLog=()=>{setLogText(readDebugLogText());setLoggerInfo(getLoggerInfo())};
 
   const updateJob=(next:Job)=>setJobs(prev=>prev.map(j=>j.id===next.id?next:j));
   const updateUnits=(units:FlowUnit[])=>updateJob({...job,units});
@@ -210,8 +211,8 @@ function AppInner(){
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
         <Text>上限: 1ファイル{Math.round(loggerInfo.maxFileBytes/1024)}KiB × {loggerInfo.generations}世代 / 現在: {loggerInfo.files.map(f=>`${f.name} ${Math.round(f.size/1024)}KiB`).join(', ')||'なし'}</Text>
-        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/></View>
-        <FlatList style={styles.logBox} data={(logText||'「再読込」で表示します').split(String.fromCharCode(10))} keyExtractor={(_,i)=>String(i)} renderItem={({item})=><Text selectable style={styles.logText}>{item}</Text>} showsVerticalScrollIndicator persistentScrollbar nestedScrollEnabled/>
+        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/><Button title="一番下" onPress={()=>logListRef.current?.scrollToEnd({animated:true})}/></View>
+        <FlatList ref={logListRef} onContentSizeChange={()=>logListRef.current?.scrollToEnd({animated:false})} style={styles.logBox} data={(logText||'「再読込」で表示します').split(String.fromCharCode(10))} keyExtractor={(_,i)=>String(i)} renderItem={({item})=><Text selectable style={styles.logText}>{item}</Text>} showsVerticalScrollIndicator persistentScrollbar nestedScrollEnabled/>
 
       </>}
       {tab==='settings'&&<>
