@@ -38,7 +38,7 @@ const SENSITIVE_KEY = /pass(word)?|token|secret|credential|authorization|api[-_]
 
 export function redactForLog(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return value;
-  if (value instanceof Error) return { name: value.name, message: value.message, stack: value.stack };
+  if (value instanceof Error) return { name: value.name, message: value.message };
   if (typeof value !== 'object') return value;
   if (depth >= 4) return '[depth-limit]';
   if (Array.isArray(value)) return value.slice(0, 50).map((v) => redactForLog(v, depth + 1));
