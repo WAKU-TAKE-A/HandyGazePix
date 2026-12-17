@@ -72,7 +72,7 @@ function AppInner(){
 
   useEffect(()=>{logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
-  const refreshLog=()=>{setLogText(readDebugLogText());setLoggerInfo(getLoggerInfo())};
+  const refreshLog=()=>{setLogText(readDebugLogText().split('\n').reverse().join('\n'));setLoggerInfo(getLoggerInfo())};
 
   const updateJob=(next:Job)=>setJobs(prev=>prev.map(j=>j.id===next.id?next:j));
   const updateUnits=(units:FlowUnit[])=>updateJob({...job,units});
@@ -209,7 +209,7 @@ function AppInner(){
         <Text selectable style={styles.logText}>{logText||'「再読込」で表示します'}</Text>
         <Text style={styles.section}>実行ログ</Text>
         <Button title="CSV出力" onPress={exportCsv}/>
-        {runs.map(r=><View key={r.runId} style={styles.card}><Text style={styles.cardTitle}>{r.jobName}: {r.judgement}</Text><Text>{r.startedAt}</Text>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</View>)}
+        {[...runs].sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).map(r=><View key={r.runId} style={styles.card}><Text style={styles.cardTitle}>{r.jobName}: {r.judgement}</Text><Text>{r.startedAt}</Text>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</View>)}
       </>}
       {tab==='settings'&&<>
         <View style={styles.row}><Text>バックグラウンドでも実行する</Text><Switch value={system.backgroundExecution} onValueChange={backgroundExecution=>setSystem({...system,backgroundExecution})}/></View>
