@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Button, FlatList, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, Button, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, setDebugLogConfig } from './src/platform/logger';
 import { defaultJob, defaultSystem, uid } from './src/core/defaults';
@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.17';
+const JS_BUILD='2026-12-17.18';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -60,6 +60,7 @@ function AppInner(){
   const [runs,setRuns]=useState<RunResult[]>([]);
   const [status,setStatus]=useState('準備完了');
   const [cameraPosition,setCameraPosition]=useState<'back'|'front'>('back');
+  const [masterFlow,setMasterFlow]=useState<null|{step:'source'|'capture'|'confirm';sourceId?:string;photo?:{path:string;width:number;height:number}}>(null);
   const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
   const [insertAt,setInsertAt]=useState<number|null>(null);
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
@@ -127,11 +128,17 @@ function AppInner(){
     const a=r.assets[0];
     await addMaster(a.uri,a.width,a.height,'file','画像ファイル');
   };
-  const addMasterFromCapture=async()=>{
+  const addMasterFromCapture=async()=>{ setMasterFlow({step:'source'}); };
+  const masterCapture=async()=>{
     const photo=await cameraRef.current?.takePhoto();
-    if(!photo){Alert.alert('マスター画像','実行タブでカメラを表示してから撮像してください');return}
-    setLastFrameUri(photo.path);setLastFrameSize({width:photo.width,height:photo.height});
-    await addMaster(photo.path,photo.width,photo.height,'capture',cameraPosition==='back'?'スマホ背面カメラ':'スマホ前面カメラ');
+    if(!photo){Alert.alert('マスター画像','撮像できませんでした');return}
+    setMasterFlow(f=>f?{...f,step:'confirm',photo}:f);
+  };
+  const masterSave=async()=>{
+    if(!masterFlow?.photo)return;
+    const src=system.sources.find(x=>x.id===masterFlow.sourceId);
+    await addMaster(masterFlow.photo.path,masterFlow.photo.width,masterFlow.photo.height,'capture',src?.name);
+    setMasterFlow(null);
   };
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(runs),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
@@ -220,8 +227,6 @@ function AppInner(){
           <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/>{source.kind==='folder'&&<Button title="消費済みをリセット" onPress={()=>Alert.alert('フォルダ','消費済み記録をリセットしました')}/>}<TextInput style={styles.input} placeholder="URI / パス" value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
-        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
-        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/></View>
         <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
         {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>
           <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
@@ -272,6 +277,26 @@ function AppInner(){
         <Text>preview APK＋OTA運用。JS/TS変更はOTA、ネイティブ変更時はAPK再ビルド。</Text>
       </>}
     </ScrollView>
+    <Modal visible={masterFlow!==null} animationType="slide"><View style={{flex:1,padding:16,gap:12,backgroundColor:'#f4f6f8'}}>
+      <Text style={styles.section}>マスター画像登録</Text>
+      {masterFlow?.step==='source'&&<>
+        <Text>1. 画像ソースを選択</Text>
+        {system.sources.map(src=><Button key={src.id} title={`${src.name}（${src.kind}）`} onPress={()=>{if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}}/>)}
+        <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
+      </>}
+      {masterFlow?.step==='capture'&&<>
+        <Text>2. 撮像（{system.sources.find(x=>x.id===masterFlow.sourceId)?.name}）</Text>
+        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
+        <View style={styles.row}><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像" onPress={()=>void masterCapture()}/></View>
+        <Button title="戻る" onPress={()=>setMasterFlow({step:'source'})}/>
+      </>}
+      {masterFlow?.step==='confirm'&&masterFlow.photo&&<>
+        <Text>3. 確認（{masterFlow.photo.width}×{masterFlow.photo.height}）</Text>
+        <Image source={{uri:masterFlow.photo.path}} style={{width:'100%',height:360,resizeMode:'contain',backgroundColor:'#111'}}/>
+        <View style={styles.row}><Button title="撮り直し" onPress={()=>setMasterFlow(f=>f?{...f,step:'capture',photo:undefined}:f)}/><Button title="OK、保存" onPress={()=>void masterSave()}/></View>
+        <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
+      </>}
+    </View></Modal>
     <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];u.splice(insertAt??u.length,0,t.make());updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
