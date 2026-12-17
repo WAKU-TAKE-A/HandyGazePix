@@ -90,3 +90,17 @@ export async function writeTextFile(name: string, content: string) {
   await fs().writeAsStringAsync(uri, content);
   return uri;
 }
+
+/** Let the user pick a folder (SAF) and write the file there so it is
+ * visible outside the app-private directory. Returns the SAF uri, or
+ * null when the user cancels. */
+export async function exportTextFile(name: string, content: string, mimeType = 'text/plain'): Promise<string | null> {
+  const saf = fs().StorageAccessFramework;
+  if (!saf?.requestDirectoryPermissionsAsync) return null;
+  const perm = await saf.requestDirectoryPermissionsAsync();
+  if (!perm.granted) return null;
+  const uri = await saf.createFileAsync(perm.directoryUri, name, mimeType);
+  await fs().writeAsStringAsync(uri, content);
+  logDebug('info', 'storage', 'export_file', { name, uri });
+  return uri;
+}

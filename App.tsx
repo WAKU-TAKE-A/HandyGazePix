@@ -14,7 +14,7 @@ import { RoiEditor } from './src/ui/RoiEditor';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, loadRuns, saveDefinitions, saveRun, writeTextFile } from './src/platform/storage';
+import { loadDefinitions, loadRuns, saveDefinitions, saveRun, exportTextFile, writeTextFile } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
@@ -106,9 +106,9 @@ function AppInner(){
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
   };
   const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:'新規画像ソース',kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
-  const exportCsv=async()=>{const uri=await writeTextFile(`inspection-log-${Date.now()}.csv`,runsToCsv(runs));Alert.alert('CSV出力',uri)};
-  const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await writeTextFile(`${job.name}.json`,new TextDecoder().decode(bytes));Alert.alert('エクスポート',uri)};
-  const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await writeTextFile('system.json',new TextDecoder().decode(bytes));Alert.alert('エクスポート',uri)};
+  const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(runs),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
+  const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
+  const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
   const importFromFile=async()=>{
     const DocumentPicker=loadNativeModule('document-picker');
     if(!DocumentPicker){Alert.alert('インポート','DocumentPickerを読み込めませんでした');return}
