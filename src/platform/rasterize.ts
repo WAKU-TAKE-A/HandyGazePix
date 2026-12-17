@@ -50,8 +50,8 @@ export async function rasterizePhotoRegion(
     let base64: string;
     if (actions.length === 0) {
       // No crop: decode the original file bytes, no JPEG recompression.
-      const FileSystem = require('expo-file-system');
-      base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+      const FileSystem = require('expo-file-system/legacy');
+      base64 = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
     } else {
       const result = await manipulator.manipulateAsync(uri, actions, {
         compress: 1,
