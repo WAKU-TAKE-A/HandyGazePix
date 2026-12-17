@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.21';
+const JS_BUILD='2026-12-18.1';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -251,8 +251,15 @@ function AppInner(){
           setSystem({...system,rois:[...system.rois.filter(r=>r.masterImageId&&r.masterImageId!==m.id),...rois.map(r=>({...r,masterImageId:m.id,masterImageName:m.name}))]});
         }}/>:<Text>マスター画像を登録すると共通ROIを描けます。</Text>})()}
         <Text style={styles.section}>撮像ユニット</Text>
-        {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}><Text style={styles.cardTitle}>{cap.name}</Text><Text>フォーカス: {cap.focusMode}</Text>
+        <Button title="撮像ユニット追加" onPress={()=>{let n=system.captureUnits.length+1;while(system.captureUnits.some(c=>c.name===`撮像ユニット${n}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像ユニット${n}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center',preprocess:[]}]})}}/>
+        {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>
+          {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
+          <TextInput style={styles.input} value={cap.name} onChangeText={name=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name}:c)})}/>
+          <Text>撮像ソース</Text>
+          <ScrollView horizontal>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,cap.sourceId===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</ScrollView>
+          <Text>フォーカス: {cap.focusMode}</Text>
           <ScrollView horizontal>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{mode}</Text></Pressable>)}</ScrollView>
+          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${cap.name}"`));if(used){Alert.alert('撮像ユニット','ジョブで参照中のため削除できません');return}setSystem({...system,captureUnits:system.captureUnits.filter(c=>c.id!==cap.id)})}}/>
         </View>)}
       </>}
       {tab==='run'&&<>
