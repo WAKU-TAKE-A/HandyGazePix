@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.16';
+const JS_BUILD='2026-12-17.17';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -220,6 +220,8 @@ function AppInner(){
           <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/>{source.kind==='folder'&&<Button title="消費済みをリセット" onPress={()=>Alert.alert('フォルダ','消費済み記録をリセットしました')}/>}<TextInput style={styles.input} placeholder="URI / パス" value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
+        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
+        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/></View>
         <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
         {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>
           <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
