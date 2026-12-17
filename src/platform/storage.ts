@@ -104,3 +104,14 @@ export async function exportTextFile(name: string, content: string, mimeType = '
   logDebug('info', 'storage', 'export_file', { name, uri });
   return uri;
 }
+
+/** Copy an image into app storage so a master image survives cache cleanup. */
+export async function copyToMasterStorage(uri: string, id: string): Promise<string> {
+  await ensure();
+  const dir = `${root()}masters/`;
+  await fs().makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+  const ext = uri.split('.').pop()?.split('?')[0]?.slice(0, 5) || 'jpg';
+  const dest = `${dir}${id}.${ext}`;
+  await fs().copyAsync({ from: uri, to: dest });
+  return dest;
+}

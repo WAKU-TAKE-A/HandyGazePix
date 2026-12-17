@@ -172,8 +172,9 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
   const [canvasWidth, setCanvasWidth] = useState(320);
   const [draft, setDraft] = useState<Roi | null>(null);
   const [lineWidth, setLineWidth] = useState(8);
+  const [zoom, setZoom] = useState(1);
 
-  const scale = canvasWidth / imageWidth;
+  const scale = (canvasWidth / imageWidth) * zoom;
   const canvasHeight = imageHeight * scale;
   const selected = props.rois.find((r) => r.id === selectedId) ?? null;
 
@@ -543,10 +544,16 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
         ))}
       </ScrollView>
       <Text style={styles.meta}>{MODES.find((m) => m.mode === mode)?.hint}。既存ROIはタップで選択、ドラッグで移動できます。</Text>
+      <View style={styles.numberRow}>
+        <Pressable style={styles.chip} onPress={() => setZoom((z) => Math.max(0.25, z / 1.5))}><Text>縮小</Text></Pressable>
+        <Pressable style={styles.chip} onPress={() => setZoom(1)}><Text>フィット</Text></Pressable>
+        <Pressable style={styles.chip} onPress={() => setZoom((z) => Math.min(8, z * 1.5))}><Text>拡大</Text></Pressable>
+        <Text style={styles.meta}>{Math.round(zoom * 100)}%</Text>
+      </View>
 
+      <ScrollView horizontal nestedScrollEnabled onLayout={(e) => setCanvasWidth(e.nativeEvent.layout.width)}>
       <View
-        style={[styles.canvas, { height: canvasHeight }]}
-        onLayout={(e) => setCanvasWidth(e.nativeEvent.layout.width)}
+        style={[styles.canvas, { height: canvasHeight, width: canvasWidth * zoom }]}
         {...panResponder.panHandlers}
       >
         {props.imageUri ? (
@@ -560,6 +567,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
         {draft && renderRoi(draft, true)}
         {renderHandles()}
       </View>
+      </ScrollView>
 
       {props.rois.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>

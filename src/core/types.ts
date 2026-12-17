@@ -9,10 +9,11 @@ export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circ
 export interface PreprocessStep { id:string; type:string; params:Record<string,number|string|boolean>; }
 export type UnitKind = 'capture'|'inspection'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
 export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }
-export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; captureUnitName?:string; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; preprocess?:PreprocessStep[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
+export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; preprocess?:PreprocessStep[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
-export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; variables:VariableDef[]; backgroundExecution:boolean; debugLog?:{maxFileKiB:number; generations:number}; }
+export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; createdAt:string; }
+export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; masterImages?:MasterImage[]; variables:VariableDef[]; backgroundExecution:boolean; debugLog?:{maxFileKiB:number; generations:number}; }
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; }
