@@ -14,7 +14,7 @@ import { RoiEditor } from './src/ui/RoiEditor';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, loadRuns, saveDefinitions, saveRun, exportTextFile, writeTextFile } from './src/platform/storage';
+import { loadDefinitions, loadRuns, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.11';
+const JS_BUILD='2026-12-17.12';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -109,6 +109,28 @@ function AppInner(){
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
   };
   const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:'新規画像ソース',kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
+  const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
+    const id=uid('master');
+    try{
+      const stored=await copyToMasterStorage(uri,id);
+      const name=`マスター${(system.masterImages?.length??0)+1}`;
+      setSystem({...system,masterImages:[...(system.masterImages??[]),{id,name,uri:stored,width,height,origin,sourceName,createdAt:new Date().toISOString()}]});
+      logDebug('info','master','register',{id,width,height,origin,sourceName});
+      Alert.alert('マスター画像',`${name}（${width}×${height}）を登録しました`);
+    }catch(e){Alert.alert('マスター登録エラー',e instanceof Error?e.message:String(e))}
+  };
+  const addMasterFromFile=async()=>{
+    const ImagePicker=loadNativeModule('image-picker');
+    if(!ImagePicker){Alert.alert('マスター画像','ImagePickerを読み込めませんでした');return}
+    const r=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],quality:1});
+    if(r.canceled||!r.assets?.[0])return;
+    const a=r.assets[0];
+    await addMaster(a.uri,a.width,a.height,'file','画像ファイル');
+  };
+  const addMasterFromCapture=async()=>{
+    if(!lastFrameUri){Alert.alert('マスター画像','先にジョブを実行して撮像してください');return}
+    await addMaster(lastFrameUri,lastFrameSize.width,lastFrameSize.height,'capture',cameraPosition==='back'?'スマホ背面カメラ':'スマホ前面カメラ');
+  };
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(runs),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
   const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
@@ -175,7 +197,12 @@ function AppInner(){
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
-            {unit.kind==='inspection'&&<RoiEditor rois={unit.rois??[]} imageWidth={lastFrameSize.width} imageHeight={lastFrameSize.height} imageUri={lastFrameUri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>}
+            {unit.kind==='inspection'&&<>
+              <Text style={styles.label}>マスター画像</Text>
+              <ScrollView horizontal>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,unit.masterImageId===m.id&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,masterImageId:m.id,masterImageName:m.name}:u))}><Text>{m.name}（{m.width}×{m.height}）</Text></Pressable>)}</ScrollView>
+              {!(system.masterImages?.length)&&<Text>マスター画像が未登録です。画像ソースタブで登録してください。</Text>}
+              {(()=>{const m=(system.masterImages??[]).find(x=>x.id===unit.masterImageId);return m?<RoiEditor rois={unit.rois??[]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
+            </>}
             {unit.kind==='capture'&&<ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,captureUnitId:c.id,captureUnitName:c.name}:u))}><Text>{c.name}</Text></Pressable>)}</ScrollView>}
           </View>}
           <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>
@@ -188,6 +215,13 @@ function AppInner(){
           <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,name}:s)})}/>
           <ScrollView horizontal>{sourceKinds.map(kind=><Pressable key={kind} style={[styles.chip,source.kind===kind&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,kind}:s)})}><Text>{kind}</Text></Pressable>)}</ScrollView>
           {source.kind==='folder'&&<Button title="消費済みをリセット" onPress={()=>Alert.alert('フォルダ','消費済み記録をリセットしました')}/>}<TextInput style={styles.input} placeholder="URI / パス" value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+        </View>)}
+        <Text style={styles.section}>マスター画像</Text>
+        <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
+        {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>
+          <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
+          <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
+          <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/>
         </View>)}
         <Text style={styles.section}>撮像ユニット</Text>
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}><Text style={styles.cardTitle}>{cap.name}</Text><Text>フォーカス: {cap.focusMode}</Text>

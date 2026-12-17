@@ -1,6 +1,6 @@
 import type { Job, SystemDef } from './types';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
-export const defaultSystem=():SystemDef=>({version:1,backgroundExecution:false,debugLog:{maxFileKiB:1024,generations:10},sources:[
+export const defaultSystem=():SystemDef=>({version:1,backgroundExecution:false,masterImages:[],debugLog:{maxFileKiB:1024,generations:10},sources:[
  {id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']},
  {id:'src-front',name:'スマホ前面カメラ',kind:'phone-front',capabilities:['preview','capture','focus']},
  {id:'src-usb',name:'USB_Webカメラ',kind:'usb-uvc',capabilities:['capture']},
