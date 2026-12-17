@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-17.7';
+const JS_BUILD='2026-12-17.8';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -211,8 +211,8 @@ function AppInner(){
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
         <Text>上限: 1ファイル{Math.round(loggerInfo.maxFileBytes/1024)}KiB × {loggerInfo.generations}世代 / 現在: {loggerInfo.files.map(f=>`${f.name} ${Math.round(f.size/1024)}KiB`).join(', ')||'なし'}</Text>
-        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/><Button title="一番下" onPress={()=>logListRef.current?.scrollToEnd({animated:true})}/></View>
-        <FlatList ref={logListRef} onContentSizeChange={()=>logListRef.current?.scrollToEnd({animated:false})} style={styles.logBox} data={(logText||'「再読込」で表示します').split(String.fromCharCode(10))} keyExtractor={(_,i)=>String(i)} renderItem={({item})=><Text selectable style={styles.logText}>{item}</Text>} showsVerticalScrollIndicator persistentScrollbar nestedScrollEnabled/>
+        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/></View>
+        <Text selectable style={styles.logBox}>{logText||'「再読込」で表示します'}</Text>
 
       </>}
       {tab==='settings'&&<>
@@ -245,5 +245,5 @@ const styles=StyleSheet.create({
  plus:{alignItems:'center',padding:8},chip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:8,marginRight:8},chipActive:{backgroundColor:'#90caf9'},
  detail:{backgroundColor:'#eef4fa',padding:12,borderRadius:12},section:{fontSize:20,fontWeight:'700',marginTop:12},row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  cameraBox:{height:360,backgroundColor:'#111',borderRadius:16,overflow:'hidden'},center:{flex:1,alignItems:'center',justifyContent:'center',gap:12},
- modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'},logText:{fontSize:11},logBox:{height:320,backgroundColor:'white',borderRadius:8,padding:8,borderWidth:1,borderColor:'#ccc',fontSize:11,color:'#111'}
+ modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'},logText:{fontSize:11},logBox:{backgroundColor:'white',borderRadius:8,padding:8,borderWidth:1,borderColor:'#ccc',fontSize:11,color:'#111'}
 });
