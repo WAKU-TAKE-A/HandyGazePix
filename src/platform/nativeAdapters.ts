@@ -1,5 +1,7 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
+import { NativeModules } from 'react-native';
 import { breadcrumb, logDebug } from './logger';
+import { inspectWithOpenCV } from './opencvInspect';
 
 // Native modules are loaded lazily, one at a time, only when actually used.
 // A breadcrumb is persisted before each require(), so if a module crashes the
@@ -16,7 +18,9 @@ export type NativeModuleName =
   | 'document-picker'
   | 'image-picker'
   | 'zip-archive'
-  | 'secure-store';
+  | 'secure-store'
+  | 'image-manipulator'
+  | 'hgp-vision';
 
 export const NATIVE_MODULE_NAMES: NativeModuleName[] = [
   'vision-camera',
@@ -31,6 +35,8 @@ export const NATIVE_MODULE_NAMES: NativeModuleName[] = [
   'image-picker',
   'zip-archive',
   'secure-store',
+  'image-manipulator',
+  'hgp-vision',
 ];
 
 export type NativeModuleState = 'unknown' | 'ok' | 'failed';
@@ -64,6 +70,10 @@ function requireModule(name: NativeModuleName): unknown {
       return require('react-native-zip-archive');
     case 'secure-store':
       return require('expo-secure-store');
+    case 'image-manipulator':
+      return require('expo-image-manipulator');
+    case 'hgp-vision':
+      return require('../../modules/hgp-vision/src');
   }
 }
 
@@ -73,6 +83,12 @@ export function loadNativeModule<T = any>(name: NativeModuleName): T | null {
   breadcrumb('native', `load_start:${name}`);
   const started = Date.now();
   try {
+    // onnxruntime-react-native calls NativeModules.Onnxruntime.install() at
+    // import time and crashes the process if the package was not registered.
+    // Check first so a missing registration becomes a failed state, not a crash.
+    if (name === 'onnx' && typeof NativeModules.Onnxruntime?.install !== 'function') {
+      throw new Error('NativeModules.Onnxruntime is not registered (OnnxruntimePackage missing)');
+    }
     const mod = requireModule(name);
     cache.set(name, mod);
     states.set(name, 'ok');
@@ -128,6 +144,36 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
       outputs: session.outputNames as unknown as Value,
       note: '前処理・後処理契約はモデル登録時に検証',
     };
+  }
+  if (type === 'feature-matching' || type === 'shape-matching') {
+    const vision = loadNativeModule('hgp-vision');
+    const templateUri = String(unit.params?.templateUri ?? '');
+    if (!vision || !templateUri || !frame.uri) return null;
+    const result =
+      type === 'feature-matching'
+        ? await vision.orbMatch(templateUri, frame.uri, {
+            nfeatures: Number(unit.params?.maxFeatures ?? 1000),
+            ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
+            ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
+          })
+        : await vision.shapeMatch(templateUri, frame.uri, {});
+    for (const st of result.stages ?? []) {
+      logDebug(result.ok ? 'info' : 'warn', 'native', `${type}:${st.stage}`, { ms: st.ms, detail: st.detail });
+    }
+    if (!result.ok) throw new Error(result.error ?? `${type} failed`);
+    return {
+      score: result.score ?? 0,
+      x: result.center?.x ?? result.x ?? 0,
+      y: result.center?.y ?? result.y ?? 0,
+      angle: result.angleDeg ?? 0,
+      matches: result.matches ?? 0,
+      inliers: result.inliers ?? 0,
+    };
+  }
+  const opencv = loadNativeModule('opencv');
+  if (opencv) {
+    const result = await inspectWithOpenCV(unit, frame, opencv);
+    if (result) return result;
   }
   return null;
 }

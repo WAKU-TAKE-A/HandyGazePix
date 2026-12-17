@@ -1,13 +1,15 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
-import { applyPreprocess, blobs, demoRaster, measureBasic, ncc, profile } from './image';
-import type { FlowUnit, FrameRef, Job, Judgement, RunResult, SystemDef, UnitResult, Value } from './types';
+import { applyPreprocess, blobs, demoRaster, measureBasic, profile } from './image';
+import type { FlowUnit, FrameRef, Job, Judgement, RasterImage, Roi, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
+import { formatLocalIso } from './debugLog';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit)=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<'pressed'|'timeout'|'cancelled'>;
  communicate?:(unit:FlowUnit,ctx:RunContext)=>Promise<Record<string,Value>>;
  inspectNative?:(unit:FlowUnit,frame:FrameRef)=>Promise<Record<string,Value>|null>;
+ loadRaster?:(frame:FrameRef,roi?:Roi)=>Promise<{raster:RasterImage;offsetX:number;offsetY:number}|null>;
  onUnit?:(result:UnitResult,unit:FlowUnit)=>void;
  onUnitStart?:(unit:FlowUnit)=>void;
 }
@@ -22,18 +24,18 @@ export class ExecutionEngine{
  private busy=false;
  constructor(private system:SystemDef,private jobs:Job[],private hooks:EngineHooks){}
  get isBusy(){return this.busy}
- async run(jobId:string,simulation=false):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:new Date().toISOString(),finishedAt:new Date().toISOString(),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation)}finally{this.busy=false}}
+ async run(jobId:string,simulation=false):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation)}finally{this.busy=false}}
  async runMany(jobIds:string[],simulation=false){const out:RunResult[]=[];for(const id of jobIds)out.push(await this.run(id,simulation));return out}
- private async runJob(job:Job,simulation:boolean,parent?:RunContext):Promise<RunResult>{const startedAt=new Date().toISOString();const ctx=parent??new RunContext(this.system,job,simulation);const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
+ private async runJob(job:Job,simulation:boolean,parent?:RunContext):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation);const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
   if(!job.finalJudgementExpression)throw new Error('ジョブ全体の終了判定が未設定です');
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
   try{await this.execUnits(job.units,ctx,results)}catch(e){if(e instanceof EndSignal)judgement=e.judgement;else throw e}finally{ctx.chainUnitNames.pop();ctx.job=previousJob}
   if(judgement==='OK'){try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG'}catch{judgement='NG'}}
-  return{runId:uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:new Date().toISOString(),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined})),simulation}}
+  return{runId:uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined})),simulation}}
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
- private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=new Date().toISOString();let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
+ private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
   try{
    if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit);ctx.currentFrame=frame;ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??''}}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
@@ -47,7 +49,7 @@ export class ExecutionEngine{
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
    else if(unit.kind==='communication'||unit.kind==='plc'){outputs=ctx.simulation?{simulated:true}:await (this.hooks.communicate?.(unit,ctx)??Promise.resolve({sent:true}))}
   }catch(e){if(e instanceof BreakSignal||e instanceof ContinueSignal||e instanceof EndSignal)throw e;judgement='NG';error=e instanceof Error?e.message:String(e);outputs.error=error}
-  outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:new Date().toISOString()};results.push(result);ctx.outputs.set(unit.name,outputs);this.hooks.onUnit?.(result,unit)}
+  outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date())};results.push(result);ctx.outputs.set(unit.name,outputs);this.hooks.onUnit?.(result,unit)}
  private judge(unit:FlowUnit,o:Record<string,Value>,ctx:RunContext):{judgement:Judgement;reasons:string[]}{const p=unit.params??{};const reasons:string[]=[];
   if(o.positionCorrectionError&&p.allowPositionCorrectionFailure!==true)reasons.push('位置補正失敗');
   for(const cond of unit.judgement??[]){const v=o[cond.output];
@@ -61,10 +63,12 @@ export class ExecutionEngine{
   if(typeof o.count==='number'&&p.minCount!==undefined&&o.count<Number(p.minCount))reasons.push('countが旧判定下限未満です');
   if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
- private async inspect(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{const frame=ctx.currentFrame;if(!frame)throw new Error('撮像画像がありません');const native=await this.hooks.inspectNative?.(unit,frame);if(native)return native;const raster=applyPreprocess(frame.raster??demoRaster(frame.width||320,frame.height||240),unit.preprocess);const roi=unit.rois?.[0];const type=unit.inspectionType??'gray';
+ private async inspect(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{const frame=ctx.currentFrame;if(!frame)throw new Error('撮像画像がありません');const native=await this.hooks.inspectNative?.(unit,frame);if(native)return native;let roi=unit.rois?.[0];let source=frame.raster;
+  if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;if(roi&&(region.offsetX||region.offsetY))roi={...roi,x:roi.x-region.offsetX,y:roi.y-region.offsetY,points:roi.points?.map(pt=>({x:pt.x-region.offsetX,y:pt.y-region.offsetY}))}}}
+  const raster=applyPreprocess(source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480)),unit.preprocess);const type=unit.inspectionType??'gray';
   if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
   if(type==='blob'){const list=blobs(raster,Number(unit.params?.threshold??128),roi);return{count:list.length,area:list[0]?.area??0,centroidX:list[0]?.centroidX??0,centroidY:list[0]?.centroidY??0,blobs:list as unknown as Value}}
   if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x');return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
-  if(type==='matching-ncc'){const m=ncc(raster,demoRaster(80,80));return{score:m.score,x:m.x,y:m.y}}
+  if(type==='matching-ncc'||type==='shape-matching'||type==='analog-meter')return{count:0,note:'ネイティブ経路でのみ実行可能（テンプレート未指定・ライブラリ未選定・実画像なし）'};
   return{method:unit.method??type,note:'ネイティブアダプタ未接続または対象なし',count:0}}
 }

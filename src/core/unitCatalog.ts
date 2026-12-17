@@ -51,66 +51,110 @@ const out = (key: string, label: string, type: OutputDef['type'] = 'number', uni
   key, label, type, unit,
 });
 
+const monoConversionParam = (): ParamDef =>
+  en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], {
+    default: 'gray',
+    description: '計測対象チャンネル。meanR/G/Bは常にカラー平均',
+  });
+
 export const INSPECTION_TYPES: UnitTypeDef[] = [
   {
-    kind: 'inspection', inspectionType: 'gray', label: '濃淡検査', implemented: 'js',
-    params: [],
+    kind: 'inspection', inspectionType: 'gray', label: '濃淡検査', implemented: 'native',
+    params: [en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], { default: 'gray', description: 'mean/min/maxの対象チャンネル。meanR/G/Bは常にカラー平均' })],
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
-    kind: 'inspection', inspectionType: 'area-color', label: 'エリア＋色', implemented: 'js',
+    kind: 'inspection', inspectionType: 'area-color', label: 'エリア＋色', implemented: 'native',
     note: '濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。',
-    params: [],
+    params: [en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], { default: 'gray', description: 'mean/min/maxの対象チャンネル。meanR/G/Bは常にカラー平均' })],
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
-    kind: 'inspection', inspectionType: 'blob', label: 'ブロブ', implemented: 'js',
-    params: [int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128, description: 'この値以下の画素をブロブとして数える' })],
+    kind: 'inspection', inspectionType: 'blob', label: 'ブロブ', implemented: 'native',
+    note: 'connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。',
+    params: [
+      int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
+      bool('invert', '暗ブロブ検出', { default: true, description: 'true: しきい値以下をブロブ、false: しきい値超をブロブ' }),
+      int('minArea', '最小面積', { min: 1, default: 3, unit: 'px' }),
+      int('maxArea', '最大面積（0で無制限）', { min: 0, default: 0, unit: 'px' }),
+      monoConversionParam(),
+    ],
     outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array')],
   },
   {
-    kind: 'inspection', inspectionType: 'profile', label: 'プロファイル', implemented: 'js',
-    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x' })],
+    kind: 'inspection', inspectionType: 'profile', label: 'プロファイル', implemented: 'native',
+    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x' }), int('smoothingWidth', '平滑化幅', { min: 1, max: 101, default: 1, unit: 'px', description: '1で平滑化なし。移動平均の窓幅' }), monoConversionParam()],
     outputs: [out('edgePosition', 'エッジ位置', 'number', 'px'), out('edgeWidth', 'エッジ幅', 'number', 'px'), out('peak', 'ピーク値'), out('valley', '谷値'), out('mean', '平均'), out('min', '最小'), out('max', '最大'), out('profile', 'プロファイル点列', 'array')],
   },
   {
-    kind: 'inspection', inspectionType: 'matching-ncc', label: '形状マッチング（NCC）', implemented: 'partial',
-    note: 'テンプレート画像の登録は未実装。現在はデモ画像との照合。',
-    params: [],
+    kind: 'inspection', inspectionType: 'matching-ncc', label: 'NCCマッチング', implemented: 'native',
+    note: 'OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指定が必須。形状マッチングとは別物。',
+    params: [
+      str('templateUri', 'テンプレート画像URI', { default: '' }),
+      en('method', 'method', ['TM_SQDIFF_NORMED', 'TM_CCORR_NORMED', 'TM_CCOEFF_NORMED'], { default: 'TM_CCORR_NORMED', description: 'IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致' }),
+      monoConversionParam(),
+    ],
     outputs: [out('score', '相関スコア'), out('x', '位置X', 'number', 'px'), out('y', '位置Y', 'number', 'px')],
   },
   {
+    kind: 'inspection', inspectionType: 'shape-matching', label: '形状マッチング', implemented: 'unimplemented',
+    note: '勾配方向方式。既存OSSをAndroidで評価して合わなければ自前実装する方針で、ライブラリ選定が未了のため未実装。NCCマッチングとは別。',
+    params: [],
+    outputs: [out('score', 'スコア'), out('x', '位置X', 'number', 'px'), out('y', '位置Y', 'number', 'px'), out('angle', '角度', 'number', 'deg')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'feature-matching', label: '特徴点マッチング（ORB）', implemented: 'native',
+    note: '自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。',
+    params: [str('templateUri', 'テンプレート画像URI', { default: '' }), int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 1000 }), num('ratioThreshold', 'ratio testしきい値', { min: 0, max: 1, default: 0.75 }), num('ransacThreshold', 'RANSAC再投影しきい値', { min: 0, default: 3, unit: 'px' })],
+    outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('matches', '対応点数', 'integer'), out('inliers', 'インライア数', 'integer')],
+  },
+  {
     kind: 'inspection', inspectionType: 'ocr', label: '文字認識', implemented: 'native',
-    note: 'ML Kit（日本語）を使用。methodはmlkit。',
+    note: 'ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。',
     params: [],
     outputs: [out('text', '認識文字列', 'string'), out('count', 'テキストブロック数', 'integer')],
   },
   {
     kind: 'inspection', inspectionType: 'barcode', label: 'コード読取', implemented: 'native',
-    note: 'ML Kitバーコードスキャンを使用。methodはmlkit。',
+    note: 'ML Kitバーコードスキャンを使用。引数なし・固定。',
     params: [],
     outputs: [out('count', '読取数', 'integer'), out('values', '読取値一覧', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'object-mlkit', label: '物体検出（ML Kit）', implemented: 'native',
+    note: 'ML Kitを使用。引数なし・固定。',
     params: [],
     outputs: [out('count', '検出数', 'integer')],
   },
   {
     kind: 'inspection', inspectionType: 'pose-mlkit', label: '姿勢検出（ML Kit）', implemented: 'native',
+    note: 'ML Kitを使用。引数なし・固定。',
     params: [],
     outputs: [out('count', 'ランドマーク数', 'integer')],
   },
   {
     kind: 'inspection', inspectionType: 'face', label: '顔検出', implemented: 'native',
+    note: 'ML Kitを使用。引数なし・固定。',
     params: [],
     outputs: [out('count', '顔数', 'integer')],
   },
   {
-    kind: 'inspection', inspectionType: 'analog-meter', label: 'アナログメーター', implemented: 'unimplemented',
-    note: '処理は未実装。実行するとcount:0が返る。中心・角度パラメータは将来用で現在は効かないため定義しない。',
-    params: [],
-    outputs: [out('count', '検出数', 'integer')],
+    kind: 'inspection', inspectionType: 'analog-meter', label: 'アナログメーター', implemented: 'native',
+    note: 'Vision Edition 2 アナログメーター読み取りユニット準拠。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。',
+    params: [
+      num('centerX', '円の中心X', { unit: 'px' }), num('centerY', '円の中心Y', { unit: 'px' }),
+      num('radius', '半径', { min: 1, unit: 'px' }), num('innerRadiusRatio', '内半径比', { min: 0, max: 0.95, default: 0.5 }),
+      num('startAngleDeg', '始点角度', { default: 135, unit: 'deg' }), num('sweepAngleDeg', '角度の拡張（時計回り正）', { default: 270, unit: 'deg' }),
+      en('edgeDirection', 'エッジ検出方向', ['all', 'dark-to-light', 'light-to-dark', 'center-dark', 'center-light'], { default: 'center-dark' }),
+      num('edgeThreshold', 'エッジ強度しきい値', { min: 0, default: 10 }),
+      int('filterWidth', 'エッジフィルター幅', { min: 1, max: 51, default: 5 }),
+      num('needleWidthMinDeg', '針幅の最小値', { min: 0, default: 0.5, unit: 'deg' }), num('needleWidthMaxDeg', '針幅の最大値', { min: 0, default: 10, unit: 'deg' }),
+      en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], { default: 'gray' }),
+      num('minAngleDeg', 'メーター最小値の角度', { default: 135, unit: 'deg' }), num('minValue', 'メーターの最小値', { default: 0 }),
+      num('maxAngleDeg', 'メーター最大値までの回転角度', { default: 270, unit: 'deg' }), num('maxValue', 'メーターの最大値', { default: 100 }),
+      num('centerCorrectionDeg', '針中央の角度補正', { default: 0, unit: 'deg' }),
+    ],
+    outputs: [out('value', 'メーター数値'), out('angleDeg', '針角度', 'number', 'deg'), out('edgeStrength', 'エッジ強度'), out('count', '検出数', 'integer')],
   },
   {
     kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'partial',
@@ -217,16 +261,23 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   },
 ];
 
+// Preprocess parameter keys, choices and defaults follow the IJToolsUsingOpenCV
+// dialogs (OCV_GaussianBlur, OCUtil_BluredImageDiff, OCV_Threshold,
+// OCV_AdaptiveThreshold, OCV_Canny, OCV_MedianBlur, OCV_MorphologyEx,
+// OCV_BilateralFilter) so settings transfer between the two tools.
+const BORDER_TYPES = ['BORDER_CONSTANT', 'BORDER_REPLICATE', 'BORDER_REFLECT', 'BORDER_REFLECT101', 'BORDER_ISOLATED'];
 export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[] }[] = [
-  { type: 'blur', label: 'ぼかし', params: [int('radius', '半径', { min: 0, max: 50, default: 2, unit: 'px' })] },
-  { type: 'smoothed-difference', label: '平滑化差分', params: [int('smallRadius', '小半径', { min: 0, max: 50, default: 1, unit: 'px' }), int('largeRadius', '大半径', { min: 1, max: 100, default: 5, unit: 'px' }), num('offset', 'オフセット', { min: 0, max: 255, default: 128 })] },
-  { type: 'threshold', label: '2値化', params: [int('threshold', 'しきい値', { min: 0, max: 255, default: 128 })] },
-  { type: 'adaptive-threshold', label: '適応的2値化', params: [int('threshold', 'しきい値', { min: 0, max: 255, default: 128 })] },
+  { type: 'blur', label: 'ぼかし', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3, description: '奇数化する' }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3, description: '奇数化する' }), num('sigma_x', 'sigma_x', { min: 0, default: 0 }), num('sigma_y', 'sigma_y', { min: 0, default: 0 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
+  { type: 'smoothed-difference', label: '平滑化差分', params: [int('small_ksize_x', 'small_ksize_x', { min: 1, max: 201, default: 3 }), int('small_ksize_y', 'small_ksize_y', { min: 1, max: 201, default: 3 }), int('large_ksize_x', 'large_ksize_x', { min: 1, max: 401, default: 31 }), int('large_ksize_y', 'large_ksize_y', { min: 1, max: 401, default: 31 }), num('offset', 'offset', { default: 128 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
+  { type: 'threshold', label: '2値化', params: [num('thresh', 'thresh', { min: 0, max: 255, default: 125 }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV', 'THRESH_TRUNC', 'THRESH_TOZERO', 'THRESH_TOZERO_INV', 'THRESH_OTSU', 'THRESH_OTSU_INV', 'THRESH_TRIANGLE'], { default: 'THRESH_BINARY', description: 'otsu/triangleではthreshは自動決定' })] },
+  { type: 'adaptive-threshold', label: '適応的2値化', params: [num('maxValue', 'maxValue', { min: 1, max: 255, default: 255 }), en('adaptiveMethod', 'adaptiveMethod', ['ADAPTIVE_THRESH_MEAN_C', 'ADAPTIVE_THRESH_GAUSSIAN_C'], { default: 'ADAPTIVE_THRESH_MEAN_C' }), en('thresholdType', 'thresholdType', ['THRESH_BINARY', 'THRESH_BINARY_INV'], { default: 'THRESH_BINARY' }), int('blockSize', 'blockSize', { min: 3, max: 255, default: 5, description: '奇数。偶数指定時は+1する' }), num('constSubtractedFromMean', 'constSubtractedFromMean', { default: 10 })] },
   { type: 'invert', label: '反転', params: [] },
-  { type: 'contrast', label: 'コントラスト', params: [num('factor', '係数', { min: 0, max: 10, default: 1.2 })] },
-  { type: 'edge', label: 'エッジ抽出', params: [] },
-  { type: 'lens-distortion', label: 'レンズ歪み補正', params: [num('amount', '補正量', { min: -100, max: 100, default: 0 })] },
-  { type: 'color-extract', label: '色抽出', params: [num('hue', '色相', { min: 0, max: 360, default: 0 })] },
+  { type: 'contrast', label: 'コントラスト', params: [num('factor', '係数alpha', { min: 0, max: 10, default: 1.2 }), num('beta', 'オフセットbeta', { min: -255, max: 255, default: 0 })] },
+  { type: 'edge', label: 'エッジ抽出', params: [num('threshold1', 'threshold1', { min: 0, max: 255, default: 0 }), num('threshold2', 'threshold2', { min: 0, max: 255, default: 0 })] }, // fast-opencv CannyはapertureSize/L2gradientを受けないため引数化しない
+  { type: 'color-extract', label: '色抽出', params: [num('hue', '色相', { min: 0, max: 360, default: 0, unit: 'deg' }), num('hueTolerance', '色相許容幅（半幅）', { min: 1, max: 180, default: 15, unit: 'deg' }), int('saturationMin', '彩度下限', { min: 0, max: 255, default: 50 }), int('valueMin', '明度下限', { min: 0, max: 255, default: 50 })] },
+  { type: 'median', label: 'メディアン', params: [int('ksize', 'ksize', { min: 1, max: 51, default: 3, description: '奇数化する' })] },
+  { type: 'morphology', label: 'モルフォロジー', params: [en('operation', 'operation', ['MORPH_ERODE', 'MORPH_DILATE', 'MORPH_OPEN', 'MORPH_CLOSE', 'MORPH_GRADIENT', 'MORPH_TOPHAT', 'MORPH_BLACKHAT'], { default: 'MORPH_ERODE' }), en('shape', 'shape', ['MORPH_RECT', 'MORPH_CROSS', 'MORPH_ELLIPSE'], { default: 'MORPH_RECT' }), int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), int('iterations', 'iterations', { min: 1, max: 100, default: 1 })] },
+  { type: 'bilateral', label: 'バイラテラル', params: [int('diameter', 'diameter', { min: 0, max: 50, default: 5 }), num('sigmaColor', 'sigmaColor', { min: 0, default: 15 }), num('sigmaSpace', 'sigmaSpace', { min: 0, default: 8 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
 ];
 
 export function findUnitType(kind: string, inspectionType?: string): UnitTypeDef | null {

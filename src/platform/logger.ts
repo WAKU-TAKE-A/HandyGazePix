@@ -4,6 +4,7 @@ import {
   debugLogFileName,
   debugRecordBytes,
   formatDebugRecord,
+  formatLocalIso,
   normalizeDebugLogConfig,
   shouldRotateDebugLog,
   type DebugLogConfig,
@@ -30,7 +31,7 @@ interface SessionMarker {
 }
 
 let previousSession: SessionMarker | null = null;
-let marker: SessionMarker = { sessionId, startedAt: new Date().toISOString(), cleanExit: false };
+let marker: SessionMarker = { sessionId, startedAt: formatLocalIso(new Date()), cleanExit: false };
 
 function logDir(): Directory {
   return new Directory(Paths.document, 'vision-inspection', 'logs');
@@ -113,7 +114,7 @@ function appendLine(line: string): void {
 
 export function logDebug(level: DebugLogLevel, category: string, message: string, data?: unknown): void {
   try {
-    appendLine(formatDebugRecord({ ts: new Date().toISOString(), session: sessionId, level, category, message, data }));
+    appendLine(formatDebugRecord({ ts: formatLocalIso(new Date()), session: sessionId, level, category, message, data }));
   } catch (e) {
     lastLoggerError = e instanceof Error ? e.message : String(e);
   }
@@ -121,7 +122,7 @@ export function logDebug(level: DebugLogLevel, category: string, message: string
 
 // Record the intent before a risky operation so a native crash still leaves a trace.
 export function breadcrumb(category: string, message: string, data?: unknown): void {
-  marker = { ...marker, lastBreadcrumb: `${category}: ${message}`, lastBreadcrumbAt: new Date().toISOString() };
+  marker = { ...marker, lastBreadcrumb: `${category}: ${message}`, lastBreadcrumbAt: formatLocalIso(new Date()) };
   writeMarker();
   logDebug('info', category, message, data);
 }

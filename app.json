@@ -53,6 +53,7 @@
         }
       ],
       "onnxruntime-react-native",
+      "./plugins/withOnnxruntimePackage.js",
       "react-native-zip-archive",
       "expo-secure-store"
     ],

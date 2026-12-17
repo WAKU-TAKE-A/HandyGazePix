@@ -108,3 +108,17 @@ export function formatDebugRecord(input: DebugRecordInput): string {
 export function debugRecordBytes(line: string): number {
   return byteLength(line);
 }
+
+// Local time with UTC offset, e.g. 2026-12-17T11:26:20.123+09:00.
+// Log timestamps must read as the user's wall clock, not UTC.
+export function formatLocalIso(date: Date): string {
+  const p = (v: number, w = 2) => String(v).padStart(w, '0');
+  const offsetMin = -date.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMin);
+  return (
+    `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}` +
+    `T${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}.${p(date.getMilliseconds(), 3)}` +
+    `${sign}${p(Math.floor(abs / 60))}:${p(abs % 60)}`
+  );
+}

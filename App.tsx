@@ -8,12 +8,14 @@ import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
 import { exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
 import { collectUnits, validatePackage } from './src/core/validate';
+import { formatLocalIso } from './src/core/debugLog';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { RoiEditor } from './src/ui/RoiEditor';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
 import { loadDefinitions, loadRuns, saveDefinitions, saveRun, writeTextFile } from './src/platform/storage';
+import { rasterizePhotoRegion } from './src/platform/rasterize';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:'撮像ユニット1_背面'})},
@@ -65,6 +67,7 @@ function AppInner(){
   const [logText,setLogText]=useState('');
   const [loggerInfo,setLoggerInfo]=useState(getLoggerInfo);
   const [lastFrameUri,setLastFrameUri]=useState<string|undefined>(undefined);
+  const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
 
   useEffect(()=>{logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
@@ -82,16 +85,17 @@ function AppInner(){
       if(!hasPermission)await cameraRef.current?.requestPermission();
       if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
       const photo=await cameraRef.current?.takePhoto();
-      if(photo){setLastFrameUri(`file://${photo.path}`);return{id:uid('frame'),sourceId:source.id,uri:`file://${photo.path}`,width:photo.width,height:photo.height,timestamp:new Date().toISOString(),orientation:0,mirrored:pos==='front'}};
+      if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:pos==='front'}};
     }
     logDebug('warn','camera','capture_fallback_demo',{source:source.name,kind:source.kind});
-    return{id:uid('frame'),sourceId:source.id,uri:source.uri,width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()};
+    return{id:uid('frame'),sourceId:source.id,uri:source.uri,width:320,height:240,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:false,raster:demoRaster()};
   };
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture,
     wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
     communicate:(unit)=>communicate(unit),
     inspectNative,
+    loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission]);
@@ -168,7 +172,7 @@ function AppInner(){
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
-            {unit.kind==='inspection'&&<RoiEditor rois={unit.rois??[]} imageWidth={320} imageHeight={240} imageUri={lastFrameUri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>}
+            {unit.kind==='inspection'&&<RoiEditor rois={unit.rois??[]} imageWidth={lastFrameSize.width} imageHeight={lastFrameSize.height} imageUri={lastFrameUri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>}
             {unit.kind==='capture'&&<ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,captureUnitId:c.id,captureUnitName:c.name}:u))}><Text>{c.name}</Text></Pressable>)}</ScrollView>}
           </View>}
           <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>

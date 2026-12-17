@@ -68,3 +68,10 @@ npx expo start --dev-client
 - CSV列: ユニットID＋出力名で同名衝突を回避し、ジョブ版ハッシュを記録
 
 PNGアセットは `assets-src/*.png.b64` として保持し、`npm install` 時のpostinstallで `assets/*.png` へ復元します。
+
+
+## 画像処理の原則
+
+画像処理はライブラリ（OpenCV / ML Kit / ONNX Runtime）で行う。画像規模の配列をJSで直接処理しない。測定値・プロファイルなど、データ化された後の処理はJSで行ってよい。JSの画素ループはシミュレーション専用フォールバックとしてのみ残す。データ化後の配列計算（プロファイル、輪郭点列等）はJSで行ってよい。ライブラリに公開されていない機能は、計算で何とかなるものは計算で補う（HuMomentsは不要）。引数・ダイアログ項目はIJToolsUsingOpenCVと同じにする。
+
+レンズ歪み補正は、fast-opencvの公開APIにundistort/remapが無いため未対応（前処理項目から削除済み）。
