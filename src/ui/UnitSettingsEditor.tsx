@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, FlatList, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowUnit, JudgementCondition } from '../core/types';
-import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
+import { LEGACY_JUDGEMENT_PARAMS, PREPROCESS_TYPES, findUnitType, type ParamDef } from '../core/unitCatalog';
 import { isValidName } from '../core/validate';
 
 // Settings editor generated from the unit catalog (src/core/unitCatalog.ts).
@@ -15,6 +15,8 @@ export interface UnitSettingsEditorProps {
   /** Names of the other units in the same job, for duplicate-name warnings. */
   existingNames?: string[];
   captureConditionNames?: string[];
+  imageBlockNames?: string[];
+  roiNames?: string[];
 }
 
 function paramError(def: ParamDef, text: string): string | null {
@@ -27,8 +29,9 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [] }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [] }: UnitSettingsEditorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocess'>(null);
   const [pickerQuery, setPickerQuery] = useState('');
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
   const params = unit.params ?? {};
@@ -287,6 +290,66 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             {nameError ? <Text style={styles.error}>{nameError}</Text> : null}
             <Text style={styles.meta}>式はこの名前で参照します。改名の確定は入力欄を離れたときです。</Text>
           </View>
+
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess') ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>{unit.kind === 'preprocess' ? '入力画像ブロック（必須）' : '撮像ブロック（必須）'}</Text>
+              {unit.captureBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, captureBlockName: undefined })}><Text>{unit.captureBlockName} ×</Text></Pressable></View> : <Text style={styles.error}>未設定です</Text>}
+              <Button title="撮像ブロックを追加" onPress={() => setPickerKind('image')} />
+            </View>
+          ) : null}
+          {unit.kind === 'inspection' ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>ROI（必須、複数可）</Text>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(unit.roiRefs ?? []).map((name) => <Pressable key={name} style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiRefs: (unit.roiRefs ?? []).filter((x) => x !== name) })}><Text>{name} ×</Text></Pressable>)}</View>
+              {!(unit.roiRefs?.length) && !(unit.rois?.length) ? <Text style={styles.error}>ROIが未設定です</Text> : null}
+              <Button title="ROIを追加" onPress={() => setPickerKind('roi')} />
+            </View>
+          ) : null}
+          {unit.kind === 'preprocess' ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>前処理手順</Text>
+              {(unit.preprocess ?? []).map((step, i) => {
+                const def = PREPROCESS_TYPES.find((t) => t.type === step.type);
+                return (
+                  <View key={i} style={styles.card}>
+                    <Text style={styles.label}>{i + 1}. {def?.label ?? step.type}</Text>
+                    {(def?.params ?? []).map((pd) => (
+                      <View key={pd.key} style={styles.field}>
+                        <Text style={styles.meta}>{pd.label}（{pd.key}）</Text>
+                        {pd.type === 'enum' ? (
+                          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(pd.options ?? []).map((o) => <Pressable key={o} style={[styles.chip, String(step.params?.[pd.key] ?? pd.default) === o && styles.chipActive]} onPress={() => onChange({ ...unit, preprocess: (unit.preprocess ?? []).map((x, j) => j === i ? { ...x, params: { ...x.params, [pd.key]: o } } : x) })}><Text>{o}</Text></Pressable>)}</View>
+                        ) : (
+                          <TextInput style={styles.input} keyboardType="numeric" defaultValue={String(step.params?.[pd.key] ?? pd.default ?? '')} onEndEditing={(e) => { const v = Number(e.nativeEvent.text); if (Number.isFinite(v)) onChange({ ...unit, preprocess: (unit.preprocess ?? []).map((x, j) => j === i ? { ...x, params: { ...x.params, [pd.key]: v } } : x) }); }} />
+                        )}
+                      </View>
+                    ))}
+                    <Button title="この手順を削除" onPress={() => onChange({ ...unit, preprocess: (unit.preprocess ?? []).filter((_, j) => j !== i) })} />
+                  </View>
+                );
+              })}
+              <Button title="前処理手順を追加" onPress={() => setPickerKind('preprocess')} />
+            </View>
+          ) : null}
+          <Modal visible={pickerKind !== null} animationType="slide">
+            <View style={{ flex: 1, padding: 16, gap: 12 }}>
+              <Text style={styles.label}>{pickerKind === 'roi' ? 'ROIを選択' : pickerKind === 'preprocess' ? '前処理を選択' : '撮像ブロックを選択'}</Text>
+              <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false} />
+              <FlatList
+                data={(pickerKind === 'roi' ? roiNames : pickerKind === 'preprocess' ? PREPROCESS_TYPES.map((t) => t.label) : imageBlockNames).filter((n) => n.includes(pickerQuery))}
+                keyExtractor={(n) => n}
+                renderItem={({ item }) => (
+                  <Pressable style={[styles.chip, { marginBottom: 8 }]} onPress={() => {
+                    if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
+                    else if (pickerKind === 'preprocess') { const t = PREPROCESS_TYPES.find((x) => x.label === item); if (t) onChange({ ...unit, preprocess: [...(unit.preprocess ?? []), { id: `pre-${Date.now()}`, type: t.type, params: Object.fromEntries(t.params.filter((pd) => pd.default !== undefined).map((pd) => [pd.key, pd.default as string | number | boolean])) }] }); }
+                    else onChange({ ...unit, captureBlockName: item });
+                    setPickerKind(null); setPickerQuery('');
+                  }}><Text>{item}</Text></Pressable>
+                )}
+              />
+              <Button title="キャンセル" onPress={() => { setPickerKind(null); setPickerQuery(''); }} />
+            </View>
+          </Modal>
 
           {unit.kind === 'capture' ? (
             <View style={styles.field}>

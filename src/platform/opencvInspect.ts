@@ -266,7 +266,7 @@ export async function inspectWithOpenCV(
   // conversion would fail; guard by trying and falling back to mat.
   let grayMat = mat;
   try {
-    grayMat = monoConvert(cv, mat, String(unit.params?.monoConversion ?? 'gray'));
+    grayMat = monoConvert(cv, mat, 'gray');
   } catch {
     grayMat = mat;
   }
@@ -425,7 +425,7 @@ export async function inspectWithOpenCV(
     const templateMat = cv.base64ToMat(templateBase64);
     let templ = templateMat;
     try {
-      templ = monoConvert(cv, templateMat, String(unit.params?.monoConversion ?? 'gray'));
+      templ = monoConvert(cv, templateMat, 'gray');
     } catch {
       // Template already single-channel.
     }
@@ -551,7 +551,7 @@ async function inspectAnalogMeter(
   const needleWidthMinDeg = Math.max(0, num('needleWidthMinDeg', 0.5));
   const needleWidthMaxDeg = Math.max(needleWidthMinDeg, num('needleWidthMaxDeg', 10));
   const centerCorrectionDeg = num('centerCorrectionDeg', 0);
-  const monoConversion = String(p.monoConversion ?? 'gray');
+  const monoConversion = 'gray';
 
   const base64 = await frameBase64(frame.uri);
   const mat = cv.base64ToMat(base64); // BGR
