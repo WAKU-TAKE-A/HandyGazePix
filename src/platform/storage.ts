@@ -43,7 +43,7 @@ async function db(): Promise<any> {
       if (!SQLite) throw new Error('expo-sqliteを読み込めませんでした');
       const d = await SQLite.openDatabaseAsync('vision-inspection.db');
       await d.execAsync(
-        `CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY,job_id TEXT,job_name TEXT,judgement TEXT,started_at TEXT,finished_at TEXT,simulation INTEGER,json TEXT);CREATE TABLE IF NOT EXISTS outputs(run_id TEXT,unit_name TEXT,output_name TEXT,value TEXT);CREATE TABLE IF NOT EXISTS details(run_id TEXT,unit_name TEXT,output_name TEXT,json TEXT);CREATE TABLE IF NOT EXISTS consumed(source_id TEXT,path TEXT,size INTEGER,modified INTEGER,PRIMARY KEY(source_id,path,size,modified));`,
+        `CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY,job_id TEXT,job_name TEXT,judgement TEXT,started_at TEXT,finished_at TEXT,simulation INTEGER,json TEXT);CREATE TABLE IF NOT EXISTS outputs(run_id TEXT,unit_name TEXT,output_name TEXT,value TEXT);CREATE TABLE IF NOT EXISTS details(run_id TEXT,unit_name TEXT,output_name TEXT,json TEXT);CREATE INDEX IF NOT EXISTS idx_runs_job_started ON runs(job_id,started_at);CREATE TABLE IF NOT EXISTS consumed(source_id TEXT,path TEXT,size INTEGER,modified INTEGER,PRIMARY KEY(source_id,path,size,modified));`,
       );
       logDebug('info', 'storage', 'sqlite_open_ok');
       return d;
@@ -65,18 +65,12 @@ export async function saveRun(run: RunResult) {
     run.simulation ? 1 : 0,
     JSON.stringify(run),
   );
-  for (const u of run.units)
-    for (const [k, v] of Object.entries(u.outputs)) {
-      if (v === null || ['number', 'string', 'boolean'].includes(typeof v))
-        await d.runAsync('INSERT INTO outputs VALUES(?,?,?,?)', run.runId, u.unitName, k, String(v));
-      else await d.runAsync('INSERT INTO details VALUES(?,?,?,?)', run.runId, u.unitName, k, JSON.stringify(v));
-    }
 }
 
 export async function loadRuns(): Promise<RunResult[]> {
   try {
     const d = await db();
-    const rows = await d.getAllAsync('SELECT json FROM runs ORDER BY started_at DESC LIMIT 200');
+    const rows = await d.getAllAsync('SELECT json FROM runs ORDER BY started_at DESC LIMIT 10000');
     return rows.map((r: any) => JSON.parse(r.json));
   } catch (e) {
     logDebug('warn', 'storage', 'load_runs_failed', { error: e });
@@ -114,4 +108,35 @@ export async function copyToMasterStorage(uri: string, id: string): Promise<stri
   const dest = `${dir}${id}.${ext}`;
   await fs().copyAsync({ from: uri, to: dest });
   return dest;
+}
+
+export async function clearRuns(jobId?: string) {
+  const d = await db();
+  if (jobId) {
+    await d.runAsync('DELETE FROM outputs WHERE run_id IN (SELECT run_id FROM runs WHERE job_id=?)', jobId);
+    await d.runAsync('DELETE FROM details WHERE run_id IN (SELECT run_id FROM runs WHERE job_id=?)', jobId);
+    await d.runAsync('DELETE FROM runs WHERE job_id=?', jobId);
+  } else {
+    await d.runAsync('DELETE FROM outputs'); await d.runAsync('DELETE FROM details'); await d.runAsync('DELETE FROM runs');
+  }
+}
+
+export async function runStats(jobId: string) {
+  const d = await db();
+  const rows = await d.getAllAsync('SELECT judgement, COUNT(*) AS n FROM runs WHERE job_id=? GROUP BY judgement', jobId);
+  const by: Record<string, number> = {};
+  for (const r of rows) by[r.judgement] = r.n;
+  return { total: Object.values(by).reduce((a, b) => a + b, 0), ok: by.OK ?? 0, ng: by.NG ?? 0, busy: by.BUSY ?? 0 };
+}
+export async function latestRuns(jobId: string, filter: 'ALL'|'OK'|'NG', limit = 10): Promise<RunResult[]> {
+  const d = await db();
+  const rows = filter === 'ALL'
+    ? await d.getAllAsync('SELECT json FROM runs WHERE job_id=? ORDER BY started_at DESC LIMIT ?', jobId, limit)
+    : await d.getAllAsync('SELECT json FROM runs WHERE job_id=? AND judgement=? ORDER BY started_at DESC LIMIT ?', jobId, filter, limit);
+  return rows.map((r: any) => JSON.parse(r.json));
+}
+export async function allRunsForJob(jobId: string): Promise<RunResult[]> {
+  const d = await db();
+  const rows = await d.getAllAsync('SELECT json FROM runs WHERE job_id=? ORDER BY started_at ASC', jobId);
+  return rows.map((r: any) => JSON.parse(r.json));
 }

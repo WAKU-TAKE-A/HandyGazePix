@@ -1,7 +1,7 @@
 import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
-import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, setDebugLogConfig } from './src/platform/logger';
+import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
 import { defaultJob, defaultSystem, migrateLegacyNames, uid } from './src/core/defaults';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
@@ -14,7 +14,7 @@ import { RoiEditor } from './src/ui/RoiEditor';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, loadRuns, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage } from './src/platform/storage';
+import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.14';
+const JS_BUILD='2026-12-18.17';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -57,7 +57,8 @@ function AppInner(){
   const [system,setSystem]=useState<SystemDef>(defaultSystem);
   const [jobs,setJobs]=useState<Job[]>([defaultJob()]);
   const [jobId,setJobId]=useState('job-demo');
-  const [runs,setRuns]=useState<RunResult[]>([]);
+  const [runCards,setRunCards]=useState<RunResult[]>([]);
+  const [stats,setStats]=useState({total:0,ok:0,ng:0,busy:0});
   const [status,setStatus]=useState('準備完了');
   const [cameraPosition,setCameraPosition]=useState<'back'|'front'>('back');
   const [commonRoiMasterId,setCommonRoiMasterId]=useState<string|undefined>(undefined);
@@ -69,6 +70,9 @@ function AppInner(){
   const [picker,setPicker]=useState<null|{title:string;items:string[];onPick:(name:string)=>void}>(null);
   const [pickerQuery,setPickerQuery]=useState('');
   const [running,setRunning]=useState(false);
+  const [runFilter,setRunFilter]=useState<'ALL'|'OK'|'NG'>('ALL');
+  const [logFrom,setLogFrom]=useState('');
+  const [logTo,setLogTo]=useState('');
   const toggleOpen=(id:string)=>setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n});
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
   const cameraRef=useRef<CameraPanelHandle>(null);
@@ -81,7 +85,7 @@ function AppInner(){
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
 
-  useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
+  useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
   const refreshLog=()=>{setLogText(readDebugLogText());setLoggerInfo(getLoggerInfo())};
 
@@ -115,7 +119,7 @@ function AppInner(){
     if(running)return;
     setRunning(true);
     logDebug('info','job','run_start',{job:job.name,simulation,count});
-    try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setRuns(prev=>[r,...prev]);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
+    try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false)}
   };
   const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:(()=>{let n=1;while(system.sources.some(x=>x.name===`画像ソース${String(n).padStart(3,'0')}`))n++;return `画像ソース${String(n).padStart(3,'0')}`})(),kind:'phone-back',capabilities:['preview','capture','focus']}]});
@@ -148,7 +152,9 @@ function AppInner(){
     const src=system.sources.find(x=>x.id===masterFlow.sourceId);
     try{await addMaster(`file://${masterFlow.photo.path}`,masterFlow.photo.width,masterFlow.photo.height,'capture',src?.name);setMasterFlow(null)}catch{/* keep confirm screen for retry */}
   };
-  const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(runs),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
+  const refreshRuns=async()=>{try{setStats(await runStats(job.id));setRunCards(await latestRuns(job.id,runFilter,10))}catch(e){logDebug('warn','storage','refresh_runs_failed',{error:e})}};
+  useEffect(()=>{if(tab==='logs')void refreshRuns()},[tab,job.id,runFilter]);
+  const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(await allRunsForJob(job.id)),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
   const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
   const importFromFile=async()=>{
@@ -194,7 +200,7 @@ function AppInner(){
       {tab==='jobs'&&<>
         <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
         <Button title="ジョブ追加" onPress={()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${String(jobs.length+1).padStart(3,'0')}`,units:[],finalJudgementExpression:''};setJobs([...jobs,j]);setJobId(j.id)}}/></View>
-        <Button title="ジョブ削除" onPress={()=>{if(jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}const rest=jobs.filter(j=>j.id!==job.id);setJobs(rest);setJobId(rest[0].id)}}/><Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
+        <Button title="ジョブ削除" onPress={()=>{if(jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}const rest=jobs.filter(j=>j.id!==job.id);void clearRuns(job.id);setJobs(rest);setJobId(rest[0].id)}}/><Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
         <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
         <Pressable style={styles.plus} onPress={()=>setInsertAt(0)}><Text>＋ ユニット挿入</Text></Pressable>
         {job.units.map((unit,index)=><View key={unit.id}>
@@ -296,13 +302,19 @@ function AppInner(){
       </>}
       {tab==='logs'&&<>
         <Text style={styles.section}>実行ログ</Text>
-        <Button title="CSV出力" onPress={exportCsv}/>
-        {[...runs].sort((a,b)=>b.startedAt.localeCompare(a.startedAt)).map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<><Text>{r.startedAt}</Text>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</>}</View>)}
+        <Text>{job.name}: 全{stats.total}件 / OK {stats.ok} / NG {stats.ng}{stats.busy?` / BUSY ${stats.busy}`:''}</Text>
+        <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
+        <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
+        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</>}</View>)}
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
         <Text>上限: 1ファイル{Math.round(loggerInfo.maxFileBytes/1024)}KiB × {loggerInfo.generations}世代 / 現在: {loggerInfo.files.map(f=>`${f.name} ${Math.round(f.size/1024)}KiB`).join(', ')||'なし'}</Text>
-        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="ファイル出力" onPress={()=>void exportTextFile('app.log',readDebugLogText(1000000),'text/plain')}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/></View>
+        <View style={styles.row}><Button title="再読込" onPress={refreshLog}/><Button title="共有" onPress={()=>void Share.share({message:readDebugLogText(200000)})}/><Button title="ファイル出力" onPress={()=>void exportTextFile('app.log',readDebugLogRange(),'text/plain')}/><Button title="削除" onPress={()=>{clearDebugLogs();refreshLog()}}/></View>
+        <Text>範囲指定でファイル出力（空欄は先頭／最後まで）</Text>
+        <TextInput style={styles.input} placeholder="開始 例 2026-12-18 20:00:00" value={logFrom} onChangeText={setLogFrom} autoCapitalize="none" autoCorrect={false}/>
+        <TextInput style={styles.input} placeholder="終了 例 2026-12-18 21:00:00" value={logTo} onChangeText={setLogTo} autoCapitalize="none" autoCorrect={false}/>
+        <Button title="範囲指定でファイル出力" onPress={async()=>{const re=/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?$/;if((logFrom.trim()&&!re.test(logFrom.trim()))||(logTo.trim()&&!re.test(logTo.trim()))){Alert.alert('範囲指定','形式は 2026-12-18 20:00:00 です');return}if(logFrom.trim()&&logTo.trim()&&logFrom.trim()>logTo.trim()){Alert.alert('範囲指定','開始が終了より後です');return}const text=readDebugLogRange(logFrom,logTo);const n=text?text.split('\n').length:0;const uri=await exportTextFile('app.log',text,'text/plain');Alert.alert('範囲指定でファイル出力',uri?`${n}件を出力しました`:'キャンセルしました')}}/>
         <Text selectable style={styles.logBox}>{logText||'「再読込」で表示します'}</Text>
 
       </>}
