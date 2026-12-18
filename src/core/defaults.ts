@@ -1,6 +1,6 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
-export const defaultSystem=():SystemDef=>({version:1,backgroundExecution:false,masterImages:[],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
+export const defaultSystem=():SystemDef=>({version:1,masterImages:[],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
  captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center',preprocess:[]}],
  rois:[{id:'roi-main',name:'メインROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],
  variables:[{id:'var-total-ng',name:'累計NG数',scope:'system',type:'number',initial:[0],persist:true}]});
@@ -13,6 +13,7 @@ export const defaultJob=():Job=>({id:'job-demo',name:'デモ検査ジョブ',ver
 
 /** One-time rename of legacy names to 001 numbering, updating references. */
 export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
+  delete (system as any).backgroundExecution;
   const renames=new Map<string,string>();
   const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
   const condTaken=new Set(system.captureUnits.filter(c=>/^撮像条件\d{3}$/.test(c.name)).map(c=>c.name));

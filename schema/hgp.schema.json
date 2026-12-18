@@ -2313,10 +2313,6 @@
             "$ref": "#/$defs/variable"
           }
         },
-        "backgroundExecution": {
-          "type": "boolean",
-          "default": false
-        },
         "debugLog": {
           "type": "object",
           "properties": {
