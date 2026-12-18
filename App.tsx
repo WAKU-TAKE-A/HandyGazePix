@@ -2,7 +2,7 @@ import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode 
 import { Alert, Button, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, setDebugLogConfig } from './src/platform/logger';
-import { defaultJob, defaultSystem, uid } from './src/core/defaults';
+import { defaultJob, defaultSystem, migrateLegacyNames, uid } from './src/core/defaults';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -18,7 +18,7 @@ import { loadDefinitions, loadRuns, saveDefinitions, saveRun, exportTextFile, wr
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
-  {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:'撮像条件1_背面'})},
+  {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
   {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[{output:'mean',min:20,max:240}]})},
   {label:'エリア＋色',make:()=>({id:uid('unit'),name:'エリア色検査',kind:'inspection',inspectionType:'area-color',params:{}})},
   {label:'ブロブ',make:()=>({id:uid('unit'),name:'ブロブ検査',kind:'inspection',inspectionType:'blob',params:{threshold:128},judgement:[{output:'count',min:1}]})},
@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.4';
+const JS_BUILD='2026-12-18.5';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -78,7 +78,7 @@ function AppInner(){
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
 
-  useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
+  useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}setRuns(await loadRuns());logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
   const refreshLog=()=>{setLogText(readDebugLogText());setLoggerInfo(getLoggerInfo())};
 
@@ -216,7 +216,7 @@ function AppInner(){
               {!unit.captureBlockName&&<Text style={{color:'red'}}>撮像ブロックが未設定です</Text>}
               <Text style={styles.label}>撮像条件: {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return cap?.captureUnitName??'（空）'})()}</Text>
               <Text style={styles.label}>ROI（必須、複数可）</Text>
-              <ScrollView horizontal>{system.rois.map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}{r.captureConditionName?`（${r.captureConditionName}）`:''}</Text></Pressable>})}</ScrollView>
+              <ScrollView horizontal>{system.rois.filter(r=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return !r.captureConditionName||r.captureConditionName===cap?.captureUnitName}).map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}{r.captureConditionName?`（${r.captureConditionName}）`:''}</Text></Pressable>})}</ScrollView>
               {!(unit.roiRefs?.length)&&!(unit.rois?.length)&&<Text style={{color:'red'}}>ROIが未設定です</Text>}
               <ScrollView horizontal>{system.rois.filter(r=>(unit.roiRefs??[]).includes(r.name)).map(r=><Pressable key={`indiv-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==r.name),rois:[...(u.rois??[]),{...r,id:uid('roi')}]}:u))}><Text>{r.name}を個別変更</Text></Pressable>)}</ScrollView>
               {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);const m=(system.masterImages??[]).find(x=>x.captureConditionName&&x.captureConditionName===cap?.captureUnitName)??(system.masterImages??[])[0];return (unit.rois?.length&&m)?<RoiEditor rois={unit.rois} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
@@ -262,7 +262,7 @@ function AppInner(){
         <Button title="撮像条件追加" onPress={()=>{let n=1;while(system.captureUnits.some(c=>c.name===`撮像条件${String(n).padStart(3,'0')}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像条件${String(n).padStart(3,'0')}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center',preprocess:[]}]})}}/>
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>{header(cap.id,cap.name)}{openIds.has(cap.id)&&<>
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
-          <TextInput style={styles.input} value={cap.name} onChangeText={name=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name}:c)})}/>
+          <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name}:c),rois:system.rois.map(r=>r.captureConditionName===cap.name?{...r,captureConditionName:name}:r),masterImages:(system.masterImages??[]).map(m=>m.captureConditionName===cap.name?{...m,captureConditionName:name}:m)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>u.captureUnitName===cap.name?{...u,captureUnitName:name}:u)})))}}/>
           <Text>撮像ソース</Text>
           <ScrollView horizontal>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,cap.sourceId===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</ScrollView>
           <Text>フォーカス: {cap.focusMode}</Text>
@@ -276,7 +276,7 @@ function AppInner(){
         {system.rois.map((r,idx)=><View key={r.id} style={styles.card}>{header(r.id,r.name)}{openIds.has(r.id)&&<>
           {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
-          <TextInput style={styles.input} value={r.name} onChangeText={name=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)})}/>
+          <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>n===r.name?name:n),judgement:(u.judgement??[]).map(c=>c.roi===r.name?{...c,roi:name}:c)}))})))}}/>
           <Text>撮像条件</Text>
           <ScrollView horizontal>
             <Pressable style={[styles.chip,!r.captureConditionName&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:undefined,anchor:x.anchor??'full'}:x)})}><Text>選択しない</Text></Pressable>
@@ -354,7 +354,7 @@ function AppInner(){
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
     </View></Modal>
-    <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
+    <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection')made.captureBlockName=u.filter(x=>x.kind==='capture').slice(-1)[0]?.name;u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
 }
