@@ -64,14 +64,14 @@ export class ExecutionEngine{
   if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
  private async inspect(rawUnit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
-  const frame=rawUnit.captureBlockName?ctx.frameByBlock.get(rawUnit.captureBlockName):ctx.currentFrame;
+  if(!rawUnit.captureBlockName)throw new Error('撮像ブロックが未設定です');const frame=ctx.frameByBlock.get(rawUnit.captureBlockName);
   if(!frame)throw new Error(rawUnit.captureBlockName?`撮像ブロック「${rawUnit.captureBlockName}」の画像がありません`:'撮像画像がありません');
   const refs=(rawUnit.roiRefs??[]).map(n=>{const r=this.system.rois.find(x=>x.name===n);if(!r)throw new Error(`共通ROI「${n}」がありません`);return r});
   const names=[...refs,...(rawUnit.rois??[])].map(r=>r.name);
   if(new Set(names).size!==names.length)throw new Error('ROI名がブロック内で重複しています');
   const resolveAnchor=(r:Roi):Roi=>{const W=frame.width||0,H=frame.height||0;if(!r.anchor||r.anchor==='arbitrary'||!W||!H)return r;const w=Math.min(r.width,W),h=Math.min(r.height,H);const pos={'full':{x:0,y:0,width:W,height:H},'center':{x:(W-w)/2,y:(H-h)/2,width:w,height:h},'top-left':{x:0,y:0,width:w,height:h},'top-right':{x:W-w,y:0,width:w,height:h},'bottom-right':{x:W-w,y:H-h,width:w,height:h},'bottom-left':{x:0,y:H-h,width:w,height:h}}[r.anchor];return{...r,...pos}};
   const effective=[...refs,...(rawUnit.rois??[])].map(resolveAnchor);
-  const list=effective.length?effective:[undefined];
+  if(!effective.length)throw new Error('ROIが未設定です');const list=effective;
   const out:Record<string,Value>={};
   for(const roi of list){
     const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[]};

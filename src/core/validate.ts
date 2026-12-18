@@ -286,6 +286,8 @@ export function validateSystem(system: any): ValidationResult {
     if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, '共通ROI名は半角英数・日本語・アンダースコアのみ使えます');
     if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `共通ROI名「${r.name}」が重複しています`, 'duplicate-name');
     roiNames.add(r.name);
+    if (r.anchor && !['full','center','top-left','top-right','bottom-right','bottom-left','arbitrary'].includes(r.anchor)) c.error(`system.rois[${i}].anchor`, `未知の決め方です: ${String(r.anchor)}`);
+    if (r.captureConditionName && !(system.captureUnits ?? []).some((cu: any) => cu.name === r.captureConditionName)) c.error(`system.rois[${i}]`, `撮像条件「${r.captureConditionName}」がありません`, 'broken-reference');
   }
   const masterNames = new Set<string>();
   for (const [i, m] of (system.masterImages ?? []).entries()) {

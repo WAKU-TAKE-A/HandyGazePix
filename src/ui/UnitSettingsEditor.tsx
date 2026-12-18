@@ -165,6 +165,13 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [] }: UnitS
     return (
       <View key={index} style={styles.judgementRow}>
         <ScrollView horizontal>
+          {[...(unit.roiRefs ?? []), ...(unit.rois ?? []).map((r) => r.name)].map((name) => (
+            <Pressable key={name} style={[styles.chip, cond.roi === name && styles.chipActive]} onPress={() => setJudgement(judgement.map((c, i) => (i === index ? { ...c, roi: name } : c)))}>
+              <Text>ROI: {name}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+        <ScrollView horizontal>
           {outputs.map((o) => (
             <Pressable
               key={o.key}
