@@ -258,3 +258,25 @@ function initLogger(): void {
 }
 
 initLogger();
+
+// Filter JSON-lines debug log by timestamp range. Empty bound = open end.
+// Bounds are compared as local ISO strings (YYYY-MM-DDTHH:MM:SS), so partial
+// input like "2026-12-18 20:00" works after normalising the space.
+export function readDebugLogRange(from?: string, to?: string): string {
+  const norm = (v?: string) => (v?.trim() ? v.trim().replace(' ', 'T') : undefined);
+  const f = norm(from); const t = norm(to);
+  const lines: string[] = [];
+  for (let gen = config.generations - 1; gen >= 0; gen--) {
+    const file = logFile(gen);
+    if (!file.exists) continue;
+    for (const line of file.textSync().split('\n')) {
+      if (!line.trim()) continue;
+      const m = line.match(/"ts":"([^"]+)"/);
+      const ts = m ? m[1] : '';
+      if (f && ts < f) continue;
+      if (t && ts >= t.replace(/(\d{2})$/, (m) => String(Number(m) + 1).padStart(2, '0'))) continue;
+      lines.push(line);
+    }
+  }
+  return lines.join('\n');
+}
