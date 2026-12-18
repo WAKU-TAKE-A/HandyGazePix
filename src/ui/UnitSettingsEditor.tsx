@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Button, FlatList, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { FlowUnit, JudgementCondition } from '../core/types';
 import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
 import { isValidName } from '../core/validate';
@@ -28,6 +28,8 @@ function paramError(def: ParamDef, text: string): string | null {
 }
 
 export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [] }: UnitSettingsEditorProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
   const params = unit.params ?? {};
   const knownKeys = useMemo(() => new Set((def?.params ?? []).map((d) => d.key)), [def]);
@@ -297,13 +299,19 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                 autoCapitalize="none"
                 autoCorrect={false}
               />
-              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
-                {captureConditionNames.map((name) => (
-                  <Pressable key={name} style={[styles.chip, unit.captureUnitName === name && styles.chipActive]} onPress={() => onChange({ ...unit, captureUnitName: name })}>
-                    <Text>{name}</Text>
-                  </Pressable>
-                ))}
-              </View>
+              <Button title="撮像条件を選択" onPress={() => setPickerOpen(true)} />
+              <Modal visible={pickerOpen} animationType="slide">
+                <View style={{ flex: 1, padding: 16, gap: 12 }}>
+                  <Text style={styles.label}>撮像条件を選択（{captureConditionNames.length}件）</Text>
+                  <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false} />
+                  <FlatList data={captureConditionNames.filter((n) => n.includes(pickerQuery))} keyExtractor={(n) => n} renderItem={({ item }) => (
+                    <Pressable style={[styles.chip, unit.captureUnitName === item && styles.chipActive, { marginBottom: 8 }]} onPress={() => { onChange({ ...unit, captureUnitName: item }); setPickerOpen(false); }}>
+                      <Text>{item}</Text>
+                    </Pressable>
+                  )} />
+                  <Button title="キャンセル" onPress={() => setPickerOpen(false)} />
+                </View>
+              </Modal>
             </View>
           ) : null}
 
