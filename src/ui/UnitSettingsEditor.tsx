@@ -14,6 +14,7 @@ export interface UnitSettingsEditorProps {
   onChange: (unit: FlowUnit) => void;
   /** Names of the other units in the same job, for duplicate-name warnings. */
   existingNames?: string[];
+  captureConditionNames?: string[];
 }
 
 function paramError(def: ParamDef, text: string): string | null {
@@ -26,7 +27,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [] }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [] }: UnitSettingsEditorProps) {
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
   const params = unit.params ?? {};
   const knownKeys = useMemo(() => new Set((def?.params ?? []).map((d) => d.key)), [def]);
@@ -252,7 +253,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [] }: UnitS
           </Pressable>
         </View>
       </View>
-      {def?.implemented === 'unimplemented' ? <Text style={styles.warning}>このユニットは未実装です。{def.note ?? ''}</Text> : null}
+      {def?.implemented === 'unimplemented' ? <Text style={styles.warning}>このブロックは未実装です。{def.note ?? ''}</Text> : null}
       {def?.implemented === 'partial' ? <Text style={styles.warning}>部分実装です。{def.note ?? ''}</Text> : null}
       {!def ? <Text style={styles.error}>未知のユニット種別です: {unit.kind}{unit.inspectionType ? ` / ${unit.inspectionType}` : ''}</Text> : null}
 
@@ -287,20 +288,27 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [] }: UnitS
 
           {unit.kind === 'capture' ? (
             <View style={styles.field}>
-              <Text style={styles.label}>撮像ブロック名（captureUnitName）</Text>
+              <Text style={styles.label}>撮像条件（captureUnitName）</Text>
               <TextInput
                 style={styles.input}
                 value={unit.captureUnitName ?? ''}
-                placeholder="システム登録の撮像ブロック名"
+                placeholder="システム登録の撮像条件名"
                 onChangeText={(text) => onChange({ ...unit, captureUnitName: text })}
                 autoCapitalize="none"
                 autoCorrect={false}
               />
+              <ScrollView horizontal>
+                {captureConditionNames.map((name) => (
+                  <Pressable key={name} style={[styles.chip, unit.captureUnitName === name && styles.chipActive]} onPress={() => onChange({ ...unit, captureUnitName: name })}>
+                    <Text>{name}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
             </View>
           ) : null}
 
           {(def?.params ?? []).map(renderParam)}
-          {def && def.params.length === 0 ? <Text style={styles.meta}>このユニットにパラメータはありません。</Text> : null}
+          {def && def.params.length === 0 ? <Text style={styles.meta}>このブロックにパラメータはありません。</Text> : null}
 
           {unknownKeys.map((key) => (
             <View key={key} style={styles.row}>

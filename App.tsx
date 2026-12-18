@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.5';
+const JS_BUILD='2026-12-18.6';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -203,7 +203,7 @@ function AppInner(){
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}>
-            <UnitSettingsEditor unit={unit} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+            <UnitSettingsEditor unit={unit} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
                 const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
@@ -221,7 +221,6 @@ function AppInner(){
               <ScrollView horizontal>{system.rois.filter(r=>(unit.roiRefs??[]).includes(r.name)).map(r=><Pressable key={`indiv-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==r.name),rois:[...(u.rois??[]),{...r,id:uid('roi')}]}:u))}><Text>{r.name}を個別変更</Text></Pressable>)}</ScrollView>
               {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);const m=(system.masterImages??[]).find(x=>x.captureConditionName&&x.captureConditionName===cap?.captureUnitName)??(system.masterImages??[])[0];return (unit.rois?.length&&m)?<RoiEditor rois={unit.rois} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
             </>}
-            {unit.kind==='capture'&&<ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,captureUnitId:c.id,captureUnitName:c.name}:u))}><Text>{c.name}</Text></Pressable>)}</ScrollView>}
           </View>}
           <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>
         </View>)}
