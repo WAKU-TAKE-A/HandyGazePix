@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.7';
+const JS_BUILD='2026-12-18.8';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -66,6 +66,8 @@ function AppInner(){
   const [insertAt,setInsertAt]=useState<number|null>(null);
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
+  const [picker,setPicker]=useState<null|{title:string;items:string[];onPick:(name:string)=>void}>(null);
+  const [pickerQuery,setPickerQuery]=useState('');
   const toggleOpen=(id:string)=>setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n});
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
   const cameraRef=useRef<CameraPanelHandle>(null);
@@ -216,7 +218,8 @@ function AppInner(){
               {!unit.captureBlockName&&<Text style={{color:'red'}}>撮像ブロックが未設定です</Text>}
               <Text style={styles.label}>撮像条件: {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return cap?.captureUnitName??'（空）'})()}</Text>
               <Text style={styles.label}>ROI（必須、複数可）</Text>
-              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.rois.filter(r=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return !r.captureConditionName||r.captureConditionName===cap?.captureUnitName}).map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}{r.captureConditionName?`（${r.captureConditionName}）`:''}</Text></Pressable>})}</View>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(unit.roiRefs??[]).map(name=><Pressable key={name} style={[styles.chip,styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==name)}:u))}><Text>{name} ×</Text></Pressable>)}</View>
+              <Button title="ROIを追加" onPress={()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);setPicker({title:'ROIを選択',items:system.rois.filter(r=>!r.captureConditionName||r.captureConditionName===cap?.captureUnitName).map(r=>r.name),onPick:name=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:[...new Set([...(u.roiRefs??[]),name])]}:u))})}}/>
               {!(unit.roiRefs?.length)&&!(unit.rois?.length)&&<Text style={{color:'red'}}>ROIが未設定です</Text>}
               <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.rois.filter(r=>(unit.roiRefs??[]).includes(r.name)).map(r=><Pressable key={`indiv-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==r.name),rois:[...(u.rois??[]),{...r,id:uid('roi')}]}:u))}><Text>{r.name}を個別変更</Text></Pressable>)}</View>
               {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);const m=(system.masterImages??[]).find(x=>x.captureConditionName&&x.captureConditionName===cap?.captureUnitName)??(system.masterImages??[])[0];return (unit.rois?.length&&m)?<RoiEditor rois={unit.rois} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
@@ -241,7 +244,7 @@ function AppInner(){
           <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
           <Text>撮像条件</Text>
-          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.captureUnits.map(c=><Pressable key={c.id} style={[styles.chip,m.captureConditionName===c.name&&styles.chipActive]} onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,captureConditionName:c.name}:x)})}><Text>{c.name}</Text></Pressable>)}</View>
+          <Button title={`撮像条件を選択（現在: ${m.captureConditionName??'未設定'}）`} onPress={()=>setPicker({title:'撮像条件を選択',items:system.captureUnits.map(c=>c.name),onPick:name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,captureConditionName:name}:x)})})}/>
           <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/></>}
         </View>)}
         <Text style={styles.section}>ROI</Text>
@@ -352,6 +355,12 @@ function AppInner(){
         <View style={styles.row}><Button title="撮り直し" onPress={()=>setMasterFlow(f=>f?{...f,step:'capture',photo:undefined}:f)}/><Button title="OK、保存" onPress={()=>void masterSave()}/></View>
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
+    </View></Modal>
+    <Modal visible={picker!==null} animationType="slide"><View style={{flex:1,padding:16,gap:12}}>
+      <Text style={styles.section}>{picker?.title}（{picker?.items.length??0}件）</Text>
+      <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false}/>
+      <FlatList data={(picker?.items??[]).filter(n=>n.includes(pickerQuery))} keyExtractor={n=>n} renderItem={({item})=><Pressable style={[styles.chip,{marginBottom:8}]} onPress={()=>{picker?.onPick(item);setPicker(null);setPickerQuery('')}}><Text>{item}</Text></Pressable>}/>
+      <Button title="キャンセル" onPress={()=>{setPicker(null);setPickerQuery('')}}/>
     </View></Modal>
     <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection')made.captureBlockName=u.filter(x=>x.kind==='capture').slice(-1)[0]?.name;u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
