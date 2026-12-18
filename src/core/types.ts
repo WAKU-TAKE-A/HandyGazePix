@@ -13,9 +13,8 @@ export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }
-export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; masterImages?:MasterImage[]; variables:VariableDef[]; backgroundExecution:boolean; debugLog?:{maxFileKiB:number; generations:number}; }
+export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; }
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; }
 export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; }
-export interface TriggerRequest { jobIds:string[]; source:string; params?:Record<string,Value>; }

@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.12';
+const JS_BUILD='2026-12-18.14';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -68,6 +68,7 @@ function AppInner(){
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:string[];onPick:(name:string)=>void}>(null);
   const [pickerQuery,setPickerQuery]=useState('');
+  const [running,setRunning]=useState(false);
   const toggleOpen=(id:string)=>setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n});
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
   const cameraRef=useRef<CameraPanelHandle>(null);
@@ -97,8 +98,8 @@ function AppInner(){
       const photo=await cameraRef.current?.takePhoto();
       if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:pos==='front'}};
     }
-    logDebug('warn','camera','capture_fallback_demo',{source:source.name,kind:source.kind});
-    return{id:uid('frame'),sourceId:source.id,uri:source.uri,width:320,height:240,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:false,raster:demoRaster()};
+    logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
+    throw new Error(`撮像できませんでした（${source.name} / ${source.kind}）。実行タブでカメラが表示されているか確認してください`);
   };
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture,
@@ -111,9 +112,11 @@ function AppInner(){
   }),[system,jobs,hasPermission]);
 
   const run=async(simulation=false,count=1)=>{
+    if(running)return;
+    setRunning(true);
     logDebug('info','job','run_start',{job:job.name,simulation,count});
     try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setRuns(prev=>[r,...prev]);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
-    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
+    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false)}
   };
   const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:(()=>{let n=1;while(system.sources.some(x=>x.name===`画像ソース${String(n).padStart(3,'0')}`))n++;return `画像ソース${String(n).padStart(3,'0')}`})(),kind:'phone-back',capabilities:['preview','capture','focus']}]});
   const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
@@ -286,9 +289,9 @@ function AppInner(){
         <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
         <Text style={styles.section}>{job.name}</Text>
-        <Button title="1回実行" onPress={()=>run(false,1)}/>
-        <Button title="規定回数実行（5回）" onPress={()=>run(false,5)}/>
-        <Button title="シミュレーション実行" onPress={()=>run(true,1)}/>
+        <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>
+        <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
+        <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>
         <Button title="途中終了" onPress={()=>setStatus('途中終了要求')}/>
       </>}
       {tab==='logs'&&<>
@@ -308,7 +311,6 @@ function AppInner(){
         <Text>JSビルド: {JS_BUILD}</Text>
         <Button title="更新を確認して再起動" onPress={async()=>{try{const U=await import('expo-updates');const r=await U.checkForUpdateAsync();if(!r.isAvailable){Alert.alert('更新','新しい更新はありません');return}await U.fetchUpdateAsync();await U.reloadAsync()}catch(e){Alert.alert('更新',String(e))}}}/>
         <Text>{updateInfo()}</Text>
-        <View style={styles.row}><Text>バックグラウンドでも実行する</Text><Switch value={system.backgroundExecution} onValueChange={backgroundExecution=>setSystem({...system,backgroundExecution})}/></View>
         <Text style={styles.section}>デバッグログ</Text>
         <Text style={styles.label}>1ファイル上限（KiB、64〜16384）</Text>
         <TextInput key={`logkib-${system.debugLog?.maxFileKiB??1024}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.maxFileKiB??1024)} onEndEditing={e=>{const kib=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(kib)||kib<=0)return;const applied=setDebugLogConfig({maxFileBytes:kib*1024});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>

@@ -207,7 +207,6 @@ const schema = {
           },
         },
         variables: { type: 'array', items: { $ref: '#/$defs/variable' } },
-        backgroundExecution: { type: 'boolean', default: false },
         debugLog: {
           type: 'object',
           properties: {
