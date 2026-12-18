@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.10';
+const JS_BUILD='2026-12-18.11';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -306,6 +306,7 @@ function AppInner(){
       {tab==='settings'&&<>
         <Text style={styles.section}>バージョン</Text>
         <Text>JSビルド: {JS_BUILD}</Text>
+        <Button title="更新を確認して再起動" onPress={async()=>{try{const U=await import('expo-updates');const r=await U.checkForUpdateAsync();if(!r.isAvailable){Alert.alert('更新','新しい更新はありません');return}await U.fetchUpdateAsync();await U.reloadAsync()}catch(e){Alert.alert('更新',String(e))}}}/>
         <Text>{updateInfo()}</Text>
         <View style={styles.row}><Text>バックグラウンドでも実行する</Text><Switch value={system.backgroundExecution} onValueChange={backgroundExecution=>setSystem({...system,backgroundExecution})}/></View>
         <Text style={styles.section}>デバッグログ</Text>
