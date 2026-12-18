@@ -1588,6 +1588,114 @@
       ]
     },
     {
+      "type": "range-threshold",
+      "label": "範囲2値化",
+      "params": [
+        {
+          "key": "min",
+          "label": "範囲下限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 0
+        },
+        {
+          "key": "max",
+          "label": "範囲上限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "insideValue",
+          "label": "範囲内の値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 255
+        },
+        {
+          "key": "outsideValue",
+          "label": "範囲外の値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type": "min-filter",
+      "label": "最小値フィルター（収縮）",
+      "params": [
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "iterations",
+          "label": "iterations",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 1
+        }
+      ]
+    },
+    {
+      "type": "max-filter",
+      "label": "最大値フィルター（膨張）",
+      "params": [
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "iterations",
+          "label": "iterations",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 1
+        }
+      ]
+    },
+    {
       "type": "bilateral",
       "label": "バイラテラル",
       "params": [
@@ -1766,6 +1874,9 @@
             "color-extract",
             "median",
             "morphology",
+            "range-threshold",
+            "min-filter",
+            "max-filter",
             "bilateral"
           ]
         },

@@ -192,6 +192,30 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         }
       }
       if (unit.judgementExpression) checkExpressionSyntax(c, `${p}.judgementExpression`, String(unit.judgementExpression));
+      if (unit.kind === 'inspection' || unit.kind === 'preprocess') {
+        if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
+        else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');
+        else {
+          const target = units.find((u) => u.name === unit.captureBlockName);
+          if (target && target.kind !== 'capture' && target.kind !== 'preprocess') {
+            c.error(p, `撮像ブロック「${unit.captureBlockName}」は撮像／前処理ブロックではありません（kind: ${target.kind}）`, 'broken-reference');
+          } else {
+            // Top-level order: the image block must run before the block that uses it.
+            const top = job.units as FlowUnit[];
+            const selfIdx = top.findIndex((u) => u.name === unit.name);
+            const targetIdx = top.findIndex((u) => u.name === unit.captureBlockName);
+            if (selfIdx >= 0 && targetIdx > selfIdx) c.error(p, `撮像ブロック「${unit.captureBlockName}」がこのブロックより後にあります`, 'broken-reference');
+            // Indirect cycle through preprocess blocks (A -> B -> A).
+            const seen = new Set<string>([unit.name]);
+            let cur: FlowUnit | undefined = target;
+            while (cur && cur.kind === 'preprocess' && cur.captureBlockName) {
+              if (seen.has(cur.captureBlockName)) { c.error(p, `前処理ブロックの参照が循環しています: ${[...seen, cur.captureBlockName].join(' -> ')}`, 'broken-reference'); break; }
+              seen.add(cur.name);
+              cur = units.find((u) => u.name === cur!.captureBlockName);
+            }
+          }
+        }
+      }
       if (unit.kind === 'capture') {
         const refName = unit.captureUnitName;
         const refId = unit.captureUnitId;

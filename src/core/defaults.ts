@@ -1,18 +1,21 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
 export const defaultSystem=():SystemDef=>({version:1,masterImages:[],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
- captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center',preprocess:[]}],
+ captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center'}],
  rois:[{id:'roi-main',name:'メインROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],
  variables:[{id:'var-total-ng',name:'累計NG数',scope:'system',type:'number',initial:[0],persist:true}]});
 export const defaultJob=():Job=>({id:'job-demo',name:'デモ検査ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'濃淡検査001.判定 = OK and ブロブ検査001.判定 = OK',variables:[{id:'var-ng',name:'NG数',scope:'job',type:'number',initial:[0]}],units:[
  {id:'u-capture',name:'撮像001',kind:'capture',captureUnitId:'cap-back',captureUnitName:'撮像条件001'},
- {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',rois:[{id:'roi-gray',name:'ROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],preprocess:[{id:'pre-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}],params:{},judgement:[{output:'mean',min:20,max:240}]},
+ {id:'u-pre',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocess:[{id:'pre-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]},
+ {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'前処理001',rois:[{id:'roi-gray',name:'ROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],params:{},judgement:[{output:'mean',min:20,max:240}]},
  {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',rois:[{id:'roi-blob',name:'gROI001',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],params:{threshold:100},judgement:[{output:'count',min:1}]},
  {id:'u-wait',name:'確認待ち001',kind:'wait',params:{message:'ステップ2: 対象を確認してください',timeoutSeconds:0,timeoutAction:'ng-next'}}
 ]});
 
 /** One-time rename of legacy names to 001 numbering, updating references. */
 export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
+  system={...system,captureUnits:system.captureUnits.map((c:any)=>{const{preprocess,...rest}=c;return rest})};
+  jobs=jobs.map(job=>{const units:any[]=[];for(const u of job.units as any[]){if(u.kind==='inspection'&&u.preprocess?.length){const name=`前処理_${u.name}`;units.push({id:`pre-${u.id}`,name,kind:'preprocess',captureBlockName:u.captureBlockName,preprocess:u.preprocess});const{preprocess,...rest}=u;units.push({...rest,captureBlockName:name})}else units.push(u)}return{...job,units}});
   delete (system as any).backgroundExecution;
   const renames=new Map<string,string>();
   const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};

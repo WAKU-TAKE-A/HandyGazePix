@@ -73,6 +73,9 @@ const SUPPORTED_PREPROCESS = new Set([
   'color-extract',
   'morphology',
   'bilateral',
+  'range-threshold',
+  'min-filter',
+  'max-filter',
 ]);
 
 // Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
@@ -108,41 +111,9 @@ function monoConvert(cv: any, mat: any, mode: string): any {
   }
 }
 
-export async function inspectWithOpenCV(
-  unit: FlowUnit,
-  frame: FrameRef,
-  mod: any,
-): Promise<Record<string, Value> | null> {
-  const type = unit.inspectionType ?? '';
-  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter'].includes(type)) return null;
-  if (!frame.uri) return null;
-  if ((unit.preprocess ?? []).some((s) => !SUPPORTED_PREPROCESS.has(s.type))) return null;
-  const cv = mod?.OpenCV;
-  if (!cv) return null;
-
-  const started = Date.now();
-  if (type === 'analog-meter') {
-    const result = await inspectAnalogMeter(cv, unit, frame);
-    logDebug('info', 'native', 'opencv_inspect:analog-meter', { ms: Date.now() - started });
-    cv.clearBuffers?.();
-    return result;
-  }
-  const roi = unit.rois?.[0];
-  const b = roiBounds(frame, roi);
-  const base64 = await frameBase64(frame.uri);
-  let mat = cv.base64ToMat(base64); // BGR, full resolution
-  if (b.x1 - b.x0 < frame.width || b.y1 - b.y0 < frame.height) {
-    const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
-    cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
-    mat = cropped;
-  }
-  const width = b.x1 - b.x0;
-  const height = b.y1 - b.y0;
-  const needsMask = roi && (roi.shape !== 'rect' || roi.maskMode === 'outside');
-  const mask = needsMask ? buildMask(cv, width, height, roi, b.x0, b.y0) : undefined;
-
-  // Preprocess in OpenCV.
-  for (const step of unit.preprocess ?? []) {
+function applySteps(cv: any, matIn: any, steps: any[]): any {
+  let mat = matIn;
+  for (const step of steps ?? []) {
     const p = step.params ?? {};
     const dst = cv.createObject('mat', 0, 0, CV_8UC3);
     switch (step.type) {
@@ -255,11 +226,69 @@ export async function inspectWithOpenCV(
         cv.invoke('copyTo', acc, dst, acc);
         break;
       }
+      case 'range-threshold': {
+        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        const mask = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('inRange', gray, cv.createObject('scalar', Number(p.min ?? 0)), cv.createObject('scalar', Number(p.max ?? 128)), mask);
+        const outside = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('bitwise_not', mask, outside);
+        cv.invoke('setTo', dst, cv.createObject('scalar', Number(p.outsideValue ?? 0)), outside);
+        cv.invoke('setTo', dst, cv.createObject('scalar', Number(p.insideValue ?? 255)), mask);
+        break;
+      }
+      case 'min-filter':
+      case 'max-filter': {
+        const kx = Math.max(1, Math.round(Number(p.ksize_x ?? 3)));
+        const ky = Math.max(1, Math.round(Number(p.ksize_y ?? 3)));
+        const kernel = cv.invoke('getStructuringElement', 0, cv.createObject('size', kx, ky));
+        const iterations = Math.max(1, Math.round(Number(p.iterations ?? 1)));
+        cv.invoke(step.type === 'min-filter' ? 'erode' : 'dilate', mat, dst, kernel, cv.createObject('point', -1, -1), iterations);
+        break;
+      }
       default:
-        return null;
+        throw new Error(`未対応の前処理です: ${step.type}`);
     }
     mat = dst;
   }
+
+  return mat;
+}
+
+export async function inspectWithOpenCV(
+  unit: FlowUnit,
+  frame: FrameRef,
+  mod: any,
+): Promise<Record<string, Value> | null> {
+  const type = unit.inspectionType ?? '';
+  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter'].includes(type)) return null;
+  if (!frame.uri) return null;
+  if ((unit.preprocess ?? []).some((s) => !SUPPORTED_PREPROCESS.has(s.type))) return null;
+  const cv = mod?.OpenCV;
+  if (!cv) return null;
+
+  const started = Date.now();
+  if (type === 'analog-meter') {
+    const result = await inspectAnalogMeter(cv, unit, frame);
+    logDebug('info', 'native', 'opencv_inspect:analog-meter', { ms: Date.now() - started });
+    cv.clearBuffers?.();
+    return result;
+  }
+  const roi = unit.rois?.[0];
+  const b = roiBounds(frame, roi);
+  const base64 = await frameBase64(frame.uri);
+  let mat = cv.base64ToMat(base64); // BGR, full resolution
+  if (b.x1 - b.x0 < frame.width || b.y1 - b.y0 < frame.height) {
+    const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
+    cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
+    mat = cropped;
+  }
+  const width = b.x1 - b.x0;
+  const height = b.y1 - b.y0;
+  const needsMask = roi && (roi.shape !== 'rect' || roi.maskMode === 'outside');
+  const mask = needsMask ? buildMask(cv, width, height, roi, b.x0, b.y0) : undefined;
+
+  mat = applySteps(cv, mat, unit.preprocess ?? []);
 
   // Measurement channel selected by monoConversion (default gray).
   // After threshold/edge steps mat may already be single-channel and
@@ -659,4 +688,21 @@ async function inspectAnalogMeter(
   const value = minValue + t * (maxValue - minValue);
   const normalizedAngle = ((needleAngleDeg % 360) + 360) % 360;
   return { value, angleDeg: normalizedAngle, edgeStrength: bestStrength, count: 1 };
+}
+
+// Apply preprocess steps to an image file and return a data URI for preview.
+export async function preprocessPreview(uri: string, steps: any[], mod: any): Promise<string> {
+  const cv = mod?.OpenCV;
+  if (!cv) throw new Error('OpenCVを読み込めませんでした');
+  const base64 = await frameBase64(uri);
+  let mat = cv.base64ToMat(base64);
+  const fakeUnit: any = { kind: 'inspection', inspectionType: 'gray', preprocess: steps, rois: [] };
+  // Reuse the inspection path's step loop by running a gray inspection is not
+  // enough (no image out), so apply steps here via the same switch by
+  // delegating to inspectWithOpenCV is avoided; steps are applied inline:
+  mat = applySteps(cv, mat, steps);
+  if (typeof cv.matToBase64 !== 'function') throw new Error('このOpenCV版は画像出力を公開していません');
+  const out = cv.matToBase64(mat);
+  const b64 = typeof out === 'string' ? out : out?.base64 ?? String(out);
+  return `data:image/jpeg;base64,${b64}`;
 }
