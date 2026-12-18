@@ -51,22 +51,16 @@ const out = (key: string, label: string, type: OutputDef['type'] = 'number', uni
   key, label, type, unit,
 });
 
-const monoConversionParam = (): ParamDef =>
-  en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], {
-    default: 'gray',
-    description: '計測対象チャンネル。meanR/G/Bは常にカラー平均',
-  });
-
 export const INSPECTION_TYPES: UnitTypeDef[] = [
   {
     kind: 'inspection', inspectionType: 'gray', label: '濃淡検査', implemented: 'native',
-    params: [en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], { default: 'gray', description: 'mean/min/maxの対象チャンネル。meanR/G/Bは常にカラー平均' })],
+    params: [],
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
     kind: 'inspection', inspectionType: 'area-color', label: 'エリア＋色', implemented: 'native',
     note: '濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。',
-    params: [en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], { default: 'gray', description: 'mean/min/maxの対象チャンネル。meanR/G/Bは常にカラー平均' })],
+    params: [],
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
@@ -77,13 +71,12 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
       bool('invert', '暗ブロブ検出', { default: true, description: 'true: しきい値以下をブロブ、false: しきい値超をブロブ' }),
       int('minArea', '最小面積', { min: 1, default: 3, unit: 'px' }),
       int('maxArea', '最大面積（0で無制限）', { min: 0, default: 0, unit: 'px' }),
-      monoConversionParam(),
     ],
     outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'profile', label: 'プロファイル', implemented: 'native',
-    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x' }), int('smoothingWidth', '平滑化幅', { min: 1, max: 101, default: 1, unit: 'px', description: '1で平滑化なし。移動平均の窓幅' }), monoConversionParam()],
+    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x' }), int('smoothingWidth', '平滑化幅', { min: 1, max: 101, default: 1, unit: 'px', description: '1で平滑化なし。移動平均の窓幅' })],
     outputs: [out('edgePosition', 'エッジ位置', 'number', 'px'), out('edgeWidth', 'エッジ幅', 'number', 'px'), out('peak', 'ピーク値'), out('valley', '谷値'), out('mean', '平均'), out('min', '最小'), out('max', '最大'), out('profile', 'プロファイル点列', 'array')],
   },
   {
@@ -92,7 +85,6 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
     params: [
       str('templateUri', 'テンプレート画像URI', { default: '' }),
       en('method', 'method', ['TM_SQDIFF_NORMED', 'TM_CCORR_NORMED', 'TM_CCOEFF_NORMED'], { default: 'TM_CCORR_NORMED', description: 'IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致' }),
-      monoConversionParam(),
     ],
     outputs: [out('score', '相関スコア'), out('x', '位置X', 'number', 'px'), out('y', '位置Y', 'number', 'px')],
   },
@@ -149,7 +141,6 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
       num('edgeThreshold', 'エッジ強度しきい値', { min: 0, default: 10 }),
       int('filterWidth', 'エッジフィルター幅', { min: 1, max: 51, default: 5 }),
       num('needleWidthMinDeg', '針幅の最小値', { min: 0, default: 0.5, unit: 'deg' }), num('needleWidthMaxDeg', '針幅の最大値', { min: 0, default: 10, unit: 'deg' }),
-      en('monoConversion', '画像モノクロ変換', ['gray', 'r', 'g', 'b', 'r-g', 'g-b', 'b-r', '2r-g'], { default: 'gray' }),
       num('minAngleDeg', 'メーター最小値の角度', { default: 135, unit: 'deg' }), num('minValue', 'メーターの最小値', { default: 0 }),
       num('maxAngleDeg', 'メーター最大値までの回転角度', { default: 270, unit: 'deg' }), num('maxValue', 'メーターの最大値', { default: 100 }),
       num('centerCorrectionDeg', '針中央の角度補正', { default: 0, unit: 'deg' }),
@@ -183,6 +174,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     params: [],
     outputs: [out('frameId', 'フレームID', 'string'), out('sourceId', 'ソースID', 'string'), out('width', '幅', 'integer', 'px'), out('height', '高さ', 'integer', 'px'), out('uri', '画像URI', 'string')],
   },
+  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px')] },
   { kind: 'inspection', label: '検査', implemented: 'js', note: 'inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。', params: [], outputs: [] },
   {
     kind: 'switch', label: '分岐', implemented: 'js',

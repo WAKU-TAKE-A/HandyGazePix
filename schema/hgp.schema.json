@@ -42,6 +42,27 @@
       ]
     },
     {
+      "kind": "preprocess",
+      "label": "前処理",
+      "implemented": "js",
+      "note": "captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "width",
+          "label": "幅",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ",
+          "type": "integer",
+          "unit": "px"
+        }
+      ]
+    },
+    {
       "kind": "inspection",
       "label": "検査",
       "implemented": "js",
@@ -432,26 +453,7 @@
       "inspectionType": "gray",
       "label": "濃淡検査",
       "implemented": "native",
-      "params": [
-        {
-          "key": "monoConversion",
-          "label": "画像モノクロ変換",
-          "type": "enum",
-          "options": [
-            "gray",
-            "r",
-            "g",
-            "b",
-            "r-g",
-            "g-b",
-            "b-r",
-            "2r-g"
-          ],
-          "effect": "processing",
-          "default": "gray",
-          "description": "mean/min/maxの対象チャンネル。meanR/G/Bは常にカラー平均"
-        }
-      ],
+      "params": [],
       "outputs": [
         {
           "key": "mean",
@@ -497,26 +499,7 @@
       "label": "エリア＋色",
       "implemented": "native",
       "note": "濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。",
-      "params": [
-        {
-          "key": "monoConversion",
-          "label": "画像モノクロ変換",
-          "type": "enum",
-          "options": [
-            "gray",
-            "r",
-            "g",
-            "b",
-            "r-g",
-            "g-b",
-            "b-r",
-            "2r-g"
-          ],
-          "effect": "processing",
-          "default": "gray",
-          "description": "mean/min/maxの対象チャンネル。meanR/G/Bは常にカラー平均"
-        }
-      ],
+      "params": [],
       "outputs": [
         {
           "key": "mean",
@@ -597,24 +580,6 @@
           "min": 0,
           "default": 0,
           "unit": "px"
-        },
-        {
-          "key": "monoConversion",
-          "label": "画像モノクロ変換",
-          "type": "enum",
-          "options": [
-            "gray",
-            "r",
-            "g",
-            "b",
-            "r-g",
-            "g-b",
-            "b-r",
-            "2r-g"
-          ],
-          "effect": "processing",
-          "default": "gray",
-          "description": "計測対象チャンネル。meanR/G/Bは常にカラー平均"
         }
       ],
       "outputs": [
@@ -675,24 +640,6 @@
           "default": 1,
           "unit": "px",
           "description": "1で平滑化なし。移動平均の窓幅"
-        },
-        {
-          "key": "monoConversion",
-          "label": "画像モノクロ変換",
-          "type": "enum",
-          "options": [
-            "gray",
-            "r",
-            "g",
-            "b",
-            "r-g",
-            "g-b",
-            "b-r",
-            "2r-g"
-          ],
-          "effect": "processing",
-          "default": "gray",
-          "description": "計測対象チャンネル。meanR/G/Bは常にカラー平均"
         }
       ],
       "outputs": [
@@ -766,24 +713,6 @@
           "effect": "processing",
           "default": "TM_CCORR_NORMED",
           "description": "IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致"
-        },
-        {
-          "key": "monoConversion",
-          "label": "画像モノクロ変換",
-          "type": "enum",
-          "options": [
-            "gray",
-            "r",
-            "g",
-            "b",
-            "r-g",
-            "g-b",
-            "b-r",
-            "2r-g"
-          ],
-          "effect": "processing",
-          "default": "gray",
-          "description": "計測対象チャンネル。meanR/G/Bは常にカラー平均"
         }
       ],
       "outputs": [
@@ -1104,23 +1033,6 @@
           "min": 0,
           "default": 10,
           "unit": "deg"
-        },
-        {
-          "key": "monoConversion",
-          "label": "画像モノクロ変換",
-          "type": "enum",
-          "options": [
-            "gray",
-            "r",
-            "g",
-            "b",
-            "r-g",
-            "g-b",
-            "b-r",
-            "2r-g"
-          ],
-          "effect": "processing",
-          "default": "gray"
         },
         {
           "key": "minAngleDeg",
@@ -2043,6 +1955,7 @@
         "kind": {
           "enum": [
             "capture",
+            "preprocess",
             "inspection",
             "switch",
             "repeat",
