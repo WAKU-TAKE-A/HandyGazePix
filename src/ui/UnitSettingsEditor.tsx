@@ -82,7 +82,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
         {meta ? <Text style={styles.meta}>{meta}</Text> : null}
         {paramDef.description ? <Text style={styles.meta}>{paramDef.description}</Text> : null}
         {paramDef.type === 'enum' ? (
-          <ScrollView horizontal>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
             {(paramDef.options ?? []).map((option) => (
               <Pressable
                 key={option}
@@ -92,7 +92,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                 <Text>{option}</Text>
               </Pressable>
             ))}
-          </ScrollView>
+          </View>
         ) : paramDef.type === 'boolean' ? (
           <View style={styles.row}>
             <Text>{value === undefined ? `未設定（既定値: ${String(paramDef.default ?? false)}）` : String(value)}</Text>
@@ -165,14 +165,14 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
     };
     return (
       <View key={index} style={styles.judgementRow}>
-        <ScrollView horizontal>
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
           {[...(unit.roiRefs ?? []), ...(unit.rois ?? []).map((r) => r.name)].map((name) => (
             <Pressable key={name} style={[styles.chip, cond.roi === name && styles.chipActive]} onPress={() => setJudgement(judgement.map((c, i) => (i === index ? { ...c, roi: name } : c)))}>
               <Text>ROI: {name}</Text>
             </Pressable>
           ))}
-        </ScrollView>
-        <ScrollView horizontal>
+        </View>
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
           {outputs.map((o) => (
             <Pressable
               key={o.key}
@@ -183,7 +183,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             </Pressable>
           ))}
           {outputs.length === 0 ? <Text style={styles.meta}>出力項目が定義されていません: {cond.output}</Text> : null}
-        </ScrollView>
+        </View>
         <View style={styles.row}>
           <TextInput
             style={[styles.input, styles.boundInput]}
@@ -297,13 +297,13 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                 autoCapitalize="none"
                 autoCorrect={false}
               />
-              <ScrollView horizontal>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
                 {captureConditionNames.map((name) => (
                   <Pressable key={name} style={[styles.chip, unit.captureUnitName === name && styles.chipActive]} onPress={() => onChange({ ...unit, captureUnitName: name })}>
                     <Text>{name}</Text>
                   </Pressable>
                 ))}
-              </ScrollView>
+              </View>
             </View>
           ) : null}
 

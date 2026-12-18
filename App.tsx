@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.6';
+const JS_BUILD='2026-12-18.7';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -187,8 +187,8 @@ function AppInner(){
     <View style={styles.tabs}>{(['jobs','sources','roi','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
-        <ScrollView horizontal>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
-        <Button title="ジョブ追加" onPress={()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${jobs.length+1}`};setJobs([...jobs,j]);setJobId(j.id)}}/></ScrollView>
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
+        <Button title="ジョブ追加" onPress={()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${jobs.length+1}`};setJobs([...jobs,j]);setJobId(j.id)}}/></View>
         <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
         <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
         <Pressable style={styles.plus} onPress={()=>setInsertAt(0)}><Text>＋ ユニット挿入</Text></Pressable>
@@ -212,13 +212,13 @@ function AppInner(){
             {unit.kind==='inspection'&&<>
               <Text style={styles.label}>ブロック名: {unit.name}</Text>
               <Text style={styles.label}>撮像ブロック（必須）</Text>
-              <ScrollView horizontal>{job.units.filter(u=>u.kind==='capture').map(u=><Pressable key={u.id} style={[styles.chip,unit.captureBlockName===u.name&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(x=>x.id===unit.id?{...x,captureBlockName:u.name}:x))}><Text>{u.name}</Text></Pressable>)}</ScrollView>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{job.units.filter(u=>u.kind==='capture').map(u=><Pressable key={u.id} style={[styles.chip,unit.captureBlockName===u.name&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(x=>x.id===unit.id?{...x,captureBlockName:u.name}:x))}><Text>{u.name}</Text></Pressable>)}</View>
               {!unit.captureBlockName&&<Text style={{color:'red'}}>撮像ブロックが未設定です</Text>}
               <Text style={styles.label}>撮像条件: {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return cap?.captureUnitName??'（空）'})()}</Text>
               <Text style={styles.label}>ROI（必須、複数可）</Text>
-              <ScrollView horizontal>{system.rois.filter(r=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return !r.captureConditionName||r.captureConditionName===cap?.captureUnitName}).map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}{r.captureConditionName?`（${r.captureConditionName}）`:''}</Text></Pressable>})}</ScrollView>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.rois.filter(r=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return !r.captureConditionName||r.captureConditionName===cap?.captureUnitName}).map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}{r.captureConditionName?`（${r.captureConditionName}）`:''}</Text></Pressable>})}</View>
               {!(unit.roiRefs?.length)&&!(unit.rois?.length)&&<Text style={{color:'red'}}>ROIが未設定です</Text>}
-              <ScrollView horizontal>{system.rois.filter(r=>(unit.roiRefs??[]).includes(r.name)).map(r=><Pressable key={`indiv-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==r.name),rois:[...(u.rois??[]),{...r,id:uid('roi')}]}:u))}><Text>{r.name}を個別変更</Text></Pressable>)}</ScrollView>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.rois.filter(r=>(unit.roiRefs??[]).includes(r.name)).map(r=><Pressable key={`indiv-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==r.name),rois:[...(u.rois??[]),{...r,id:uid('roi')}]}:u))}><Text>{r.name}を個別変更</Text></Pressable>)}</View>
               {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);const m=(system.masterImages??[]).find(x=>x.captureConditionName&&x.captureConditionName===cap?.captureUnitName)??(system.masterImages??[])[0];return (unit.rois?.length&&m)?<RoiEditor rois={unit.rois} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
             </>}
           </View>}
@@ -231,7 +231,7 @@ function AppInner(){
         {system.sources.map(source=><View key={source.id} style={styles.card}>{header(source.id,source.name)}{openIds.has(source.id)&&<>
           {system.sources.filter(x=>x.name===source.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,name}:s)})}/>
-          <ScrollView horizontal>{sourceKinds.map(kind=><Pressable key={kind} style={[styles.chip,source.kind===kind&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,kind}:s)})}><Text>{kind}</Text></Pressable>)}</ScrollView>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{sourceKinds.map(kind=><Pressable key={kind} style={[styles.chip,source.kind===kind&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,kind}:s)})}><Text>{kind}</Text></Pressable>)}</View>
           <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/>{source.kind==='folder'&&<Button title="消費済みをリセット" onPress={()=>Alert.alert('フォルダ','消費済み記録をリセットしました')}/>}<TextInput style={styles.input} placeholder="URI / パス" value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/></>}
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
@@ -241,13 +241,13 @@ function AppInner(){
           <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
           <Text>撮像条件</Text>
-          <ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={[styles.chip,m.captureConditionName===c.name&&styles.chipActive]} onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,captureConditionName:c.name}:x)})}><Text>{c.name}</Text></Pressable>)}</ScrollView>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.captureUnits.map(c=><Pressable key={c.id} style={[styles.chip,m.captureConditionName===c.name&&styles.chipActive]} onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,captureConditionName:c.name}:x)})}><Text>{c.name}</Text></Pressable>)}</View>
           <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/></>}
         </View>)}
         <Text style={styles.section}>ROI</Text>
         <Text>名前で参照され、直すと参照する全ユニットに効きます。ユニット個別にしたい場合はコピーしてください。</Text>
         {system.rois.some(r=>system.rois.filter(x=>x.name===r.name).length>1)&&<Text style={{color:'red'}}>ROI名が重複しています</Text>}
-        <ScrollView horizontal>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,commonRoiMasterId===m.id&&styles.chipActive]} onPress={()=>setCommonRoiMasterId(m.id)}><Text>{m.name}</Text></Pressable>)}</ScrollView>
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,commonRoiMasterId===m.id&&styles.chipActive]} onPress={()=>setCommonRoiMasterId(m.id)}><Text>{m.name}</Text></Pressable>)}</View>
         {(()=>{const m=(system.masterImages??[]).find(x=>x.id===commonRoiMasterId)??(system.masterImages??[])[0];return m?<RoiEditor rois={system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id)} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{
           const before=system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id);
           const removed=before.filter(b=>!rois.some(r=>r.id===b.id));
@@ -263,9 +263,9 @@ function AppInner(){
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name}:c),rois:system.rois.map(r=>r.captureConditionName===cap.name?{...r,captureConditionName:name}:r),masterImages:(system.masterImages??[]).map(m=>m.captureConditionName===cap.name?{...m,captureConditionName:name}:m)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>u.captureUnitName===cap.name?{...u,captureUnitName:name}:u)})))}}/>
           <Text>撮像ソース</Text>
-          <ScrollView horizontal>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,cap.sourceId===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</ScrollView>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,cap.sourceId===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</View>
           <Text>フォーカス: {cap.focusMode}</Text>
-          <ScrollView horizontal>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{mode}</Text></Pressable>)}</ScrollView>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{mode}</Text></Pressable>)}</View>
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${cap.name}"`));if(used){Alert.alert('撮像条件','ジョブで参照中のため削除できません');return}setSystem({...system,captureUnits:system.captureUnits.filter(c=>c.id!==cap.id)})}}/></>}
         </View>)}
       </>}
@@ -277,13 +277,13 @@ function AppInner(){
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
           <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>n===r.name?name:n),judgement:(u.judgement??[]).map(c=>c.roi===r.name?{...c,roi:name}:c)}))})))}}/>
           <Text>撮像条件</Text>
-          <ScrollView horizontal>
+          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
             <Pressable style={[styles.chip,!r.captureConditionName&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:undefined,anchor:x.anchor??'full'}:x)})}><Text>選択しない</Text></Pressable>
             {system.captureUnits.map(c=><Pressable key={c.id} style={[styles.chip,r.captureConditionName===c.name&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:c.name,anchor:undefined}:x)})}><Text>{c.name}</Text></Pressable>)}
-          </ScrollView>
+          </View>
           {!r.captureConditionName&&<>
             <Text>決め方</Text>
-            <ScrollView horizontal>{([['full','全画面'],['center','中央'],['top-left','左上'],['top-right','右上'],['bottom-right','右下'],['bottom-left','左下'],['arbitrary','任意']] as const).map(([a,label])=><Pressable key={a} style={[styles.chip,(r.anchor??'full')===a&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,anchor:a}:x)})}><Text>{label}</Text></Pressable>)}</ScrollView>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{([['full','全画面'],['center','中央'],['top-left','左上'],['top-right','右上'],['bottom-right','右下'],['bottom-left','左下'],['arbitrary','任意']] as const).map(([a,label])=><Pressable key={a} style={[styles.chip,(r.anchor??'full')===a&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,anchor:a}:x)})}><Text>{label}</Text></Pressable>)}</View>
             {r.anchor&&r.anchor!=='full'&&r.anchor!=='arbitrary'&&<View style={styles.row}>
               <Text>幅</Text><TextInput style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(r.width)} onEndEditing={e=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,width:Math.max(1,Number(e.nativeEvent.text)||1)}:x)})}/>
               <Text>高さ</Text><TextInput style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(r.height)} onEndEditing={e=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,height:Math.max(1,Number(e.nativeEvent.text)||1)}:x)})}/>
