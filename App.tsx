@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.9';
+const JS_BUILD='2026-12-18.10';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -256,19 +256,6 @@ function AppInner(){
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
           <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/></>}
         </View>)}
-        <Text style={styles.section}>ROI</Text>
-        <Text>名前で参照され、直すと参照する全ユニットに効きます。ユニット個別にしたい場合はコピーしてください。</Text>
-        {system.rois.some(r=>system.rois.filter(x=>x.name===r.name).length>1)&&<Text style={{color:'red'}}>ROI名が重複しています</Text>}
-        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,commonRoiMasterId===m.id&&styles.chipActive]} onPress={()=>setCommonRoiMasterId(m.id)}><Text>{m.name}</Text></Pressable>)}</View>
-        {(()=>{const m=(system.masterImages??[]).find(x=>x.id===commonRoiMasterId)??(system.masterImages??[])[0];return m?<RoiEditor rois={system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id)} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{
-          const before=system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id);
-          const removed=before.filter(b=>!rois.some(r=>r.id===b.id));
-          const referenced=removed.filter(b=>jobs.some(j=>JSON.stringify(j).includes(`"${b.name}"`)));
-          if(referenced.length){Alert.alert('ROI',`参照中のため削除できません: ${referenced.map(r=>r.name).join(', ')}`);return}
-          const renames=rois.flatMap(r=>{const b=before.find(x=>x.id===r.id);return b&&b.name!==r.name?[{from:b.name,to:r.name}]:[]});
-          if(renames.length){const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>renames.find(x=>x.from===n)?.to??n),body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));setJobs(prev=>prev.map(j=>({...j,units:fix(j.units)})))}
-          setSystem({...system,rois:[...system.rois.filter(r=>r.masterImageId&&r.masterImageId!==m.id),...rois.map(r=>({...r,masterImageId:m.id,masterImageName:m.name}))]});
-        }}/>:<Text>マスター画像を登録するとROIを描けます。</Text>})()}
       </>}
       {tab==='roi'&&<>
         <Text style={styles.section}>ROI</Text>
