@@ -265,7 +265,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [] }: UnitS
       ) : (
         <>
           <View style={styles.field}>
-            <Text style={styles.label}>ユニット名</Text>
+            <Text style={styles.label}>ブロック名</Text>
             <TextInput
               style={styles.input}
               value={nameDraft}
@@ -280,11 +280,11 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [] }: UnitS
 
           {unit.kind === 'capture' ? (
             <View style={styles.field}>
-              <Text style={styles.label}>撮像ユニット名（captureUnitName）</Text>
+              <Text style={styles.label}>撮像ブロック名（captureUnitName）</Text>
               <TextInput
                 style={styles.input}
                 value={unit.captureUnitName ?? ''}
-                placeholder="システム登録の撮像ユニット名"
+                placeholder="システム登録の撮像ブロック名"
                 onChangeText={(text) => onChange({ ...unit, captureUnitName: text })}
                 autoCapitalize="none"
                 autoCorrect={false}

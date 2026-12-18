@@ -14,7 +14,7 @@ export interface EngineHooks{
  onUnitStart?:(unit:FlowUnit)=>void;
 }
 export class RunContext{
- variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; cancelled=false; depth=0; chainUnitNames:string[][]=[];
+ variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>(); cancelled=false; depth=0; chainUnitNames:string[][]=[];
  constructor(public system:SystemDef,public job:Job,public simulation=false){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial])}
  resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定}throw new Error(`参照できません: ${name}`)};
  eval=(expr:string)=>new ExpressionEvaluator(this.resolve).evaluate(expr);
@@ -37,7 +37,7 @@ export class ExecutionEngine{
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
  private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
   try{
-   if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit);ctx.currentFrame=frame;ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??''}}
+   if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit);ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??''}}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='arithmetic'){const lines=String(unit.params?.expression??'').split('\n').filter(Boolean);for(const line of lines){const m=line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);if(!m)throw new Error(`代入式が不正です: ${line}`);const v=ctx.eval(m[2]);ctx.variables.set(m[1],v);outputs[m[1]]=v}}
    else if(unit.kind==='switch'){const cases=unit.cases??[];let chosen=cases.find(c=>c.condition&&Boolean(ctx.eval(c.condition)))??cases.find(c=>!c.condition);outputs={case:chosen?.label??''};if(chosen)await this.execUnits(chosen.units,ctx,results)}
@@ -52,19 +52,39 @@ export class ExecutionEngine{
   outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date())};results.push(result);ctx.outputs.set(unit.name,outputs);this.hooks.onUnit?.(result,unit)}
  private judge(unit:FlowUnit,o:Record<string,Value>,ctx:RunContext):{judgement:Judgement;reasons:string[]}{const p=unit.params??{};const reasons:string[]=[];
   if(o.positionCorrectionError&&p.allowPositionCorrectionFailure!==true)reasons.push('位置補正失敗');
-  for(const cond of unit.judgement??[]){const v=o[cond.output];
-   if(cond.equals!==undefined){if(v!==cond.equals)reasons.push(`${cond.output}が${String(cond.equals)}ではありません（現在: ${String(v)}）`);continue}
-   if(typeof v!=='number'){reasons.push(`${cond.output}が数値ではありません`);continue}
-   if(cond.min!==undefined&&v<cond.min)reasons.push(`${cond.output}が下限${cond.min}未満です（現在: ${v}）`);
-   if(cond.max!==undefined&&v>cond.max)reasons.push(`${cond.output}が上限${cond.max}超です（現在: ${v}）`)}
+  for(const cond of unit.judgement??[]){const key=cond.roi?`${cond.roi}.${cond.output}`:cond.output;const v=o[key]??o[cond.output];
+   if(cond.equals!==undefined){if(v!==cond.equals)reasons.push(`${key}が${String(cond.equals)}ではありません（現在: ${String(v)}）`);continue}
+   if(typeof v!=='number'){reasons.push(`${key}が数値ではありません`);continue}
+   if(cond.min!==undefined&&v<cond.min)reasons.push(`${key}が下限${cond.min}未満です（現在: ${v}）`);
+   if(cond.max!==undefined&&v>cond.max)reasons.push(`${key}が上限${cond.max}超です（現在: ${v}）`)}
   if(unit.judgementExpression){try{const ok=new ExpressionEvaluator((name)=>{if(name in o)return o[name];return ctx.resolve(name)}).evaluate(unit.judgementExpression);if(!ok)reasons.push(`判定式が成立しません: ${unit.judgementExpression}`)}catch(e){reasons.push(`判定式エラー: ${e instanceof Error?e.message:String(e)}`)}}
   // Legacy judgement params (pre-judgement-list jobs)
   if(typeof o.mean==='number'&&(o.mean<Number(p.minMean??0)||o.mean>Number(p.maxMean??255)))reasons.push('meanが旧判定範囲外です');
   if(typeof o.count==='number'&&p.minCount!==undefined&&o.count<Number(p.minCount))reasons.push('countが旧判定下限未満です');
   if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
- private async inspect(rawUnit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{const frame=ctx.currentFrame;if(!frame)throw new Error('撮像画像がありません');const refs=(rawUnit.roiRefs??[]).map(n=>{const r=this.system.rois.find(x=>x.name===n);if(!r)throw new Error(`共通ROI「${n}」がありません`);return r});const resolveAnchor=(r:Roi):Roi=>{const W=frame.width||0,H=frame.height||0;if(!r.anchor||r.anchor==='arbitrary'||!W||!H)return r;const w=Math.min(r.width,W),h=Math.min(r.height,H);const pos={'full':{x:0,y:0,width:W,height:H},'center':{x:(W-w)/2,y:(H-h)/2,width:w,height:h},'top-left':{x:0,y:0,width:w,height:h},'top-right':{x:W-w,y:0,width:w,height:h},'bottom-right':{x:W-w,y:H-h,width:w,height:h},'bottom-left':{x:0,y:H-h,width:w,height:h}}[r.anchor];return{...r,...pos}};
-const effective=[...refs,...(rawUnit.rois??[])].map(resolveAnchor);if(effective.length>1)throw new Error(`有効ROIが${effective.length}個あります。複数ROIは未対応です（共通ROI参照と個別ROIの併用・複数選択を含む）`);const unit:FlowUnit={...rawUnit,rois:effective};const native=await this.hooks.inspectNative?.(unit,frame);if(native)return native;let roi=unit.rois?.[0];let source=frame.raster;
+ private async inspect(rawUnit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  const frame=rawUnit.captureBlockName?ctx.frameByBlock.get(rawUnit.captureBlockName):ctx.currentFrame;
+  if(!frame)throw new Error(rawUnit.captureBlockName?`撮像ブロック「${rawUnit.captureBlockName}」の画像がありません`:'撮像画像がありません');
+  const refs=(rawUnit.roiRefs??[]).map(n=>{const r=this.system.rois.find(x=>x.name===n);if(!r)throw new Error(`共通ROI「${n}」がありません`);return r});
+  const names=[...refs,...(rawUnit.rois??[])].map(r=>r.name);
+  if(new Set(names).size!==names.length)throw new Error('ROI名がブロック内で重複しています');
+  const resolveAnchor=(r:Roi):Roi=>{const W=frame.width||0,H=frame.height||0;if(!r.anchor||r.anchor==='arbitrary'||!W||!H)return r;const w=Math.min(r.width,W),h=Math.min(r.height,H);const pos={'full':{x:0,y:0,width:W,height:H},'center':{x:(W-w)/2,y:(H-h)/2,width:w,height:h},'top-left':{x:0,y:0,width:w,height:h},'top-right':{x:W-w,y:0,width:w,height:h},'bottom-right':{x:W-w,y:H-h,width:w,height:h},'bottom-left':{x:0,y:H-h,width:w,height:h}}[r.anchor];return{...r,...pos}};
+  const effective=[...refs,...(rawUnit.rois??[])].map(resolveAnchor);
+  const list=effective.length?effective:[undefined];
+  const out:Record<string,Value>={};
+  for(const roi of list){
+    const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[]};
+    const native=await this.hooks.inspectNative?.(unit,frame);
+    const one=native??await this.inspectOne(unit,frame,roi);
+    for(const [k,v] of Object.entries(one)){
+      if(roi)out[`${roi.name}.${k}`]=v;
+      if(list.length===1)out[k]=v;
+    }
+  }
+  return out;
+ }
+ private async inspectOne(unit:FlowUnit,frame:FrameRef,roiIn?:Roi):Promise<Record<string,Value>>{let roi=roiIn;let source=frame.raster;
   if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;if(roi&&(region.offsetX||region.offsetY))roi={...roi,x:roi.x-region.offsetX,y:roi.y-region.offsetY,points:roi.points?.map(pt=>({x:pt.x-region.offsetX,y:pt.y-region.offsetY}))}}}
   const raster=applyPreprocess(source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480)),unit.preprocess);const type=unit.inspectionType??'gray';
   if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;

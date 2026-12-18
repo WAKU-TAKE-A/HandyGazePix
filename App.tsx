@@ -18,7 +18,7 @@ import { loadDefinitions, loadRuns, saveDefinitions, saveRun, exportTextFile, wr
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
-  {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:'撮像ユニット1_背面'})},
+  {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:'撮像条件1_背面'})},
   {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[{output:'mean',min:20,max:240}]})},
   {label:'エリア＋色',make:()=>({id:uid('unit'),name:'エリア色検査',kind:'inspection',inspectionType:'area-color',params:{}})},
   {label:'ブロブ',make:()=>({id:uid('unit'),name:'ブロブ検査',kind:'inspection',inspectionType:'blob',params:{threshold:128},judgement:[{output:'count',min:1}]})},
@@ -49,7 +49,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-18.2';
+const JS_BUILD='2026-12-18.3';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -110,12 +110,12 @@ function AppInner(){
     try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setRuns(prev=>[r,...prev]);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}
   };
-  const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:`新規画像ソース${system.sources.length+1}`,kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
+  const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:(()=>{let n=1;while(system.sources.some(x=>x.name===`画像ソース${String(n).padStart(3,'0')}`))n++;return `画像ソース${String(n).padStart(3,'0')}`})(),kind:'axis-vapix',uri:'http://',capabilities:['snapshot']}]});
   const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
     const id=uid('master');
     try{
       const stored=await copyToMasterStorage(uri,id);
-      let n=(system.masterImages?.length??0)+1;while((system.masterImages??[]).some(m=>m.name===`マスター${n}`))n++;const name=`マスター${n}`;
+      let n=1;while((system.masterImages??[]).some(m=>m.name===`マスター${String(n).padStart(3,'0')}`))n++;const name=`マスター${String(n).padStart(3,'0')}`;
       setSystem({...system,masterImages:[...(system.masterImages??[]),{id,name,uri:stored,width,height,origin,sourceName,createdAt:new Date().toISOString()}]});
       logDebug('info','master','register',{id,width,height,origin,sourceName});
       Alert.alert('マスター画像',`${name}（${width}×${height}）を登録しました`);
@@ -207,13 +207,16 @@ function AppInner(){
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
             {unit.kind==='inspection'&&<>
-              <Text style={styles.label}>共通ROI（参照）</Text>
-              <ScrollView horizontal>{system.rois.filter(r=>!r.masterImageId||!unit.masterImageId||r.masterImageId===unit.masterImageId).map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}</Text></Pressable>})}</ScrollView>
-              <ScrollView horizontal>{system.rois.filter(r=>!r.masterImageId||!unit.masterImageId||r.masterImageId===unit.masterImageId).map(r=><Pressable key={`copy-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois:[...(u.rois??[]),{...r,id:uid('roi'),name:`${r.name}_個別`}]}:u))}><Text>{r.name}をコピー</Text></Pressable>)}</ScrollView>
-              <Text style={styles.label}>マスター画像</Text>
-              <ScrollView horizontal>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,unit.masterImageId===m.id&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,masterImageId:m.id,masterImageName:m.name}:u))}><Text>{m.name}（{m.width}×{m.height}）</Text></Pressable>)}</ScrollView>
-              {!(system.masterImages?.length)&&<Text>マスター画像が未登録です。画像ソースタブで登録してください。</Text>}
-              {(()=>{const m=(system.masterImages??[]).find(x=>x.id===unit.masterImageId);return m?<RoiEditor rois={unit.rois??[]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
+              <Text style={styles.label}>ブロック名: {unit.name}</Text>
+              <Text style={styles.label}>撮像ブロック（必須）</Text>
+              <ScrollView horizontal>{job.units.filter(u=>u.kind==='capture').map(u=><Pressable key={u.id} style={[styles.chip,unit.captureBlockName===u.name&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(x=>x.id===unit.id?{...x,captureBlockName:u.name}:x))}><Text>{u.name}</Text></Pressable>)}</ScrollView>
+              {!unit.captureBlockName&&<Text style={{color:'red'}}>撮像ブロックが未設定です</Text>}
+              <Text style={styles.label}>撮像条件: {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);return cap?.captureUnitName??'（空）'})()}</Text>
+              <Text style={styles.label}>ROI（必須、複数可）</Text>
+              <ScrollView horizontal>{system.rois.map(r=>{const on=(unit.roiRefs??[]).includes(r.name);return <Pressable key={r.id} style={[styles.chip,on&&styles.chipActive]} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:on?(u.roiRefs??[]).filter(x=>x!==r.name):[...(u.roiRefs??[]),r.name]}:u))}><Text>{r.name}{r.captureConditionName?`（${r.captureConditionName}）`:''}</Text></Pressable>})}</ScrollView>
+              {!(unit.roiRefs?.length)&&!(unit.rois?.length)&&<Text style={{color:'red'}}>ROIが未設定です</Text>}
+              <ScrollView horizontal>{system.rois.filter(r=>(unit.roiRefs??[]).includes(r.name)).map(r=><Pressable key={`indiv-${r.id}`} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,roiRefs:(u.roiRefs??[]).filter(x=>x!==r.name),rois:[...(u.rois??[]),{...r,id:uid('roi')}]}:u))}><Text>{r.name}を個別変更</Text></Pressable>)}</ScrollView>
+              {(()=>{const cap=job.units.find(u=>u.name===unit.captureBlockName);const m=(system.masterImages??[]).find(x=>x.captureConditionName&&x.captureConditionName===cap?.captureUnitName)??(system.masterImages??[])[0];return (unit.rois?.length&&m)?<RoiEditor rois={unit.rois} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,rois}:u))}/>:null})()}
             </>}
             {unit.kind==='capture'&&<ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={styles.chip} onPress={()=>updateUnits(job.units.map(u=>u.id===unit.id?{...u,captureUnitId:c.id,captureUnitName:c.name}:u))}><Text>{c.name}</Text></Pressable>)}</ScrollView>}
           </View>}
@@ -235,23 +238,25 @@ function AppInner(){
           {(system.masterImages??[]).filter(x=>x.name===m.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
+          <Text>撮像条件</Text>
+          <ScrollView horizontal>{system.captureUnits.map(c=><Pressable key={c.id} style={[styles.chip,m.captureConditionName===c.name&&styles.chipActive]} onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,captureConditionName:c.name}:x)})}><Text>{c.name}</Text></Pressable>)}</ScrollView>
           <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/>
         </View>)}
-        <Text style={styles.section}>共通ROI</Text>
+        <Text style={styles.section}>ROI</Text>
         <Text>名前で参照され、直すと参照する全ユニットに効きます。ユニット個別にしたい場合はコピーしてください。</Text>
-        {system.rois.some(r=>system.rois.filter(x=>x.name===r.name).length>1)&&<Text style={{color:'red'}}>共通ROI名が重複しています</Text>}
+        {system.rois.some(r=>system.rois.filter(x=>x.name===r.name).length>1)&&<Text style={{color:'red'}}>ROI名が重複しています</Text>}
         <ScrollView horizontal>{(system.masterImages??[]).map(m=><Pressable key={m.id} style={[styles.chip,commonRoiMasterId===m.id&&styles.chipActive]} onPress={()=>setCommonRoiMasterId(m.id)}><Text>{m.name}</Text></Pressable>)}</ScrollView>
         {(()=>{const m=(system.masterImages??[]).find(x=>x.id===commonRoiMasterId)??(system.masterImages??[])[0];return m?<RoiEditor rois={system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id)} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{
           const before=system.rois.filter(r=>!r.masterImageId||r.masterImageId===m.id);
           const removed=before.filter(b=>!rois.some(r=>r.id===b.id));
           const referenced=removed.filter(b=>jobs.some(j=>JSON.stringify(j).includes(`"${b.name}"`)));
-          if(referenced.length){Alert.alert('共通ROI',`参照中のため削除できません: ${referenced.map(r=>r.name).join(', ')}`);return}
+          if(referenced.length){Alert.alert('ROI',`参照中のため削除できません: ${referenced.map(r=>r.name).join(', ')}`);return}
           const renames=rois.flatMap(r=>{const b=before.find(x=>x.id===r.id);return b&&b.name!==r.name?[{from:b.name,to:r.name}]:[]});
           if(renames.length){const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>renames.find(x=>x.from===n)?.to??n),body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));setJobs(prev=>prev.map(j=>({...j,units:fix(j.units)})))}
           setSystem({...system,rois:[...system.rois.filter(r=>r.masterImageId&&r.masterImageId!==m.id),...rois.map(r=>({...r,masterImageId:m.id,masterImageName:m.name}))]});
-        }}/>:<Text>マスター画像を登録すると共通ROIを描けます。</Text>})()}
-        <Text style={styles.section}>撮像ユニット</Text>
-        <Button title="撮像ユニット追加" onPress={()=>{let n=system.captureUnits.length+1;while(system.captureUnits.some(c=>c.name===`撮像ユニット${n}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像ユニット${n}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center',preprocess:[]}]})}}/>
+        }}/>:<Text>マスター画像を登録するとROIを描けます。</Text>})()}
+        <Text style={styles.section}>撮像条件</Text>
+        <Button title="撮像条件追加" onPress={()=>{let n=1;while(system.captureUnits.some(c=>c.name===`撮像条件${String(n).padStart(3,'0')}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像条件${String(n).padStart(3,'0')}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center',preprocess:[]}]})}}/>
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={cap.name} onChangeText={name=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name}:c)})}/>
@@ -259,12 +264,12 @@ function AppInner(){
           <ScrollView horizontal>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,cap.sourceId===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</ScrollView>
           <Text>フォーカス: {cap.focusMode}</Text>
           <ScrollView horizontal>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{mode}</Text></Pressable>)}</ScrollView>
-          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${cap.name}"`));if(used){Alert.alert('撮像ユニット','ジョブで参照中のため削除できません');return}setSystem({...system,captureUnits:system.captureUnits.filter(c=>c.id!==cap.id)})}}/>
+          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${cap.name}"`));if(used){Alert.alert('撮像条件','ジョブで参照中のため削除できません');return}setSystem({...system,captureUnits:system.captureUnits.filter(c=>c.id!==cap.id)})}}/>
         </View>)}
       </>}
       {tab==='roi'&&<>
         <Text style={styles.section}>ROI</Text>
-        <Button title="ROI追加" onPress={()=>{let n=system.rois.length+1;while(system.rois.some(r=>r.name===`ROI${n}`))n++;setSystem({...system,rois:[...system.rois,{id:uid('roi'),name:`ROI${n}`,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]})}}/>
+        <Button title="ROI追加" onPress={()=>{let n=1;while(system.rois.some(r=>r.name===`gROI${String(n).padStart(3,'0')}`))n++;setSystem({...system,rois:[...system.rois,{id:uid('roi'),name:`gROI${String(n).padStart(3,'0')}`,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]})}}/>
         {system.rois.map((r,idx)=><View key={r.id} style={styles.card}>
           {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
@@ -283,7 +288,7 @@ function AppInner(){
             </View>}
             {r.anchor==='arbitrary'&&<RoiEditor rois={[r]} imageWidth={640} imageHeight={480} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,anchor:'arbitrary'}:x)})}}/>}
           </>}
-          {r.captureConditionName&&(()=>{const m=(system.masterImages??[]).find(x=>x.name===r.masterImageName)??(system.masterImages??[])[0];return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>マスター画像がありません</Text>})()}
+          {r.captureConditionName&&(()=>{const m=(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName)??(system.masterImages??[]).find(x=>x.name===r.masterImageName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>マスター画像がありません</Text>})()}
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${r.name}"`));if(used){Alert.alert('ROI','ジョブで参照中のため削除できません');return}setSystem({...system,rois:system.rois.filter(x=>x.id!==r.id)})}}/>
         </View>)}
       </>}
@@ -346,7 +351,7 @@ function AppInner(){
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
     </View></Modal>
-    <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];u.splice(insertAt??u.length,0,t.make());updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
+    <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
 }

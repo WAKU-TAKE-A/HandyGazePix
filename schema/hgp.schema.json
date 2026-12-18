@@ -1853,6 +1853,10 @@
       ],
       "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはx-unitTypesのoutputsに定義されたキー。",
       "properties": {
+        "roi": {
+          "$ref": "#/$defs/name",
+          "description": "対象ROI名。複数ROIではROIごとに別々の判定を持つ。"
+        },
         "output": {
           "type": "string"
         },
@@ -2067,7 +2071,11 @@
         },
         "captureUnitName": {
           "$ref": "#/$defs/name",
-          "description": "撮像ユニット名での参照（推奨）"
+          "description": "撮像条件名での参照（推奨）"
+        },
+        "captureBlockName": {
+          "$ref": "#/$defs/name",
+          "description": "検査対象の撮像ブロック名。直前前提にしない。"
         },
         "rois": {
           "type": "array",
@@ -2268,6 +2276,10 @@
               "sourceName": {
                 "type": "string",
                 "description": "何のソースからのマスター画像か"
+              },
+              "captureConditionName": {
+                "$ref": "#/$defs/name",
+                "description": "マスター画像がぶら下がる撮像条件"
               },
               "createdAt": {
                 "type": "string"
