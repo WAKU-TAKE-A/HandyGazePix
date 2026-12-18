@@ -17,6 +17,7 @@ export interface UnitSettingsEditorProps {
   captureConditionNames?: string[];
   imageBlockNames?: string[];
   roiNames?: string[];
+  onPreviewPreprocess?: (unit: FlowUnit) => void;
 }
 
 function paramError(def: ParamDef, text: string): string | null {
@@ -29,7 +30,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [] }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess }: UnitSettingsEditorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocess'>(null);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -329,6 +330,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                 );
               })}
               <Button title="前処理手順を追加" onPress={() => setPickerKind('preprocess')} />
+              {onPreviewPreprocess ? <Button title="処理後画像を確認" onPress={() => onPreviewPreprocess(unit)} /> : null}
             </View>
           ) : null}
           <Modal visible={pickerKind !== null} animationType="slide">

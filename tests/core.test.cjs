@@ -48,7 +48,7 @@ test('default job and system validate clean',()=>{
 });
 test('validation: unknown key warns, range and duplicate name error',()=>{
   const job=defJob();
-  job.units[2].params={threshold:300,unknownKey:1};
+  job.units.find(u=>u.inspectionType==='blob').params={threshold:300,unknownKey:1};
   job.units.push({...job.units[1]});
   const r=validateJob(job,{system:defSys(),jobs:[job]});
   assert.ok(r.warnings.some(w=>w.code==='unknown-key'));
@@ -64,11 +64,11 @@ test('name rules',()=>{
 });
 test('judgement list and expression',async()=>{
   const system=defSys();const job=defJob();job.units=job.units.filter(u=>u.kind!=='wait');
-  job.units[2].judgement=[{output:'count',min:99}];
+  job.units.find(u=>u.inspectionType==='blob').judgement=[{output:'count',min:99}];
   const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
   const r=await engine.run(job.id,true);
   assert.equal(r.judgement,'NG');
-  assert.ok(JSON.stringify(r.units[2].outputs.judgementReasons).includes('count'));
+  assert.ok(JSON.stringify(r.units.find(u=>u.unitName.includes('ブロブ')).outputs.judgementReasons).includes('count'));
 });
 test('package roundtrip and id reassignment rewrites references',()=>{
   const pkg=makePackage('job',defJob());
@@ -117,4 +117,24 @@ test('downscaleRaster caps huge rasters',()=>{
   assert.equal(Math.max(small.width,small.height),1280);
   const tiny={width:320,height:240,data:new Uint8ClampedArray(320*240*4)};
   assert.equal(downscaleRaster(tiny),tiny);
+});
+
+test('captureBlockName must reference an earlier capture/preprocess block',()=>{
+  const job=defJob();
+  // reference to a non-image block
+  job.units[1].captureBlockName=job.units[2].name;
+  let r=validateJob(job,{system:defSys(),jobs:[job]});
+  assert.ok(r.errors.some(e=>/撮像／前処理ブロックではありません/.test(e.message)));
+  // forward reference: move capture after the inspection
+  const job2=defJob();
+  const cap=job2.units.shift(); job2.units.push(cap);
+  r=validateJob(job2,{system:defSys(),jobs:[job2]});
+  assert.ok(r.errors.some(e=>/より後にあります/.test(e.message)));
+  // indirect preprocess cycle
+  const job3=defJob();
+  job3.units.splice(1,0,
+    {id:'p1',name:'前処理001',kind:'preprocess',captureBlockName:'前処理002',preprocess:[]},
+    {id:'p2',name:'前処理002',kind:'preprocess',captureBlockName:'前処理001',preprocess:[]});
+  r=validateJob(job3,{system:defSys(),jobs:[job3]});
+  assert.ok(r.errors.some(e=>/循環/.test(e.message)));
 });
