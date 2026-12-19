@@ -61,7 +61,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.14';
+const JS_BUILD='2026-12-19.15';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -344,6 +344,7 @@ function AppInner(){
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,name}:x)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>u.preprocessRefName===d.name?{...u,preprocessRefName:name}:u)})))}}/>
           <PreprocessStepsEditor steps={d.steps} onChange={steps=>setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,steps}:x)})}/>
+          <Button title="処理後画像を確認" onPress={()=>{const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>m.name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"preprocessRefName":"${d.name}"`));if(used){Alert.alert('前処理','ジョブで参照中のため削除できません');return}setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).filter(x=>x.id!==d.id)})}}/></>}
         </View>)}
       </>}
