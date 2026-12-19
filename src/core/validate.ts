@@ -192,13 +192,13 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         }
       }
       if (unit.judgementExpression) checkExpressionSyntax(c, `${p}.judgementExpression`, String(unit.judgementExpression));
-      if (unit.kind === 'inspection' || unit.kind === 'preprocess') {
+      if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') {
         if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
         else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');
         else {
           const target = units.find((u) => u.name === unit.captureBlockName);
-          if (target && target.kind !== 'capture' && target.kind !== 'preprocess') {
-            c.error(p, `撮像ブロック「${unit.captureBlockName}」は撮像／前処理ブロックではありません（kind: ${target.kind}）`, 'broken-reference');
+          if (target && target.kind !== 'capture' && target.kind !== 'preprocess' && target.kind !== 'position-correction') {
+            c.error(p, `撮像ブロック「${unit.captureBlockName}」は撮像／前処理／位置補正ブロックではありません（kind: ${target.kind}）`, 'broken-reference');
           } else {
             // Top-level order: the image block must run before the block that uses it.
             const top = job.units as FlowUnit[];
@@ -215,6 +215,20 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
             }
           }
         }
+      }
+      if (unit.kind === 'logic') {
+        const targets = unit.targetBlockNames ?? [];
+        if (!targets.length) c.error(p, 'AND/OR判定にはtargetBlockNamesが必要です');
+        const top = job.units as FlowUnit[];
+        const selfIdx = top.findIndex((u) => u.name === unit.name);
+        for (const name of targets) {
+          if (name === unit.name || !unitNames.has(name)) c.error(p, `対象ブロック「${name}」がジョブ内にありません`, 'broken-reference');
+          else {
+            const idx = top.findIndex((u) => u.name === name);
+            if (selfIdx >= 0 && idx > selfIdx) c.error(p, `対象ブロック「${name}」がこのブロックより後にあります`, 'broken-reference');
+          }
+        }
+        if (new Set(targets).size !== targets.length) c.error(p, '対象ブロックが重複しています');
       }
       if (unit.kind === 'capture') {
         const refName = unit.captureUnitName;
@@ -293,6 +307,12 @@ export function validateSystem(system: any): ValidationResult {
     if (sourceNames.has(s.name)) c.error(`system.sources[${i}]`, `画像ソース名「${s.name}」が重複しています`, 'duplicate-name');
     sourceNames.add(s.name);
     if (!sourceKinds.includes(s.kind)) c.error(`system.sources[${i}].kind`, `未知の画像ソース種別です: ${String(s.kind)}`);
+    if (s.password !== undefined) c.error(`system.sources[${i}].password`, 'パスワードを平文で設定JSONに入れないでください。credentialRef（SecureStore参照）を使ってください');
+    if (s.authMode && !['none','basic','digest'].includes(s.authMode)) c.error(`system.sources[${i}].authMode`, `未知の認証方式です: ${String(s.authMode)}`);
+    if ((s.kind === 'axis-vapix' || s.kind === 'onvif') && !s.uri && !s.snapshotUrl) c.error(`system.sources[${i}]`, 'ネットワークカメラにはuriまたはsnapshotUrlが必要です');
+    if ((s.kind === 'image-file' || s.kind === 'folder') && !s.uri) c.error(`system.sources[${i}]`, '画像ファイル／フォルダにはuriが必要です');
+    if (s.folderOrder && !['name','modified'].includes(s.folderOrder)) c.error(`system.sources[${i}].folderOrder`, 'folderOrderはname / modifiedです');
+    if (s.timeoutMs !== undefined && !(typeof s.timeoutMs === 'number' && s.timeoutMs > 0)) c.error(`system.sources[${i}].timeoutMs`, 'timeoutMsは正の数でなければなりません');
   }
   const capNames = new Set<string>();
   for (const [i, cu] of (system.captureUnits ?? []).entries()) {
@@ -339,7 +359,7 @@ export function validatePackage(pkg: any, ctx: ValidationContext = {}): Validati
   if (pkg.format === undefined) c.warn('package.format', 'formatがありません（旧形式として読みます）');
   const schemaVersion = pkg.schemaVersion ?? pkg.version;
   if (typeof schemaVersion !== 'number') c.warn('package.schemaVersion', 'スキーマ版数がありません');
-  else if (schemaVersion > 1) c.error('package.schemaVersion', `未対応のスキーマ版数です: ${schemaVersion}`);
+  else if (schemaVersion > 2) c.error('package.schemaVersion', `未対応のスキーマ版数です: ${schemaVersion}`);
   const merge = (r: ValidationResult) => {
     c.errors.push(...r.errors);
     c.warnings.push(...r.warnings);

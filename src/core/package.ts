@@ -2,7 +2,15 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { uid } from './defaults';
 import { formatLocalIso } from './debugLog';
 
-export const SCHEMA_VERSION = 1;
+// Schema migration rule (推測実装・判断待ち):
+// - v1 -> v2: preprocess unified into preprocess blocks (inspection-side
+//   preprocess moved to a new block), capture-condition preprocess removed,
+//   image sources gained snapshot/auth/folder fields (all optional).
+//   Migration is one-way and applied on load/import by migrateLegacyNames
+//   in defaults.ts; unknown future versions are rejected by the validator.
+// - Exports always write the current version. Credentials are never
+//   exported: only credentialRef (a SecureStore key name) travels.
+export const SCHEMA_VERSION = 2;
 
 export interface ExportPackage {
   format: 'handygazepix';
@@ -21,7 +29,7 @@ export function makePackage(kind: ExportPackage['kind'], payload: unknown, asset
 
 export function exportPackage(pkg: ExportPackage): Uint8Array {
   const clean = JSON.parse(
-    JSON.stringify(pkg, (k, v) => (/password|credential|token/i.test(k) ? undefined : v)),
+    JSON.stringify(pkg, (k, v) => (k !== 'credentialRef' && k !== 'usernameRef' && /password|credential|token/i.test(k) ? undefined : v)),
   );
   if (!pkg.assets || Object.keys(pkg.assets).length === 0) return strToU8(JSON.stringify(clean, null, 2));
   const files: Record<string, Uint8Array> = {

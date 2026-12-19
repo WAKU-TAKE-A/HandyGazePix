@@ -690,19 +690,22 @@ async function inspectAnalogMeter(
   return { value, angleDeg: normalizedAngle, edgeStrength: bestStrength, count: 1 };
 }
 
-// Apply preprocess steps to an image file and return a data URI for preview.
+// Apply preprocess steps to an image file and return a file URI for preview.
+// fast-opencv 0.4.8 has no matToBase64; its image output is saveMatToFile
+// (verified in the installed package's UtilsFunctions and C++ host object).
 export async function preprocessPreview(uri: string, steps: any[], mod: any): Promise<string> {
   const cv = mod?.OpenCV;
   if (!cv) throw new Error('OpenCVを読み込めませんでした');
+  if (typeof cv.saveMatToFile !== 'function') {
+    throw new Error('このOpenCV版は画像出力を公開していません');
+  }
   const base64 = await frameBase64(uri);
-  let mat = cv.base64ToMat(base64);
-  const fakeUnit: any = { kind: 'inspection', inspectionType: 'gray', preprocess: steps, rois: [] };
-  // Reuse the inspection path's step loop by running a gray inspection is not
-  // enough (no image out), so apply steps here via the same switch by
-  // delegating to inspectWithOpenCV is avoided; steps are applied inline:
-  mat = applySteps(cv, mat, steps);
-  if (typeof cv.matToBase64 !== 'function') throw new Error('このOpenCV版は画像出力を公開していません');
-  const out = cv.matToBase64(mat);
-  const b64 = typeof out === 'string' ? out : out?.base64 ?? String(out);
-  return `data:image/jpeg;base64,${b64}`;
+  const mat = applySteps(cv, cv.base64ToMat(base64), steps);
+  const FileSystem = require('expo-file-system/legacy');
+  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  if (!dir) throw new Error('プレビュー画像の保存先がありません');
+  // Unique name each time so the Image component does not show a cached copy.
+  const path = `${dir}preprocess-preview-${Date.now()}.jpg`;
+  cv.saveMatToFile(mat, path, 'jpeg', 0.92);
+  return path;
 }

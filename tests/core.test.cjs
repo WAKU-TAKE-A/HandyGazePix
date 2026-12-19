@@ -74,7 +74,7 @@ test('package roundtrip and id reassignment rewrites references',()=>{
   const pkg=makePackage('job',defJob());
   const back=importPackage(exportPackage(pkg));
   assert.equal(back.format,'handygazepix');
-  assert.equal(back.schemaVersion,1);
+  assert.equal(back.schemaVersion,2);
   const copy=reassignIds(defJob());
   assert.notEqual(copy.id,defJob().id);
   assert.equal(uniqueJobName('外観検査',['外観検査','外観検査_2']),'外観検査_3');
@@ -124,7 +124,7 @@ test('captureBlockName must reference an earlier capture/preprocess block',()=>{
   // reference to a non-image block
   job.units[1].captureBlockName=job.units[2].name;
   let r=validateJob(job,{system:defSys(),jobs:[job]});
-  assert.ok(r.errors.some(e=>/撮像／前処理ブロックではありません/.test(e.message)));
+  assert.ok(r.errors.some(e=>/撮像／前処理／位置補正ブロックではありません/.test(e.message)));
   // forward reference: move capture after the inspection
   const job2=defJob();
   const cap=job2.units.shift(); job2.units.push(cap);
@@ -137,4 +137,38 @@ test('captureBlockName must reference an earlier capture/preprocess block',()=>{
     {id:'p2',name:'前処理002',kind:'preprocess',captureBlockName:'前処理001',preprocess:[]});
   r=validateJob(job3,{system:defSys(),jobs:[job3]});
   assert.ok(r.errors.some(e=>/循環/.test(e.message)));
+});
+
+const {classifyCorrection,transformRoi,applySimilarity}=require('../.test-build/positionCorrection.js');
+test('position correction transform and failure classification',()=>{
+  const t={dx:10,dy:20,angleDeg:90,scale:2,referenceX:100,referenceY:100,centerX:110,centerY:120,score:0.9};
+  assert.deepEqual(applySimilarity(t,110,100),{x:110,y:140});
+  const roi=transformRoi({id:'r',name:'R',shape:'rect',x:90,y:90,width:20,height:10,maskMode:'inside'},t);
+  assert.equal(roi.width,40); assert.equal(roi.angle,90);
+  assert.equal(classifyCorrection({score:0.1,centerX:0,centerY:0},{x:0,y:0}).failure,'基準未検出');
+  assert.equal(classifyCorrection({score:0.9,centerX:0,centerY:0,matches:2},{x:0,y:0}).failure,'座標不足');
+  assert.equal(classifyCorrection({score:0.9,centerX:0,centerY:0,angleDeg:80},{x:0,y:0}).failure,'変換異常');
+  assert.equal(classifyCorrection({score:0.9,centerX:5,centerY:6},{x:0,y:0}).ok,true);
+});
+test('logic block AND/OR synthesis',async()=>{
+  const system=defSys();const job=defJob();job.units=job.units.filter(u=>u.kind!=='wait');
+  job.units.push({id:'u-logic',name:'AND判定001',kind:'logic',targetBlockNames:['濃淡検査001','ブロブ検査001'],params:{operation:'and'}});
+  job.finalJudgementExpression='AND判定001.判定 = OK';
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK');
+  const logic=r.units.find(u=>u.unitName==='AND判定001');
+  assert.equal(logic.outputs.okCount,2);
+  const vr=validateJob(job,{system,jobs:[job]});
+  assert.deepEqual(vr.errors,[]);
+});
+test('validate: logic reference and plaintext password rejected',()=>{
+  const job=defJob();
+  job.units.push({id:'u-logic',name:'AND判定001',kind:'logic',targetBlockNames:['存在しない'],params:{operation:'and'}});
+  const r=validateJob(job,{system:defSys(),jobs:[job]});
+  assert.ok(r.errors.some(e=>/対象ブロック/.test(e.message)));
+  const {validateSystem}=require('../.test-build/validate.js');
+  const sys=defSys();sys.sources.push({id:'s1',name:'カメラ001',kind:'axis-vapix',uri:'http://192.168.0.10',password:'secret',capabilities:[]});
+  const sr=validateSystem(sys);
+  assert.ok(sr.errors.some(e=>/平文/.test(e.message)));
 });
