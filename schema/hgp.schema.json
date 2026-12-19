@@ -45,7 +45,7 @@
       "kind": "preprocess",
       "label": "前処理",
       "implemented": "js",
-      "note": "captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。",
+      "note": "captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。",
       "params": [],
       "outputs": [
         {
@@ -3119,7 +3119,7 @@
           "items": {
             "$ref": "#/$defs/preprocessStep"
           },
-          "description": "前処理ブロック自身の追加ステップ。preprocessRefNameの後ろに実行される。"
+          "description": "廃止。旧形式のブロック内ステップで、読み込み・インポート時にシステム前処理定義へ移行される。新規作成では書かない。"
         },
         "preprocessRefName": {
           "$ref": "#/$defs/name",

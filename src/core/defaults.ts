@@ -12,23 +12,43 @@ export const defaultJob=():Job=>({id:'job-demo',name:'デモ検査ジョブ',ver
  {id:'u-wait',name:'確認待ち001',kind:'wait',params:{message:'ステップ2: 対象を確認してください',timeoutSeconds:0,timeoutAction:'ng-next'}}
 ]});
 
+/** Inline job preprocess steps -> system preprocess definition (reference).
+ * Recursive: switch cases and repeat bodies included, so no step stays
+ * hidden inside a block (editing lives only in the preprocess tab). */
+export function migrateInlinePreprocess(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
+  system={...system,preprocessDefs:[...(system.preprocessDefs??[])]};
+  const defName=()=>{let n=1;while(system.preprocessDefs!.some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;return `前処理定義${String(n).padStart(3,'0')}`};
+  const walk=(units:any[]):any[]=>{
+    const out:any[]=[];
+    for(const u0 of units){
+      let u={...u0};
+      if(u.body)u.body=walk(u.body);
+      if(u.cases)u.cases=u.cases.map((c:any)=>({...c,units:walk(c.units??[])}));
+      if(u.kind==='inspection'&&u.preprocess?.length){
+        const name=defName();
+        system.preprocessDefs!.push({id:`predef-${u.id}`,name,steps:u.preprocess});
+        const blockName=`前処理_${u.name}`;
+        out.push({id:`pre-${u.id}`,name:blockName,kind:'preprocess',captureBlockName:u.captureBlockName,preprocessRefName:name});
+        const{preprocess,...rest}=u;u={...rest,captureBlockName:blockName};
+      }else if(u.kind==='preprocess'&&u.preprocess?.length){
+        const name=defName();
+        const steps=[...((system.preprocessDefs??[]).find(d=>d.name===u.preprocessRefName)?.steps??[]),...u.preprocess];
+        system.preprocessDefs!.push({id:`predef-${u.id}`,name,steps});
+        const{preprocess,...rest}=u;u={...rest,preprocessRefName:name};
+      }
+      out.push(u);
+    }
+    return out;
+  };
+  jobs=jobs.map(job=>({...job,units:walk(job.units as any[])}));
+  return{system,jobs};
+}
+
 /** One-time rename of legacy names to 001 numbering, updating references. */
 export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
   system={...system,captureUnits:system.captureUnits.map((c:any)=>{const{preprocess,...rest}=c;return rest})};
-  jobs=jobs.map(job=>{const units:any[]=[];for(const u of job.units as any[]){if(u.kind==='inspection'&&u.preprocess?.length){const name=`前処理_${u.name}`;units.push({id:`pre-${u.id}`,name,kind:'preprocess',captureBlockName:u.captureBlockName,preprocess:u.preprocess});const{preprocess,...rest}=u;units.push({...rest,captureBlockName:name})}else units.push(u)}return{...job,units}});
   delete (system as any).backgroundExecution;
-  // Inline job preprocess steps -> system preprocess definition (reference).
-  system={...system,preprocessDefs:[...(system.preprocessDefs??[])]};
-  jobs=jobs.map(job=>({...job,units:job.units.map((u:any)=>{
-    if(u.kind==='preprocess'&&u.preprocess?.length){
-      let n=1;while(system.preprocessDefs!.some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;
-      const name=`前処理定義${String(n).padStart(3,'0')}`;
-      const steps=[...((system.preprocessDefs??[]).find(d=>d.name===u.preprocessRefName)?.steps??[]),...u.preprocess];
-      system.preprocessDefs!.push({id:`predef-${u.id}`,name,steps});
-      const{preprocess,...rest}=u;return{...rest,preprocessRefName:name};
-    }
-    return u;
-  })}));
+  ({system,jobs}=migrateInlinePreprocess(system,jobs));
   const renames=new Map<string,string>();
   const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
   const condTaken=new Set(system.captureUnits.filter(c=>/^撮像条件\d{3}$/.test(c.name)).map(c=>c.name));
