@@ -6,7 +6,7 @@ export type FocusMode = 'tap' | 'center' | 'continuous' | 'manual-distance';
 export interface ImageSource { id:string; name:string; kind:SourceKind; uri?:string; deviceId?:string; usernameRef?:string; capabilities:string[]; snapshotUrl?:string; authMode?:'none'|'basic'|'digest'; username?:string; credentialRef?:string; timeoutMs?:number; folderOrder?:'name'|'modified'; fileExtensions?:string[]; moveAfterReadUri?:string; }
 export interface CaptureUnit { id:string; name:string; sourceId:string; sourceName?:string; focusMode:FocusMode; manualFocusDistanceCm?:number; }
 export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; captureConditionName?:string; anchor?:'full'|'center'|'top-left'|'top-right'|'bottom-right'|'bottom-left'|'arbitrary'; }
-export interface PreprocessStep { id:string; type:string; params:Record<string,number|string|boolean>; }
+export interface PreprocessStep { id:string; type:string; enabled?:boolean; params:Record<string,number|string|boolean>; }
 /** System-level preprocess definition (system block, like ROI). Job preprocess blocks reference it by name. */
 export interface PreprocessDef { id:string; name:string; steps:PreprocessStep[]; }
 export type UnitKind = 'capture'|'preprocess'|'position-correction'|'inspection'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
