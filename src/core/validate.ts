@@ -369,6 +369,7 @@ export function validateSystem(system: any): ValidationResult {
       const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
       if (!pre) c.error(`system.preprocessDefs[${i}].steps[${j}]`, `未知の前処理です: ${String(step.type)}`);
       else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
+      if (step.enabled !== undefined && typeof step.enabled !== 'boolean') c.error(`system.preprocessDefs[${i}].steps[${j}].enabled`, 'enabledは真偽値でなければなりません（省略時は有効）');
     }
   }
   if (system.debugLog) {

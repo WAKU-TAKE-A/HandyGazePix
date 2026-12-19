@@ -81,7 +81,7 @@ export async function inspectWithOnnx(
   if (!frame.uri) {
     throw new Error('撮像画像URIがありません（ONNX推論には実画像ファイルが必要です）');
   }
-  if ((unit.preprocess ?? []).length > 0) {
+  if ((unit.preprocess ?? []).some((s: any) => s.enabled !== false)) {
     // Honest error instead of silently ignoring the preprocess steps.
     throw new Error(
       'ONNXブロックでは前処理ブロックの手順は未対応です（黙って無視しないためエラーにします）。前処理なしの撮像ブロックを参照してください',

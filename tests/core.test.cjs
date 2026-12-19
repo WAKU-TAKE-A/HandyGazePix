@@ -414,6 +414,21 @@ test('system preprocess definition reference',async()=>{
   assert.ok(gray.outputs.mean<110,'inverted mean should be high: '+gray.outputs.mean);
 });
 
+test('preprocess step enabled:false is skipped (simulation + referenced def)',async()=>{
+  const im={width:1,height:1,data:new Uint8ClampedArray([10,10,10,255])};
+  assert.equal(applyPreprocess(im,[{id:'s',type:'invert',enabled:false,params:{}}]).data[0],10);
+  assert.equal(applyPreprocess(im,[{id:'s',type:'invert',enabled:true,params:{}}]).data[0],245);
+  // referenced system def with the only step disabled: engine must not invert
+  const sys=defaultSystem();
+  sys.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[{id:'s',type:'invert',enabled:false,params:{}}]}];
+  const job=defaultJob(); job.units=job.units.filter(u=>u.kind!=='wait');
+  job.units[1].preprocess=[]; job.units[1].preprocessRefName='前処理定義001';
+  const engine=new ExecutionEngine(sys,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  const gray=r.units.find(u=>u.unitName==='濃淡検査001');
+  assert.ok(gray.outputs.mean>110,'disabled invert must be skipped, mean='+gray.outputs.mean);
+});
+
 test('preprocess tab integrity: unselected/inline are errors, nested migration',()=>{
   const {migrateInlinePreprocess}=require('../.test-build/defaults.js');
   const system=defaultSystem(); const job=defaultJob();

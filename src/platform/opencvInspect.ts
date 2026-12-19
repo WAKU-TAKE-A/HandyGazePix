@@ -130,6 +130,7 @@ function monoConvert(cv: any, mat: any, mode: string): any {
 function applySteps(cv: any, matIn: any, steps: any[]): any {
   let mat = matIn;
   for (const step of steps ?? []) {
+    if (step.enabled === false) continue;
     const p = step.params ?? {};
     const dst = cv.createObject('mat', 0, 0, CV_8UC3);
     switch (step.type) {
@@ -323,7 +324,7 @@ export async function inspectWithOpenCV(
   const type = unit.inspectionType ?? '';
   if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
   if (!frame.uri) return null;
-  if ((unit.preprocess ?? []).some((s) => !SUPPORTED_PREPROCESS.has(s.type))) return null;
+  if ((unit.preprocess ?? []).some((s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type))) return null;
   const cv = mod?.OpenCV;
   if (!cv) return null;
 

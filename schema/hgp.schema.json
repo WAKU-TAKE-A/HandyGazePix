@@ -2797,6 +2797,10 @@
             "bilateral"
           ]
         },
+        "enabled": {
+          "type": "boolean",
+          "description": "省略時は有効。falseのステップは実行・プレビュー・シミュレーションで飛ばす。"
+        },
         "params": {
           "type": "object",
           "additionalProperties": true,
