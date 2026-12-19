@@ -349,13 +349,8 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           {unit.kind === 'preprocess' ? (
             <View style={styles.field}>
               <Text style={styles.label}>システム前処理（選択すると参照します）</Text>
-              {unit.preprocessRefName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, preprocessRefName: undefined })}><Text>{unit.preprocessRefName} ×</Text></Pressable>{onEditPreprocess ? <Button title="前処理を編集" onPress={() => onEditPreprocess(unit.preprocessRefName!)} /> : null}</View> : <Text style={styles.meta}>未選択（このブロックのステップだけ実行します）</Text>}
+              {unit.preprocessRefName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, preprocessRefName: undefined })}><Text>{unit.preprocessRefName} ×</Text></Pressable>{onEditPreprocess ? <Button title="前処理を編集" onPress={() => onEditPreprocess(unit.preprocessRefName!)} /> : null}</View> : <Text style={styles.meta}>未選択です。前処理タブで定義して選択してください</Text>}
               <Button title="システム前処理を選択" onPress={() => setPickerKind('preprocessRef')} />
-              <PreprocessStepsEditor
-                label={unit.preprocessRefName ? '追加ステップ（システム前処理の後ろに実行）' : '前処理ステップ'}
-                steps={unit.preprocess ?? []}
-                onChange={(steps) => onChange({ ...unit, preprocess: steps })}
-              />
               {onPreviewPreprocess ? <Button title="処理後画像を確認" onPress={() => onPreviewPreprocess(unit)} /> : null}
             </View>
           ) : null}

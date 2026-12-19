@@ -61,11 +61,11 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.15';
+const JS_BUILD='2026-12-19.16';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
-  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'run'|'logs'|'settings'>('jobs');
+  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'run'|'logs'|'settings'>('jobs');
   const [system,setSystem]=useState<SystemDef>(defaultSystem);
   const [jobs,setJobs]=useState<Job[]>([defaultJob()]);
   const [jobId,setJobId]=useState('job-demo');
@@ -101,7 +101,7 @@ function AppInner(){
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
   const openSystemCard=(id:string|undefined)=>{setTab('roi');if(id)setOpenIds(prev=>new Set(prev).add(id))};
   const editRoi=(name:string)=>openSystemCard(system.rois.find(r=>r.name===name)?.id);
-  const editPreprocess=(name:string)=>openSystemCard((system.preprocessDefs??[]).find(d=>d.name===name)?.id);
+  const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id)setOpenIds(prev=>new Set(prev).add(id))};
 
   useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
@@ -218,7 +218,7 @@ function AppInner(){
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',preprocess:'前処理',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
@@ -338,7 +338,9 @@ function AppInner(){
           {r.captureConditionName&&(()=>{const m=(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName)??(system.masterImages??[]).find(x=>x.name===r.masterImageName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>マスター画像がありません</Text>})()}
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${r.name}"`));if(used){Alert.alert('ROI','ジョブで参照中のため削除できません');return}setSystem({...system,rois:system.rois.filter(x=>x.id!==r.id)})}}/></>}
         </View>)}
-        <Text style={styles.section}>前処理（システム）</Text>
+      </>}
+      {tab==='preprocess'&&<>
+        <Text style={styles.section}>前処理</Text>
         <Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>
         {(system.preprocessDefs??[]).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
