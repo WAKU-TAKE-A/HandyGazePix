@@ -28,6 +28,8 @@ export interface UnitSettingsEditorProps {
   onEditRoi?: (name: string) => void;
   /** Jump to the system preprocess editor for this definition name. */
   onEditPreprocess?: (name: string) => void;
+  onAddPreprocess?: () => string;
+  onAddRoi?: () => string;
 }
 
 function paramError(def: ParamDef, text: string): string | null {
@@ -40,7 +42,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock'>(null);
   const [pickerQuery, setPickerQuery] = useState('');
@@ -373,6 +375,8 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                   }}><Text>{item}</Text></Pressable>
                 )}
               />
+              {pickerKind === 'preprocessRef' && onAddPreprocess ? <Button title="前処理追加" onPress={() => { const name = onAddPreprocess(); onChange({ ...unit, preprocessRefName: name }); setPickerKind(null); setPickerQuery(''); }} /> : null}
+              {pickerKind === 'roi' && onAddRoi ? <Button title="ROI追加" onPress={() => { const name = onAddRoi(); onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), name])] }); setPickerKind(null); setPickerQuery(''); }} /> : null}
               <Button title="キャンセル" onPress={() => { setPickerKind(null); setPickerQuery(''); }} />
             </View>
           </Modal>
