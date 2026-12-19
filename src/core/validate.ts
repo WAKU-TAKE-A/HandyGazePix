@@ -257,6 +257,10 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (!found) c.reassign(p, `マスター画像「${String(unit.masterImageName ?? unit.masterImageId)}」がシステムにありません。再割り当てが必要です`);
         }
       }
+      if (unit.preprocessRefName !== undefined) {
+        if (unit.kind !== 'preprocess') c.error(p, 'preprocessRefNameは前処理ブロックでのみ使えます');
+        else if (ctx.system && !(ctx.system.preprocessDefs ?? []).some((d: any) => d.name === unit.preprocessRefName)) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
+      }
       for (const ref of unit.roiRefs ?? []) {
         const roi = ctx.system?.rois.find((r: any) => r.name === ref);
         if (ctx.system && !roi) c.reassign(p, `共通ROI「${ref}」がシステムにありません。再割り当てが必要です`);
@@ -352,6 +356,18 @@ export function validateSystem(system: any): ValidationResult {
     masterNames.add(m.name);
     if (!(m.width > 0) || !(m.height > 0)) c.error(`system.masterImages[${i}]`, 'マスター画像のサイズが不正です');
     if (!['capture', 'file'].includes(m.origin)) c.error(`system.masterImages[${i}].origin`, `未知の登録方法です: ${String(m.origin)}`);
+  }
+  const preNames = new Set<string>();
+  for (const [i, d] of (system.preprocessDefs ?? []).entries()) {
+    if (!isValidName(d.name)) c.error(`system.preprocessDefs[${i}].name`, '前処理定義名は半角英数・日本語・アンダースコアのみ使えます');
+    if (preNames.has(d.name)) c.error(`system.preprocessDefs[${i}]`, `前処理定義名「${d.name}」が重複しています`, 'duplicate-name');
+    preNames.add(d.name);
+    if (!Array.isArray(d.steps)) c.error(`system.preprocessDefs[${i}].steps`, 'stepsは配列でなければなりません');
+    else for (const [j, step] of d.steps.entries()) {
+      const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
+      if (!pre) c.error(`system.preprocessDefs[${i}].steps[${j}]`, `未知の前処理です: ${String(step.type)}`);
+      else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
+    }
   }
   if (system.debugLog) {
     const { maxFileKiB, generations } = system.debugLog;

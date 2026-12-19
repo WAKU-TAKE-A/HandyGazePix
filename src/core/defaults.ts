@@ -1,6 +1,6 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
-export const defaultSystem=():SystemDef=>({version:2,masterImages:[],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
+export const defaultSystem=():SystemDef=>({version:2,masterImages:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
  captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center'}],
  rois:[{id:'roi-main',name:'メインROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],
  variables:[{id:'var-total-ng',name:'累計NG数',scope:'system',type:'number',initial:[0],persist:true}]});

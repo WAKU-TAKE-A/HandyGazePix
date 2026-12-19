@@ -1,6 +1,6 @@
 const test=require('node:test'); const assert=require('node:assert/strict');
 const {ExpressionEvaluator}=require('../.test-build/expression.js');
-const {demoRaster,applyPreprocess,blobs,profile}=require('../.test-build/image.js');
+const {demoRaster,applyPreprocess,blobs,profile,measureBasic,triangleThreshold}=require('../.test-build/image.js');
 const {ExecutionEngine}=require('../.test-build/engine.js');
 const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
 const {runsToCsv}=require('../.test-build/log.js');
@@ -347,4 +347,69 @@ test('geometry simulation produces rois',()=>{
   assert.ok(r.count>=1);assert.ok(Array.isArray(r.rois));assert.ok(r.rois[0].width>0);
   const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:120,foreground:'dark',minArea:10}},demoRaster());
   assert.ok(c.radius>0);
+});
+
+test('simulation preprocess: grayscale methods, auto-threshold, simple-mean measure',()=>{
+  // 2x1: pure red, pure green
+  const im={width:2,height:1,data:new Uint8ClampedArray([255,0,0,255, 0,255,0,255])};
+  const px=(img,i)=>img.data[i*4];
+  // mean = simple average (85), not weighted
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'mean'}}]),0),85);
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'weighted'}}]),0),76); // 0.299*255
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'R'}}]),1),0);
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'V'}}]),1),255);
+  // channel difference with configurable offset: R-G+100 -> red 255 (clamped), green 0
+  const diff=applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'R-G',offset:100}}]);
+  assert.equal(px(diff,0),255); assert.equal(px(diff,1),0);
+  const diff0=applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'R-G',offset:0}}]);
+  assert.equal(px(diff0,1),0); // -255 clamped
+  // measureBasic mean is simple average, matching the OpenCV path rule
+  assert.equal(measureBasic(im).mean,85);
+  // auto-threshold OTSU on a bimodal image separates the two levels,
+  // honoring type and maxval (not a fixed thresh=125)
+  const bim={width:4,height:1,data:new Uint8ClampedArray([
+    10,10,10,255, 10,10,10,255, 200,200,200,255, 200,200,200,255])};
+  const otsu=applyPreprocess(bim,[{id:'a',type:'auto-threshold',params:{method:'OTSU',type:'THRESH_BINARY',maxval:180}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(otsu,i)),[0,0,180,180]);
+  const otsuInv=applyPreprocess(bim,[{id:'a',type:'auto-threshold',params:{method:'OTSU',type:'THRESH_BINARY_INV',maxval:180}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(otsuInv,i)),[180,180,0,0]);
+  // TRIANGLE assumes a dominant peak with a tail, not equal bimodal peaks
+  const peakTail={width:10,height:1,data:new Uint8ClampedArray([
+    ...Array(9).fill([10,10,10,255]).flat(),200,200,200,255])};
+  const tri=applyPreprocess(peakTail,[{id:'a',type:'auto-threshold',params:{method:'TRIANGLE',type:'THRESH_BINARY',maxval:255}}]);
+  assert.deepEqual([...Array(10).keys()].map(i=>px(tri,i)),[...Array(9).fill(0),255]);
+  // triangle threshold lands between a dominant peak and a distant tail
+  const tail=[...Array(900).fill(30),...Array(50).fill(90),...Array(50).fill(220)];
+  const tt=triangleThreshold(tail);
+  assert.ok(tt>30&&tt<220,`triangle threshold ${tt}`);
+  // plain threshold honors type/maxval too
+  const trunc=applyPreprocess(bim,[{id:'t',type:'threshold',params:{thresh:100,maxval:255,type:'THRESH_TRUNC'}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(trunc,i)),[10,10,100,100]);
+  // mean filter honors ksize_y separately from ksize_x
+  const col={width:1,height:3,data:new Uint8ClampedArray([0,0,0,255, 90,90,90,255, 0,0,0,255])};
+  assert.equal(px(applyPreprocess(col,[{id:'m',type:'mean',params:{ksize_x:1,ksize_y:3}}]),1),30);
+  assert.equal(px(applyPreprocess(col,[{id:'m',type:'mean',params:{ksize_x:1,ksize_y:1}}]),1),90);
+  const tozeroInv=applyPreprocess(bim,[{id:'t',type:'threshold',params:{thresh:100,maxval:255,type:'THRESH_TOZERO_INV'}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(tozeroInv,i)),[10,10,0,0]);
+});
+test('system preprocess definition reference',async()=>{
+  const {validateSystem}=require('../.test-build/validate.js');
+  const system=defaultSystem();
+  assert.equal(validateSystem(system).errors.length,0);
+  const job=defaultJob();
+  job.units[1].preprocessRefName='前処理定義001';
+  assert.equal(validateJob(job,{system,jobs:[job]}).errors.length,0);
+  job.units[1].preprocessRefName='前処理定義999';
+  assert.ok(validateJob(job,{system,jobs:[job]}).needsReassign.length>=1);
+  // engine resolves referenced steps (invert via system def changes gray mean)
+  const sys2=defaultSystem();
+  sys2.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[{id:'s',type:'invert',params:{}}]}];
+  const job2=defaultJob();
+  job2.units=job2.units.filter(u=>u.kind!=='wait');
+  job2.units[1].preprocess=[];
+  job2.units[1].preprocessRefName='前処理定義001';
+  const engine=new ExecutionEngine(sys2,[job2],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job2.id,true);
+  const gray=r.units.find(u=>u.unitName==='濃淡検査001');
+  assert.ok(gray.outputs.mean<110,'inverted mean should be high: '+gray.outputs.mean);
 });
