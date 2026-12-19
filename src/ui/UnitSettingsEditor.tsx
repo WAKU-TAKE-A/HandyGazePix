@@ -35,6 +35,7 @@ function paramError(def: ParamDef, text: string): string | null {
 
 export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], masterNames = [] }: UnitSettingsEditorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [openSteps,setOpenSteps]=useState<Set<number>>(new Set());
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocess' | 'logic' | 'master' | 'roiBlock'>(null);
   const [pickerQuery, setPickerQuery] = useState('');
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
@@ -343,12 +344,13 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           ) : null}
           {unit.kind === 'preprocess' ? (
             <View style={styles.field}>
-              <Text style={styles.label}>前処理手順</Text>
+              <Text style={styles.label}>前処理ステップ</Text>
               {(unit.preprocess ?? []).map((step, i) => {
                 const def = PREPROCESS_TYPES.find((t) => t.type === step.type);
                 return (
                   <View key={i} style={styles.card}>
-                    <Text style={styles.label}>{i + 1}. {def?.label ?? step.type}</Text>
+                    <Pressable onPress={() => setOpenSteps(prev => { const n = new Set(prev); n.has(i) ? n.delete(i) : n.add(i); return n; })}><Text style={styles.label}>{openSteps.has(i) ? '▼' : '▶'} {i + 1}. {def?.label ?? step.type}</Text></Pressable>
+                    {openSteps.has(i) ? <>
                     {(def?.params ?? []).map((pd) => (
                       <View key={pd.key} style={styles.field}>
                         <Text style={styles.meta}>{pd.label}（{pd.key}）</Text>
@@ -359,11 +361,12 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                         )}
                       </View>
                     ))}
-                    <Button title="この手順を削除" onPress={() => onChange({ ...unit, preprocess: (unit.preprocess ?? []).filter((_, j) => j !== i) })} />
+                    <Button title="このステップを削除" onPress={() => onChange({ ...unit, preprocess: (unit.preprocess ?? []).filter((_, j) => j !== i) })} />
+                    </> : null}
                   </View>
                 );
               })}
-              <Button title="前処理手順を追加" onPress={() => setPickerKind('preprocess')} />
+              <Button title="前処理ステップを追加" onPress={() => setPickerKind('preprocess')} />
               {onPreviewPreprocess ? <Button title="処理後画像を確認" onPress={() => onPreviewPreprocess(unit)} /> : null}
             </View>
           ) : null}
