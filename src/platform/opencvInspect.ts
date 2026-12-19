@@ -29,8 +29,6 @@ const oddKsize = (v: unknown, fallback: number) => {
   const k = Math.max(1, Math.round(Number(v ?? fallback)));
   return k % 2 === 0 ? k + 1 : k;
 };
-const ADAPTIVE_THRESH_MEAN = 0;
-const ADAPTIVE_THRESH_GAUSSIAN = 1;
 const MORPH_OPERATIONS: Record<string, number> = {
   MORPH_ERODE: 0, MORPH_DILATE: 1, MORPH_OPEN: 2, MORPH_CLOSE: 3,
   MORPH_GRADIENT: 4, MORPH_TOPHAT: 5, MORPH_BLACKHAT: 6,
@@ -65,7 +63,7 @@ const SUPPORTED_PREPROCESS = new Set([
   'blur',
   'median',
   'threshold',
-  'adaptive-threshold',
+  'auto-threshold',
   'invert',
   'contrast',
   'edge',
@@ -171,17 +169,15 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'threshold':
-      case 'adaptive-threshold': {
+      case 'auto-threshold': {
         const gray = meanGray(cv, mat);
         if (step.type === 'threshold') {
           const tType = THRESH_TYPES[String(p.type ?? 'THRESH_BINARY')] ?? THRESH_BINARY;
           cv.invoke('threshold', gray, dst, Number(p.thresh ?? 125), Number(p.maxval ?? 255), tType);
         } else {
-          const blockSizeRaw = Math.max(3, Math.round(Number(p.blockSize ?? 5)));
-          const blockSize = blockSizeRaw % 2 === 0 ? blockSizeRaw + 1 : blockSizeRaw;
-          const method = String(p.adaptiveMethod ?? 'ADAPTIVE_THRESH_MEAN_C') === 'ADAPTIVE_THRESH_GAUSSIAN_C' ? ADAPTIVE_THRESH_GAUSSIAN : ADAPTIVE_THRESH_MEAN;
-          const tType = String(p.thresholdType ?? 'THRESH_BINARY') === 'THRESH_BINARY_INV' ? THRESH_BINARY_INV : THRESH_BINARY;
-          cv.invoke('adaptiveThreshold', gray, dst, Number(p.maxValue ?? 255), method, tType, blockSize, Number(p.constSubtractedFromMean ?? 10));
+          const base = String(p.type ?? 'THRESH_BINARY') === 'THRESH_BINARY_INV' ? THRESH_BINARY_INV : THRESH_BINARY;
+          const auto = String(p.method ?? 'OTSU') === 'TRIANGLE' ? 16 : 8; // THRESH_TRIANGLE / THRESH_OTSU
+          cv.invoke('threshold', gray, dst, 0, Number(p.maxval ?? 255), base + auto);
         }
         break;
       }

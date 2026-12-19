@@ -2291,32 +2291,23 @@
       ]
     },
     {
-      "type": "adaptive-threshold",
-      "label": "適応的2値化",
+      "type": "auto-threshold",
+      "label": "自動2値化",
       "params": [
         {
-          "key": "maxValue",
-          "label": "maxValue",
-          "type": "number",
-          "effect": "processing",
-          "min": 1,
-          "max": 255,
-          "default": 255
-        },
-        {
-          "key": "adaptiveMethod",
-          "label": "adaptiveMethod",
+          "key": "method",
+          "label": "method",
           "type": "enum",
           "options": [
-            "ADAPTIVE_THRESH_MEAN_C",
-            "ADAPTIVE_THRESH_GAUSSIAN_C"
+            "OTSU",
+            "TRIANGLE"
           ],
           "effect": "processing",
-          "default": "ADAPTIVE_THRESH_MEAN_C"
+          "default": "OTSU"
         },
         {
-          "key": "thresholdType",
-          "label": "thresholdType",
+          "key": "type",
+          "label": "type",
           "type": "enum",
           "options": [
             "THRESH_BINARY",
@@ -2326,21 +2317,13 @@
           "default": "THRESH_BINARY"
         },
         {
-          "key": "blockSize",
-          "label": "blockSize",
-          "type": "integer",
-          "effect": "processing",
-          "min": 3,
-          "max": 255,
-          "default": 5,
-          "description": "奇数。偶数指定時は+1する"
-        },
-        {
-          "key": "constSubtractedFromMean",
-          "label": "constSubtractedFromMean",
+          "key": "maxval",
+          "label": "maxval",
           "type": "number",
           "effect": "processing",
-          "default": 10
+          "min": 0,
+          "max": 255,
+          "default": 255
         }
       ]
     },
@@ -2801,7 +2784,7 @@
             "blur",
             "smoothed-difference",
             "threshold",
-            "adaptive-threshold",
+            "auto-threshold",
             "invert",
             "contrast",
             "edge",
@@ -3135,7 +3118,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/preprocessStep"
-          }
+          },
+          "description": "前処理ブロック自身の追加ステップ。preprocessRefNameの後ろに実行される。"
+        },
+        "preprocessRefName": {
+          "$ref": "#/$defs/name",
+          "description": "システム前処理定義への名前参照（前処理ブロックのみ）。参照先を直すと全ジョブに効く。"
         },
         "params": {
           "type": "object",
@@ -3265,6 +3253,33 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/roi"
+          }
+        },
+        "preprocessDefs": {
+          "type": "array",
+          "description": "システム前処理定義（システムブロック）。ジョブの前処理ブロックがpreprocessRefNameで名前参照する。",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "steps"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/preprocessStep"
+                }
+              }
+            },
+            "additionalProperties": true
           }
         },
         "masterImages": {

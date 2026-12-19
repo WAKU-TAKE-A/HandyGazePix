@@ -353,7 +353,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
 
 // Preprocess parameter keys, choices and defaults follow the IJToolsUsingOpenCV
 // dialogs (OCV_GaussianBlur, OCUtil_BluredImageDiff, OCV_Threshold,
-// OCV_AdaptiveThreshold, OCV_Canny, OCV_MedianBlur, OCV_MorphologyEx,
+// OCV_Canny, OCV_MedianBlur, OCV_MorphologyEx,
 // OCV_BilateralFilter) so settings transfer between the two tools.
 const BORDER_TYPES = ['BORDER_CONSTANT', 'BORDER_REPLICATE', 'BORDER_REFLECT', 'BORDER_REFLECT101', 'BORDER_ISOLATED'];
 export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[] }[] = [
@@ -363,7 +363,7 @@ export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[]
   { type: 'blur', label: 'ぼかし', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3, description: '奇数化する' }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3, description: '奇数化する' }), num('sigma_x', 'sigma_x', { min: 0, default: 0 }), num('sigma_y', 'sigma_y', { min: 0, default: 0 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'smoothed-difference', label: '平滑化差分', params: [int('small_ksize_x', 'small_ksize_x', { min: 1, max: 201, default: 3 }), int('small_ksize_y', 'small_ksize_y', { min: 1, max: 201, default: 3 }), int('large_ksize_x', 'large_ksize_x', { min: 1, max: 401, default: 31 }), int('large_ksize_y', 'large_ksize_y', { min: 1, max: 401, default: 31 }), num('offset', 'offset', { default: 128 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'threshold', label: '2値化', params: [num('thresh', 'thresh', { min: 0, max: 255, default: 125 }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV', 'THRESH_TRUNC', 'THRESH_TOZERO', 'THRESH_TOZERO_INV', 'THRESH_OTSU', 'THRESH_OTSU_INV', 'THRESH_TRIANGLE'], { default: 'THRESH_BINARY', description: 'otsu/triangleではthreshは自動決定' })] },
-  { type: 'adaptive-threshold', label: '適応的2値化', params: [num('maxValue', 'maxValue', { min: 1, max: 255, default: 255 }), en('adaptiveMethod', 'adaptiveMethod', ['ADAPTIVE_THRESH_MEAN_C', 'ADAPTIVE_THRESH_GAUSSIAN_C'], { default: 'ADAPTIVE_THRESH_MEAN_C' }), en('thresholdType', 'thresholdType', ['THRESH_BINARY', 'THRESH_BINARY_INV'], { default: 'THRESH_BINARY' }), int('blockSize', 'blockSize', { min: 3, max: 255, default: 5, description: '奇数。偶数指定時は+1する' }), num('constSubtractedFromMean', 'constSubtractedFromMean', { default: 10 })] },
+  { type: 'auto-threshold', label: '自動2値化', params: [en('method', 'method', ['OTSU', 'TRIANGLE'], { default: 'OTSU' }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV'], { default: 'THRESH_BINARY' }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 })] },
   { type: 'invert', label: '反転', params: [] },
   { type: 'contrast', label: 'コントラスト', params: [num('factor', '係数alpha', { min: 0, max: 10, default: 1.2 }), num('beta', 'オフセットbeta', { min: -255, max: 255, default: 0 })] },
   { type: 'edge', label: 'エッジ抽出', params: [num('threshold1', 'threshold1', { min: 0, max: 255, default: 0 }), num('threshold2', 'threshold2', { min: 0, max: 255, default: 0 })] }, // fast-opencv CannyはapertureSize/L2gradientを受けないため引数化しない

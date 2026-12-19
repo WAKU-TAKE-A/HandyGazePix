@@ -7,11 +7,12 @@ import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
 import { exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
-import { collectUnits, validatePackage } from './src/core/validate';
+import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
 import { preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { RoiEditor } from './src/ui/RoiEditor';
+import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
@@ -60,7 +61,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.13';
+const JS_BUILD='2026-12-19.14';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -96,6 +97,11 @@ function AppInner(){
   const [lastFrameUri,setLastFrameUri]=useState<string|undefined>(undefined);
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
+  const jobHealth=useMemo(()=>validateJob(job,{system,jobs}),[job,system,jobs]);
+  const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
+  const openSystemCard=(id:string|undefined)=>{setTab('roi');if(id)setOpenIds(prev=>new Set(prev).add(id))};
+  const editRoi=(name:string)=>openSystemCard(system.rois.find(r=>r.name===name)?.id);
+  const editPreprocess=(name:string)=>openSystemCard((system.preprocessDefs??[]).find(d=>d.name===name)?.id);
 
   useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
@@ -219,6 +225,12 @@ function AppInner(){
         <Button title="ジョブ追加" onPress={()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${String(jobs.length+1).padStart(3,'0')}`,units:[],finalJudgementExpression:''};setJobs([...jobs,j]);setJobId(j.id)}}/></View>
         <Button title="ジョブ削除" onPress={()=>{if(jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}const rest=jobs.filter(j=>j.id!==job.id);void clearRuns(job.id);setJobs(rest);setJobId(rest[0].id)}}/><Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
         <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
+        <Text style={styles.label}>ジョブの正常性</Text>
+        {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
+          {jobHealth.errors.map((e,i)=><Text key={`e${i}`} style={{color:'red'}}>エラー: {e.path}: {e.message}</Text>)}
+          {jobHealth.needsReassign.map((e,i)=><Text key={`r${i}`} style={{color:'#e65100'}}>要再割り当て: {e.path}: {e.message}</Text>)}
+          {jobHealth.warnings.map((e,i)=><Text key={`w${i}`} style={{color:'#e65100'}}>警告: {e.path}: {e.message}</Text>)}
+        </>}
         <Pressable style={styles.plus} onPress={()=>setInsertAt(0)}><Text>＋ ユニット挿入</Text></Pressable>
         {job.units.map((unit,index)=><View key={unit.id}>
           <Pressable style={[styles.card,selectedUnit===unit.id&&styles.cardActive]} onPress={()=>setSelectedUnit(selectedUnit===unit.id?null:unit.id)} onLongPress={()=>Alert.alert(unit.name,'操作を選択',[
@@ -227,11 +239,11 @@ function AppInner(){
             {text:'コピー',onPress:()=>{const u=[...job.units];u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:`${unit.name} コピー`});updateUnits(u)}},
             {text:'削除',style:'destructive',onPress:()=>updateUnits(job.units.filter((_,i)=>i!==index))},
             {text:'キャンセル',style:'cancel'}])}>
-            <Text style={styles.cardTitle}>{index+1}. {unit.name}</Text><Text>{unit.kind}{unit.inspectionType?` / ${unit.inspectionType}`:''}</Text>
+            <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text style={[styles.cardTitle,{flex:1}]}>{index+1}. {unit.name}</Text><Button title="↑" disabled={index===0} onPress={()=>moveUnit(index,-1)}/><Button title="↓" disabled={index>=job.units.length-1} onPress={()=>moveUnit(index,1)}/></View><Text>{unit.kind}{unit.inspectionType?` / ${unit.inspectionType}`:''}</Text>
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}><Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={async(u)=>{const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{const chain:any[]=[];const seen=new Set<string>();let cur:FlowUnit|undefined=u;while(cur&&cur.kind==='preprocess'&&!seen.has(cur.id)){seen.add(cur.id);chain.unshift(...(cur.preprocess??[]));cur=job.units.find(x=>x.name===cur!.captureBlockName)}const mod=loadNativeModule('opencv');setPreviewUri(await preprocessPreview(uri,chain,mod))}catch(e){Alert.alert('処理後画像',String(e))}}} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={async(u)=>{const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{const chain:any[]=[];const seen=new Set<string>();let cur:FlowUnit|undefined=u;while(cur&&cur.kind==='preprocess'&&!seen.has(cur.id)){seen.add(cur.id);chain.unshift(...((system.preprocessDefs??[]).find(d=>d.name===cur!.preprocessRefName)?.steps??[]),...(cur.preprocess??[]));cur=job.units.find(x=>x.name===cur!.captureBlockName)}const mod=loadNativeModule('opencv');setPreviewUri(await preprocessPreview(uri,chain,mod))}catch(e){Alert.alert('処理後画像',String(e))}}} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
                 const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
@@ -325,6 +337,14 @@ function AppInner(){
           </>}
           {r.captureConditionName&&(()=>{const m=(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName)??(system.masterImages??[]).find(x=>x.name===r.masterImageName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>マスター画像がありません</Text>})()}
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${r.name}"`));if(used){Alert.alert('ROI','ジョブで参照中のため削除できません');return}setSystem({...system,rois:system.rois.filter(x=>x.id!==r.id)})}}/></>}
+        </View>)}
+        <Text style={styles.section}>前処理（システム）</Text>
+        <Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>
+        {(system.preprocessDefs??[]).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
+          {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
+          <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,name}:x)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>u.preprocessRefName===d.name?{...u,preprocessRefName:name}:u)})))}}/>
+          <PreprocessStepsEditor steps={d.steps} onChange={steps=>setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,steps}:x)})}/>
+          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"preprocessRefName":"${d.name}"`));if(used){Alert.alert('前処理','ジョブで参照中のため削除できません');return}setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).filter(x=>x.id!==d.id)})}}/></>}
         </View>)}
       </>}
       {tab==='run'&&<>
