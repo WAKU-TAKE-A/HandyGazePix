@@ -1,6 +1,6 @@
 // Debug log policy: pure logic, unit-tested. Platform I/O lives in src/platform/logger.ts.
-export const DEBUG_LOG_MAX_FILE_BYTES = 1024 * 1024; // default 1 MiB per file
-export const DEBUG_LOG_GENERATIONS = 10; // default: app.log + app.1.log .. app.9.log (total <= 10 MiB)
+export const DEBUG_LOG_MAX_FILE_BYTES = 200 * 1024; // default 200 KiB per file
+export const DEBUG_LOG_GENERATIONS = 50; // default: app.log + app.1.log .. app.49.log
 export const DEBUG_LOG_MIN_FILE_BYTES = 64 * 1024;
 export const DEBUG_LOG_MAX_FILE_BYTES_LIMIT = 16 * 1024 * 1024;
 export const DEBUG_LOG_MAX_GENERATIONS = 50;
