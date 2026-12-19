@@ -80,6 +80,11 @@ const SUPPORTED_PREPROCESS = new Set([
 
 // Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
 // Difference modes carry a 128 offset so sign survives in uint8.
+function toGray(cv: any, mat: any): any {
+  const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+  try { cv.invoke('cvtColor', mat, dst, COLOR_BGR2GRAY); return dst; }
+  catch { return mat; } // already single-channel
+}
 function monoConvert(cv: any, mat: any, mode: string): any {
   const channel = (idx: number) => {
     const dst = cv.createObject('mat', 0, 0, CV_8UC1);
@@ -103,11 +108,7 @@ function monoConvert(cv: any, mat: any, mode: string): any {
       cv.invoke('addWeighted', channel(2), 2 / 3, channel(1), -1 / 3, 85, dst);
       return dst;
     }
-    default: {
-      const dst = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('cvtColor', mat, dst, COLOR_BGR2GRAY);
-      return dst;
-    }
+    default: return toGray(cv, mat);
   }
 }
 
@@ -153,8 +154,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
       }
       case 'threshold':
       case 'adaptive-threshold': {
-        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        const gray = toGray(cv, mat);
         if (step.type === 'threshold') {
           const tType = THRESH_TYPES[String(p.type ?? 'THRESH_BINARY')] ?? THRESH_BINARY;
           cv.invoke('threshold', gray, dst, Number(p.thresh ?? 125), Number(p.maxval ?? 255), tType);
@@ -174,8 +174,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         cv.invoke('convertScaleAbs', mat, dst, Number(p.factor ?? 1.2), Number(p.beta ?? 0));
         break;
       case 'edge': {
-        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        const gray = toGray(cv, mat);
         cv.invoke('Canny', gray, dst, Number(p.threshold1 ?? 0), Number(p.threshold2 ?? 0));
         break;
       }
@@ -227,8 +226,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'range-threshold': {
-        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        const gray = toGray(cv, mat);
         const mask = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('inRange', gray, cv.createObject('scalar', Number(p.min ?? 0)), cv.createObject('scalar', Number(p.max ?? 128)), mask);
         const outside = cv.createObject('mat', 0, 0, CV_8UC1);
