@@ -13,7 +13,7 @@ import {
 
 // Synchronous file appends on purpose: a breadcrumb written just before a risky
 // native-module load must be on disk before that load can crash the process.
-// Limits default to 1 MiB per file x 10 generations and are configurable in
+// Limits default to 200 KiB per file x 50 generations and are configurable in
 // system settings; the last applied config persists in logs/config.json so
 // boot logging already uses it. See core/debugLog.ts.
 
@@ -158,18 +158,29 @@ export function getLoggerInfo(): LoggerInfo {
   };
 }
 
-// Oldest generation first, so the text reads chronologically.
+// Latest maxChars for display. Read newest generation first and stop once
+// enough text is collected: with 200 KiB x 50 files, reading every file just
+// to keep an 8,000-character tail loads up to ~10 MB and can freeze the UI.
+// Range search (readDebugLogRange) still scans all files, as specified.
 export function readDebugLogText(maxChars = 60000): string {
   const parts: string[] = [];
+  let collected = 0;
+  let error: string | null = null;
   try {
-    for (let gen = config.generations - 1; gen >= 0; gen--) {
+    // collected counts a separator per part; joined length is collected - 1,
+    // so stop only once that reaches maxChars (exact tail, separator included).
+    for (let gen = 0; gen < config.generations && collected <= maxChars; gen++) {
       const f = logFile(gen);
-      if (f.exists) parts.push(`===== ${debugLogFileName(gen)} =====\n${f.textSync()}`);
+      if (!f.exists) continue;
+      const part = `===== ${debugLogFileName(gen)} =====\n${f.textSync()}`;
+      parts.push(part);
+      collected += part.length + 1;
     }
   } catch (e) {
-    parts.push(`[log read error] ${e instanceof Error ? e.message : String(e)}`);
+    error = `[log read error] ${e instanceof Error ? e.message : String(e)}`;
   }
-  const text = parts.join('\n');
+  // Restore chronological order (oldest first) before taking the tail.
+  const text = [...parts.reverse(), ...(error ? [error] : [])].join('\n');
   return text.length > maxChars ? text.slice(text.length - maxChars) : text;
 }
 
