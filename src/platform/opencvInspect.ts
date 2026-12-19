@@ -783,6 +783,6 @@ export async function preprocessPreview(uri: string, steps: any[], mod: any): Pr
   if (!dir) throw new Error('プレビュー画像の保存先がありません');
   // Unique name each time so the Image component does not show a cached copy.
   const path = `${dir}preprocess-preview-${Date.now()}.jpg`;
-  cv.saveMatToFile(mat, path, 'jpeg', 0.92);
+  cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.92);
   return path;
 }
