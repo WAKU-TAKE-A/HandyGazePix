@@ -13,8 +13,8 @@ const {FolderCursor}=require('../.test-build/folder.js');
 test('folder cursor session reset',()=>{const c=new FolderCursor();const files=[{path:'b.jpg',size:1,modified:2},{path:'a.jpg',size:1,modified:1}];c.beginSession(files);assert.equal(c.next(files).path,'a.jpg');assert.equal(c.next(files).path,'b.jpg');assert.equal(c.next(files),null);c.beginSession(files);assert.equal(c.next(files).path,'a.jpg')});
 const {DEBUG_LOG_MAX_FILE_BYTES,DEBUG_LOG_GENERATIONS,debugLogFileName,shouldRotateDebugLog,formatDebugRecord,normalizeDebugLogConfig}=require('../.test-build/debugLog.js');
 test('debug log rotation policy',()=>{
-  assert.equal(DEBUG_LOG_MAX_FILE_BYTES,1024*1024);
-  assert.equal(DEBUG_LOG_GENERATIONS,10);
+  assert.equal(DEBUG_LOG_MAX_FILE_BYTES,200*1024);
+  assert.equal(DEBUG_LOG_GENERATIONS,50);
   assert.equal(debugLogFileName(0),'app.log');
   assert.equal(debugLogFileName(9),'app.9.log');
   assert.equal(shouldRotateDebugLog(0,10),false);
@@ -34,7 +34,7 @@ test('debug log record format and redaction',()=>{
 });
 
 test('debug log config normalization',()=>{
-  assert.deepEqual(normalizeDebugLogConfig(null),{maxFileBytes:1024*1024,generations:10});
+  assert.deepEqual(normalizeDebugLogConfig(null),{maxFileBytes:200*1024,generations:50});
   assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:1024,generations:0}),{maxFileBytes:64*1024,generations:1});
   assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:999*1024*1024,generations:999}),{maxFileBytes:16*1024*1024,generations:50});
   assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:512*1024,generations:3}),{maxFileBytes:512*1024,generations:3});

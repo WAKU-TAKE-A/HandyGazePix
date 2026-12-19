@@ -60,7 +60,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.7';
+const JS_BUILD='2026-12-19.8';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -361,10 +361,10 @@ function AppInner(){
         <Text>{updateInfo()}</Text>
         <Text style={styles.section}>デバッグログ</Text>
         <Text style={styles.label}>1ファイル上限（KiB、64〜16384）</Text>
-        <TextInput key={`logkib-${system.debugLog?.maxFileKiB??1024}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.maxFileKiB??1024)} onEndEditing={e=>{const kib=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(kib)||kib<=0)return;const applied=setDebugLogConfig({maxFileBytes:kib*1024});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
+        <TextInput key={`logkib-${system.debugLog?.maxFileKiB??200}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.maxFileKiB??200)} onEndEditing={e=>{const kib=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(kib)||kib<=0)return;const applied=setDebugLogConfig({maxFileBytes:kib*1024});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
         <Text style={styles.label}>世代数（1〜50）</Text>
-        <TextInput key={`loggen-${system.debugLog?.generations??10}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.generations??10)} onEndEditing={e=>{const gen=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(gen)||gen<=0)return;const applied=setDebugLogConfig({generations:gen});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
-        <Text>合計上限は約{Math.round((system.debugLog?.maxFileKiB??1024)*(system.debugLog?.generations??10)/1024)}MiB。世代数を減らすと古い世代は削除されます。</Text>
+        <TextInput key={`loggen-${system.debugLog?.generations??50}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.generations??50)} onEndEditing={e=>{const gen=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(gen)||gen<=0)return;const applied=setDebugLogConfig({generations:gen});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
+        <Text>合計上限は約{Math.round((system.debugLog?.maxFileKiB??200)*(system.debugLog?.generations??50)/1024)}MiB。世代数を減らすと古い世代は削除されます。</Text>
         <Text style={styles.section}>ネイティブモジュール（個別読み込み確認）</Text>
         <Text>起動時には読み込みません。1つずつ確認すると、落ちるモジュールを特定できます。</Text>
         {NATIVE_MODULE_NAMES.map(name=><View key={name} style={styles.row}><Text>{name}: {nativeStates[name]}</Text><Button title="読み込む" onPress={()=>{checkNativeModule(name);setNativeStates(nativeModuleStates())}}/></View>)}
