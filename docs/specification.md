@@ -1,0 +1,485 @@
+# HandyGazePix 詳細仕様書
+
+対象: dev 2ed1f27（2026-12-17 previewビルド a78ff04a）
+スキーマ版数: 1
+
+## 1. 概要
+
+スマホ向け汎用画像検査プラットフォーム。検査対象は固定せず、撮像・前処理・検査・判定・分岐・通信をジョブとして組み立てる。
+システム・ジョブ・パラメータはJSONで表し、AIエージェントが見れば一目瞭然で簡単に修正できることを最重要原則とする。
+話し言葉でAIエージェントに頼んでフローを作り、インポートしてテストできる形を目指す。
+
+## 2. 構成
+
+- Expo SDK 55 / React Native 0.83 / VisionCamera 4.7.3、Android package: com.wakutakea.handygazepix
+- preview APK + OTA運用。JS/TS変更はOTA、ネイティブ変更時のみAPK再ビルド
+- 画像処理はライブラリで行う。画像規模の配列をJSで直接処理しない。データ化後の配列計算（プロファイル、輪郭点列等）は可
+- 公開されていない機能は、計算で何とかなるものは計算で補う。HuMomentsは不要
+- 引数・ダイアログ項目はIJToolsUsingOpenCVと同じにする（キー名・選択肢・既定値一致）
+- 検査画像は縮小しない。実解像度のまま処理する
+
+### ネイティブ構成
+- react-native-fast-opencv: 濃淡、エリア＋色、ブロブ、プロファイル、NCCマッチング、アナログメーター、前処理
+- modules/mlkit（自前Kotlinモジュール）: 文字認識、コード読取、物体検出、姿勢検出、顔検出
+- modules/hgp-vision（自前Kotlin+C++モジュール）: 特徴点マッチングORB。形状マッチングは未実装スタブ
+- onnxruntime-react-native: セッション作成まで。前後処理未実装
+- ネイティブモジュールは遅延読み込み。読み込み直前に節目（breadcrumb）を同期書き込みし、クラッシュ時に最後の節目が分かる
+
+## 3. JSON契約
+
+- スキーマは独立ファイル schema/hgp.schema.json（JSON Schema + x-拡張）。エクスポートには版数のみ入れる
+- 未知キーは警告して取り込む。型・範囲違反と参照切れはエラーで取り込みを止め、問題箇所を一覧で返す。範囲外の黙った丸めはしない
+- 参照はユニット名。名前は1ジョブ内でユニーク。文字種は半角英数・日本語・アンダースコアのみ
+- 改名時は参照する式が自動追随する
+- 判定は処理パラメータから分離し、出力値ごとの上下限リストが基本。判定式も任意で追加可。NG理由は項目単位で出す
+- 同名ジョブのインポートは別名追加。不足参照は再割り当てを求める。認証情報はエクスポートに含めない
+
+## 4. ジョブ実行
+
+- ジョブ並列実行はしない。実行中トリガーは即ビジー
+- フローは縦一列。分岐はswitch、繰り返しはブロック、break/continue、ジョブ呼出は関数型（戻って続きを実行）
+- 変数はジョブ内とシステム共通。型は数値・文字列・真偽・日時、基本的に配列として扱う
+- ログは必須。OK/NGとも記録し、CSVは1実行1行の横持ちで自動出力
+- 画像保存はOK/NG/all/none切替。保存画像があるときはシミュレーション可能
+
+## 5. デバッグログ
+
+- 起動ログ、実行時ログ、ユニット開始・終了、ネイティブ検査の成否をJSON Linesで記録
+- 初期値は1ファイル1MiB × 10世代、1レコード最大8KiB。システム設定で変更可能
+- 時刻は端末ローカル時刻＋オフセット
+- パスワード・トークン等のキーは伏せ字
+
+## 6. ユニット仕様
+
+### 撮像
+
+実装状態: js
+
+captureUnitIdでシステム登録の撮像ユニットを指定する。
+
+引数なし。
+
+出力: frameId（フレームID）、sourceId（ソースID）、width（幅、px）、height（高さ、px）、uri（画像URI）
+
+### 検査
+
+実装状態: js
+
+inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。
+
+引数なし。
+
+### 分岐
+
+実装状態: js
+
+cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。
+
+引数なし。
+
+出力: case（選択ケース）
+
+### 繰り返し
+
+実装状態: js
+
+body配列のユニット列を繰り返す。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| count | 回数 | integer | 3 | 0〜100000 |  |
+| maxCount | 最大回数 | integer | 100 | 0〜100000 |  |
+| timeoutSeconds | タイムアウト | number | 60 | 0 | s |
+| until | 終了条件式 | string |  |  |  |
+
+出力: timeout（タイムアウト）
+
+### break
+
+実装状態: js
+
+引数なし。
+
+### continue
+
+実装状態: js
+
+引数なし。
+
+### 手動待機
+
+実装状態: js
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| message | 表示文 | string | ステップ2 |  |  |
+| timeoutSeconds | タイムアウト（0で無効） | number | 0 | 0 | s |
+| timeoutAction | タイムアウト時の動作 | enum | ng-next | ng-next / abort |  |
+
+出力: action（操作）、reason（理由）
+
+### 四則演算
+
+実装状態: js
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| expression | 代入式（複数行可） | string |  |  |  |
+
+### ジョブ呼出
+
+実装状態: js
+
+params.jobNameで呼出先ジョブ名を指定する（旧jobIdも読む）。連鎖時にユニット名衝突をチェックする。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| jobName | 呼出先ジョブ名 | string |  |  |  |
+| maxDepth | 深さ上限 | integer | 10 | 1〜100 |  |
+
+出力: judgement（呼出先判定）
+
+### ジョブ終了
+
+実装状態: js
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| judgement | 終了判定 | enum | OK | OK / NG |  |
+
+### 通信
+
+実装状態: js
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| protocol | プロトコル | enum | http | http / tcp / udp / mqtt |  |
+| url | URL（http/mqtt） | string |  |  |  |
+| host | ホスト（tcp/udp） | string |  |  |  |
+| port | ポート（tcp/udp） | integer |  | 1〜65535 |  |
+| topic | トピック（mqtt） | string | inspection/result |  |  |
+| method | HTTPメソッド | enum | POST | GET / POST / PUT / DELETE |  |
+| payload | 送信データ | string | {} |  |  |
+
+出力: sent（送信完了）、status（HTTPステータス）、ok（HTTP成功）
+
+### PLC（三菱MC）
+
+実装状態: js
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| series | シリーズ | enum | Q | Q / iQ-R |  |
+| frame | フレーム | enum | 3E-binary | 3E-binary / 4E-binary / 3E-ascii / 4E-ascii |  |
+| host | ホスト | string | 192.168.0.10 |  |  |
+| port | ポート | integer | 5000 | 1〜65535 |  |
+| device | デバイス | string | D |  |  |
+| address | アドレス | integer | 100 | 0 |  |
+| operation | 操作 | enum | read | read / write |  |
+| count | 点数 | integer | 1 | 1〜960 |  |
+| value | 書込値 | integer | 0 |  |  |
+
+出力: endCode（終了コード）、values（読出値一覧）
+
+### 濃淡検査（gray）
+
+実装状態: native
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
+
+出力: mean（平均濃淡）、min（最小濃淡）、max（最大濃淡）、count（画素数、px）、meanR（平均R）、meanG（平均G）、meanB（平均B）
+
+### エリア＋色（area-color）
+
+実装状態: native
+
+濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
+
+出力: mean（平均濃淡）、min（最小濃淡）、max（最大濃淡）、count（画素数、px）、meanR（平均R）、meanG（平均G）、meanB（平均B）
+
+### ブロブ（blob）
+
+実装状態: native
+
+connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| threshold | 2値化しきい値 | integer | 128 | 0〜255 |  |
+| invert | 暗ブロブ検出 | boolean | true |  |  |
+| minArea | 最小面積 | integer | 3 | 1 | px |
+| maxArea | 最大面積（0で無制限） | integer | 0 | 0 | px |
+| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
+
+出力: count（ブロブ数）、area（最大ブロブ面積、px）、centroidX（重心X、px）、centroidY（重心Y、px）、blobs（ブロブ一覧）
+
+### プロファイル（profile）
+
+実装状態: native
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| direction | 投影方向 | enum | x | x / y |  |
+| smoothingWidth | 平滑化幅 | integer | 1 | 1〜101 | px |
+| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
+
+出力: edgePosition（エッジ位置、px）、edgeWidth（エッジ幅、px）、peak（ピーク値）、valley（谷値）、mean（平均）、min（最小）、max（最大）、profile（プロファイル点列）
+
+### NCCマッチング（matching-ncc）
+
+実装状態: native
+
+OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指定が必須。形状マッチングとは別物。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| templateUri | テンプレート画像URI | string |  |  |  |
+| method | method | enum | TM_CCORR_NORMED | TM_SQDIFF_NORMED / TM_CCORR_NORMED / TM_CCOEFF_NORMED |  |
+| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
+
+出力: score（相関スコア）、x（位置X、px）、y（位置Y、px）
+
+### 形状マッチング（shape-matching）
+
+実装状態: unimplemented
+
+勾配方向方式。既存OSSをAndroidで評価して合わなければ自前実装する方針で、ライブラリ選定が未了のため未実装。NCCマッチングとは別。
+
+引数なし。
+
+出力: score（スコア）、x（位置X、px）、y（位置Y、px）、angle（角度、deg）
+
+### 特徴点マッチング（ORB）（feature-matching）
+
+実装状態: native
+
+自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| templateUri | テンプレート画像URI | string |  |  |  |
+| maxFeatures | 最大特徴点数 | integer | 1000 | 10〜5000 |  |
+| ratioThreshold | ratio testしきい値 | number | 0.75 | 0〜1 |  |
+| ransacThreshold | RANSAC再投影しきい値 | number | 3 | 0 | px |
+
+出力: score（スコア）、x（中心X、px）、y（中心Y、px）、angle（角度、deg）、matches（対応点数）、inliers（インライア数）
+
+### 文字認識（ocr）
+
+実装状態: native
+
+ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。
+
+引数なし。
+
+出力: text（認識文字列）、count（テキストブロック数）
+
+### コード読取（barcode）
+
+実装状態: native
+
+ML Kitバーコードスキャンを使用。引数なし・固定。
+
+引数なし。
+
+出力: count（読取数）、values（読取値一覧）
+
+### 物体検出（ML Kit）（object-mlkit）
+
+実装状態: native
+
+ML Kitを使用。引数なし・固定。
+
+引数なし。
+
+出力: count（検出数）
+
+### 姿勢検出（ML Kit）（pose-mlkit）
+
+実装状態: native
+
+ML Kitを使用。引数なし・固定。
+
+引数なし。
+
+出力: count（ランドマーク数）
+
+### 顔検出（face）
+
+実装状態: native
+
+ML Kitを使用。引数なし・固定。
+
+引数なし。
+
+出力: count（顔数）
+
+### アナログメーター（analog-meter）
+
+実装状態: native
+
+アナログメーター読み取りユニット。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| centerX | 円の中心X | number |  |  | px |
+| centerY | 円の中心Y | number |  |  | px |
+| radius | 半径 | number |  | 1 | px |
+| innerRadiusRatio | 内半径比 | number | 0.5 | 0〜0.95 |  |
+| startAngleDeg | 始点角度 | number | 135 |  | deg |
+| sweepAngleDeg | 角度の拡張（時計回り正） | number | 270 |  | deg |
+| edgeDirection | エッジ検出方向 | enum | center-dark | all / dark-to-light / light-to-dark / center-dark / center-light |  |
+| edgeThreshold | エッジ強度しきい値 | number | 10 | 0 |  |
+| filterWidth | エッジフィルター幅 | integer | 5 | 1〜51 |  |
+| needleWidthMinDeg | 針幅の最小値 | number | 0.5 | 0 | deg |
+| needleWidthMaxDeg | 針幅の最大値 | number | 10 | 0 | deg |
+| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
+| minAngleDeg | メーター最小値の角度 | number | 135 |  | deg |
+| minValue | メーターの最小値 | number | 0 |  |  |
+| maxAngleDeg | メーター最大値までの回転角度 | number | 270 |  | deg |
+| maxValue | メーターの最大値 | number | 100 |  |  |
+| centerCorrectionDeg | 針中央の角度補正 | number | 0 |  | deg |
+
+出力: value（メーター数値）、angleDeg（針角度、deg）、edgeStrength（エッジ強度）、count（検出数）
+
+### ONNX物体検出（onnx-detection）
+
+実装状態: partial
+
+モデルの読み込み確認まで。前処理・後処理契約はモデル登録時に検証する。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| modelUri | モデルURI | string |  |  |  |
+
+出力: modelLoaded（モデル読込）、inputs（入力名一覧）、outputs（出力名一覧）
+
+### セグメンテーション（onnx-segmentation）
+
+実装状態: partial
+
+モデルの読み込み確認まで。マスク面積判定は未実装。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| modelUri | モデルURI | string |  |  |  |
+
+出力: modelLoaded（モデル読込）、inputs（入力名一覧）、outputs（出力名一覧）
+
+### ONNX分類（onnx-classification）
+
+実装状態: partial
+
+モデルの読み込み確認まで。
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| modelUri | モデルURI | string |  |  |  |
+
+出力: modelLoaded（モデル読込）、inputs（入力名一覧）、outputs（出力名一覧）
+
+## 7. 前処理仕様
+
+### ぼかし（blur）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| ksize_x | ksize_x | integer | 3 | 1〜201 |  |
+| ksize_y | ksize_y | integer | 3 | 1〜201 |  |
+| sigma_x | sigma_x | number | 0 | 0 |  |
+| sigma_y | sigma_y | number | 0 | 0 |  |
+| borderType | borderType | enum | BORDER_REFLECT | BORDER_CONSTANT / BORDER_REPLICATE / BORDER_REFLECT / BORDER_REFLECT101 / BORDER_ISOLATED |  |
+
+### 平滑化差分（smoothed-difference）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| small_ksize_x | small_ksize_x | integer | 3 | 1〜201 |  |
+| small_ksize_y | small_ksize_y | integer | 3 | 1〜201 |  |
+| large_ksize_x | large_ksize_x | integer | 31 | 1〜401 |  |
+| large_ksize_y | large_ksize_y | integer | 31 | 1〜401 |  |
+| offset | offset | number | 128 |  |  |
+| borderType | borderType | enum | BORDER_REFLECT | BORDER_CONSTANT / BORDER_REPLICATE / BORDER_REFLECT / BORDER_REFLECT101 / BORDER_ISOLATED |  |
+
+### 2値化（threshold）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| thresh | thresh | number | 125 | 0〜255 |  |
+| maxval | maxval | number | 255 | 0〜255 |  |
+| type | type | enum | THRESH_BINARY | THRESH_BINARY / THRESH_BINARY_INV / THRESH_TRUNC / THRESH_TOZERO / THRESH_TOZERO_INV / THRESH_OTSU / THRESH_OTSU_INV / THRESH_TRIANGLE |  |
+
+### 適応的2値化（adaptive-threshold）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| maxValue | maxValue | number | 255 | 1〜255 |  |
+| adaptiveMethod | adaptiveMethod | enum | ADAPTIVE_THRESH_MEAN_C | ADAPTIVE_THRESH_MEAN_C / ADAPTIVE_THRESH_GAUSSIAN_C |  |
+| thresholdType | thresholdType | enum | THRESH_BINARY | THRESH_BINARY / THRESH_BINARY_INV |  |
+| blockSize | blockSize | integer | 5 | 3〜255 |  |
+| constSubtractedFromMean | constSubtractedFromMean | number | 10 |  |  |
+
+### 反転（invert）
+
+引数なし。
+
+### コントラスト（contrast）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| factor | 係数alpha | number | 1.2 | 0〜10 |  |
+| beta | オフセットbeta | number | 0 | -255〜255 |  |
+
+### エッジ抽出（edge）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| threshold1 | threshold1 | number | 0 | 0〜255 |  |
+| threshold2 | threshold2 | number | 0 | 0〜255 |  |
+
+### 色抽出（color-extract）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| hue | 色相 | number | 0 | 0〜360 | deg |
+| hueTolerance | 色相許容幅（半幅） | number | 15 | 1〜180 | deg |
+| saturationMin | 彩度下限 | integer | 50 | 0〜255 |  |
+| valueMin | 明度下限 | integer | 50 | 0〜255 |  |
+
+### メディアン（median）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| ksize | ksize | integer | 3 | 1〜51 |  |
+
+### モルフォロジー（morphology）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| operation | operation | enum | MORPH_ERODE | MORPH_ERODE / MORPH_DILATE / MORPH_OPEN / MORPH_CLOSE / MORPH_GRADIENT / MORPH_TOPHAT / MORPH_BLACKHAT |  |
+| shape | shape | enum | MORPH_RECT | MORPH_RECT / MORPH_CROSS / MORPH_ELLIPSE |  |
+| ksize_x | ksize_x | integer | 3 | 1〜201 |  |
+| ksize_y | ksize_y | integer | 3 | 1〜201 |  |
+| iterations | iterations | integer | 1 | 1〜100 |  |
+
+### バイラテラル（bilateral）
+
+| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
+|---|---|---|---|---|---|
+| diameter | diameter | integer | 5 | 0〜50 |  |
+| sigmaColor | sigmaColor | number | 15 | 0 |  |
+| sigmaSpace | sigmaSpace | number | 8 | 0 |  |
+| borderType | borderType | enum | BORDER_REFLECT | BORDER_CONSTANT / BORDER_REPLICATE / BORDER_REFLECT / BORDER_REFLECT101 / BORDER_ISOLATED |  |
+
+## 8. 実装状態と未検証事項
+
+詳細は docs/implementation-audit-20261217.md を参照。
+コードとして存在する割合は約70%、実機で動作確認済みは約25%（2026-12-17時点）。
+残りの大物: 形状マッチング、ONNX前後処理、Axis/ONVIF/画像ファイル/フォルダ撮像、位置補正、トリガー配線。
+レンズ歪み補正は、fast-opencvの公開APIにundistort/remapが無いため未対応（前処理項目から削除済み）。

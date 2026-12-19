@@ -1,0 +1,382 @@
+// Single source of truth for unit kinds, inspection types, parameters and
+// outputs. The JSON Schema in schema/hgp.schema.json is generated from this
+// catalog (scripts/generate-schema.mjs); the settings editor and the import
+// validator read this catalog directly. Keep it truthful: a parameter listed
+// here must actually be read by the engine, otherwise mark it unimplemented.
+export type ParamType = 'number' | 'integer' | 'string' | 'boolean' | 'enum';
+export interface ParamDef {
+  key: string;
+  label: string;
+  type: ParamType;
+  min?: number;
+  max?: number;
+  default?: number | string | boolean;
+  unit?: string;
+  options?: string[];
+  effect: 'processing' | 'control' | 'communication';
+  description?: string;
+}
+export interface OutputDef {
+  key: string;
+  label: string;
+  type: 'number' | 'integer' | 'string' | 'boolean' | 'array' | 'object';
+  unit?: string;
+}
+export interface UnitTypeDef {
+  kind: string;
+  inspectionType?: string;
+  label: string;
+  implemented: 'js' | 'native' | 'partial' | 'unimplemented';
+  note?: string;
+  params: ParamDef[];
+  outputs: OutputDef[];
+}
+
+const num = (key: string, label: string, extra: Partial<ParamDef> = {}): ParamDef => ({
+  key, label, type: 'number', effect: 'processing', ...extra,
+});
+const int = (key: string, label: string, extra: Partial<ParamDef> = {}): ParamDef => ({
+  key, label, type: 'integer', effect: 'processing', ...extra,
+});
+const str = (key: string, label: string, extra: Partial<ParamDef> = {}): ParamDef => ({
+  key, label, type: 'string', effect: 'processing', ...extra,
+});
+const bool = (key: string, label: string, extra: Partial<ParamDef> = {}): ParamDef => ({
+  key, label, type: 'boolean', effect: 'processing', ...extra,
+});
+const en = (key: string, label: string, options: string[], extra: Partial<ParamDef> = {}): ParamDef => ({
+  key, label, type: 'enum', options, effect: 'processing', ...extra,
+});
+const out = (key: string, label: string, type: OutputDef['type'] = 'number', unit?: string): OutputDef => ({
+  key, label, type, unit,
+});
+
+// ONNX params (推測契約・判断待ち, 2026-12-19). Defaults must match
+// resolveOnnxParams in src/core/onnx.ts (a test asserts this). Every param
+// here is read by the inference path; per-type extras are appended by the
+// caller so no ineffective item is listed (classification has no
+// scoreThreshold: it always returns top1 and judgement uses score bounds).
+const onnxCommonParams = (
+  contractOptions: string[],
+  contractDescription: string,
+  sizeDefault: number,
+  extra: ParamDef[],
+): ParamDef[] => [
+  str('modelUri', 'モデルURI', { default: '', description: '端末内のモデルファイル（.onnx）のURI。未指定はエラー' }),
+  en('contract', '出力契約', contractOptions, { default: contractOptions[0], description: contractDescription }),
+  int('inputWidth', 'モデル入力幅', { min: 1, max: 4096, default: sizeDefault, unit: 'px', description: 'ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる' }),
+  int('inputHeight', 'モデル入力高さ', { min: 1, max: 4096, default: sizeDefault, unit: 'px' }),
+  num('meanR', '正規化mean R', { min: -2, max: 2, default: 0.485, description: '(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）' }),
+  num('meanG', '正規化mean G', { min: -2, max: 2, default: 0.456 }),
+  num('meanB', '正規化mean B', { min: -2, max: 2, default: 0.406 }),
+  num('stdR', '正規化std R', { min: 0.0001, max: 10, default: 0.229 }),
+  num('stdG', '正規化std G', { min: 0.0001, max: 10, default: 0.224 }),
+  num('stdB', '正規化std B', { min: 0.0001, max: 10, default: 0.225 }),
+  str('labels', 'クラス名（カンマ区切り）', { default: '', description: '例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示' }),
+  ...extra,
+];
+
+export const INSPECTION_TYPES: UnitTypeDef[] = [
+  {
+    kind: 'inspection', inspectionType: 'gray', label: '濃淡検査', implemented: 'native',
+    params: [],
+    outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'area-color', label: 'エリア＋色', implemented: 'native',
+    note: '濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。',
+    params: [],
+    outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'blob', label: 'ブロブ', implemented: 'native',
+    note: 'connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。',
+    params: [
+      int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
+      bool('invert', '暗ブロブ検出', { default: true, description: 'true: しきい値以下をブロブ、false: しきい値超をブロブ' }),
+      int('minArea', '最小面積', { min: 1, default: 3, unit: 'px' }),
+      int('maxArea', '最大面積（0で無制限）', { min: 0, default: 0, unit: 'px' }),
+    ],
+    outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'geometry', label: '最小矩形・円（内接/外接）', implemented: 'native',
+    note: 'IJTools OCV_BoundingRect/OCV_MinAreaRect/OCV_MinEnclosingCircle準拠で出力は数値+ROI。入力は自動2値化（auto=Otsu、fixed=しきい値）し、edgeMode=laplacianではラプラシアン→絶対値→Otsu。前景の明暗はforegroundで明示（推測しない）。外接円はfast-opencvにminEnclosingCircleが無いため輪郭点列から計算、内接円は距離変換の最大値、内接矩形は輪郭多角形内の最大矩形、内接回転矩形は凸包辺角度候補から最大。rois出力は後段ブロックのROI入力（roiBlockName）で使える。推測実装・判断待ち。',
+    params: [
+      en('shape', '形状', ['bounding-rect', 'min-area-rect', 'enclosing-circle', 'inscribed-rect', 'inscribed-rotated-rect', 'inscribed-circle'], { default: 'bounding-rect', description: 'bounding-rect=最小水平矩形、min-area-rect=最小回転矩形、enclosing-circle=最小外接円、inscribed-*=最大内接' }),
+      en('target', '対象', ['largest', 'all'], { default: 'largest', description: 'largest=最大ブロブのみ、all=全前景ブロブ（面積順）' }),
+      en('thresholdMode', '2値化', ['auto', 'fixed'], { default: 'auto', description: 'auto=Otsu自動、fixed=しきい値固定' }),
+      int('threshold', '2値化しきい値（fixed時）', { min: 0, max: 255, default: 128 }),
+      en('foreground', '前景', ['dark', 'light'], { default: 'dark', description: 'dark=しきい値以下が前景、light=しきい値超が前景' }),
+      en('edgeMode', 'エッジ自動適用', ['none', 'laplacian'], { default: 'none', description: 'laplacian=ラプラシアンでエッジ抽出してから自動2値化（このときforegroundはlight推奨）' }),
+      int('minArea', '最小面積', { min: 1, default: 10, unit: 'px' }),
+    ],
+    outputs: [out('count', '対象数', 'integer'), out('x', '左上X', 'number', 'px'), out('y', '左上Y', 'number', 'px'), out('width', '幅', 'number', 'px'), out('height', '高さ', 'number', 'px'), out('centerX', '中心X', 'number', 'px'), out('centerY', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('radius', '半径（円）', 'number', 'px'), out('area', '面積', 'number', 'px'), out('widths', '幅一覧', 'array'), out('heights', '高さ一覧', 'array'), out('areas', '面積一覧', 'array'), out('radii', '半径一覧', 'array'), out('centerXs', '中心X一覧', 'array'), out('centerYs', '中心Y一覧', 'array'), out('angles', '角度一覧', 'array'), out('rois', 'ROI一覧（後段で使用可）', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'profile', label: 'プロファイル', implemented: 'native',
+    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x' }), int('smoothingWidth', '平滑化幅', { min: 1, max: 101, default: 1, unit: 'px', description: '1で平滑化なし。移動平均の窓幅' })],
+    outputs: [out('edgePosition', 'エッジ位置', 'number', 'px'), out('edgeWidth', 'エッジ幅', 'number', 'px'), out('peak', 'ピーク値'), out('valley', '谷値'), out('mean', '平均'), out('min', '最小'), out('max', '最大'), out('profile', 'プロファイル点列', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'matching-ncc', label: 'NCCマッチング', implemented: 'native',
+    note: 'OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指定が必須。形状マッチングとは別物。',
+    params: [
+      str('templateUri', 'テンプレート画像URI', { default: '' }),
+      en('method', 'method', ['TM_SQDIFF_NORMED', 'TM_CCORR_NORMED', 'TM_CCOEFF_NORMED'], { default: 'TM_CCORR_NORMED', description: 'IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致' }),
+    ],
+    outputs: [out('score', '相関スコア'), out('x', '位置X', 'number', 'px'), out('y', '位置Y', 'number', 'px')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'shape-matching', label: '形状マッチング', implemented: 'native',
+    note: '勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。実機・性能未検証。',
+    params: [
+      str('templateUri', 'テンプレート画像URI', { default: '' }),
+      num('angleStartDeg', '角度探索開始', { min: -360, max: 360, default: -30, unit: 'deg' }),
+      num('angleEndDeg', '角度探索終了', { min: -360, max: 360, default: 30, unit: 'deg' }),
+      num('angleStepDeg', '角度刻み', { min: 0.1, max: 45, default: 2, unit: 'deg' }),
+      num('scaleMin', 'スケール下限', { min: 0.1, max: 4, default: 0.9 }),
+      num('scaleMax', 'スケール上限', { min: 0.1, max: 4, default: 1.1 }),
+      num('scaleStep', 'スケール刻み', { min: 0.01, max: 1, default: 0.1 }),
+      num('gradientThreshold', '勾配強度しきい値', { min: 0, max: 1000, default: 30 }),
+      int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 300 }),
+    ],
+    outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('scale', 'スケール')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'feature-matching', label: '特徴点マッチング（ORB）', implemented: 'native',
+    note: '自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。',
+    params: [str('templateUri', 'テンプレート画像URI', { default: '' }), int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 1000 }), num('ratioThreshold', 'ratio testしきい値', { min: 0, max: 1, default: 0.75 }), num('ransacThreshold', 'RANSAC再投影しきい値', { min: 0, default: 3, unit: 'px' })],
+    outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('matches', '対応点数', 'integer'), out('inliers', 'インライア数', 'integer')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'ocr', label: '文字認識', implemented: 'native',
+    note: 'ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。',
+    params: [],
+    outputs: [out('text', '認識文字列', 'string'), out('count', 'テキストブロック数', 'integer')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'barcode', label: 'コード読取', implemented: 'native',
+    note: 'ML Kitバーコードスキャンを使用。引数なし・固定。',
+    params: [],
+    outputs: [out('count', '読取数', 'integer'), out('values', '読取値一覧', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'object-mlkit', label: '物体検出（ML Kit）', implemented: 'native',
+    note: 'ML Kitを使用。引数なし・固定。',
+    params: [],
+    outputs: [out('count', '検出数', 'integer')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'pose-mlkit', label: '姿勢検出（ML Kit）', implemented: 'native',
+    note: 'ML Kitを使用。引数なし・固定。',
+    params: [],
+    outputs: [out('count', 'ランドマーク数', 'integer')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'face', label: '顔検出', implemented: 'native',
+    note: 'ML Kitを使用。引数なし・固定。',
+    params: [],
+    outputs: [out('count', '顔数', 'integer')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'analog-meter', label: 'アナログメーター', implemented: 'native',
+    note: 'アナログメーター読み取りユニット。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。',
+    params: [
+      num('centerX', '円の中心X', { unit: 'px' }), num('centerY', '円の中心Y', { unit: 'px' }),
+      num('radius', '半径', { min: 1, unit: 'px' }), num('innerRadiusRatio', '内半径比', { min: 0, max: 0.95, default: 0.5 }),
+      num('startAngleDeg', '始点角度', { default: 135, unit: 'deg' }), num('sweepAngleDeg', '角度の拡張（時計回り正）', { default: 270, unit: 'deg' }),
+      en('edgeDirection', 'エッジ検出方向', ['all', 'dark-to-light', 'light-to-dark', 'center-dark', 'center-light'], { default: 'center-dark' }),
+      num('edgeThreshold', 'エッジ強度しきい値', { min: 0, default: 10 }),
+      int('filterWidth', 'エッジフィルター幅', { min: 1, max: 51, default: 5 }),
+      num('needleWidthMinDeg', '針幅の最小値', { min: 0, default: 0.5, unit: 'deg' }), num('needleWidthMaxDeg', '針幅の最大値', { min: 0, default: 10, unit: 'deg' }),
+      num('minAngleDeg', 'メーター最小値の角度', { default: 135, unit: 'deg' }), num('minValue', 'メーターの最小値', { default: 0 }),
+      num('maxAngleDeg', 'メーター最大値までの回転角度', { default: 270, unit: 'deg' }), num('maxValue', 'メーターの最大値', { default: 100 }),
+      num('centerCorrectionDeg', '針中央の角度補正', { default: 0, unit: 'deg' }),
+    ],
+    outputs: [out('value', 'メーター数値'), out('angleDeg', '針角度', 'number', 'deg'), out('edgeStrength', 'エッジ強度'), out('count', '検出数', 'integer')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'native',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    params: onnxCommonParams(
+      ['rf-detr', 'yolox'],
+      'rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力',
+      640,
+      [
+        num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'この値以上の検出だけを返す' }),
+        num('nmsThreshold', 'NMS IoUしきい値', { min: 0, max: 1, default: 0.5, description: 'クラス別NMSで重なりがこの値を超えた低スコア検出を除く' }),
+        int('maxDetections', '最大検出数', { min: 1, max: 10000, default: 100 }),
+      ],
+    ),
+    outputs: [out('count', '検出数', 'integer'), out('bestScore', '最高スコア'), out('bestLabel', '最高スコアのクラス名', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、元画像座標px）', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'native',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    params: onnxCommonParams(
+      ['rf-detr-seg', 'generic'],
+      'rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax',
+      640,
+      [
+        num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでこの値以上のインスタンスだけを返す。genericでは使わない（argmax面積比のため）' }),
+        num('maskThreshold', 'マスクしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでsigmoid(マスクlogit)がこの値以上の画素をマスクとする。genericでは使わない' }),
+      ],
+    ),
+    outputs: [out('count', 'セグメント数', 'integer'), out('bestLabel', '最良セグメントのクラス名', 'string'), out('bestScore', '最良スコア（genericでは最大面積比）'), out('maskAreaRatio', '最良マスク面積比（ROI比）'), out('centroidX', '最良マスク重心X', 'number', 'px'), out('centroidY', '最良マスク重心Y', 'number', 'px'), out('segments', 'セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'native',
+    note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    params: onnxCommonParams(
+      ['generic'],
+      'generic=[1,C]または[C]のlogitsをsoftmax',
+      224,
+      [
+        int('topK', 'topK件数', { min: 1, max: 1000, default: 5, description: 'topK出力に含める上位件数（クラス数で頭打ち）' }),
+      ],
+    ),
+    outputs: [out('label', '分類クラス名', 'string'), out('score', '分類スコア'), out('index', '分類クラス番号', 'integer'), out('topK', '上位一覧（label/score/index）', 'array')],
+  },
+];
+
+export const UNIT_KINDS: UnitTypeDef[] = [
+  {
+    kind: 'capture', label: '撮像', implemented: 'js',
+    note: 'captureUnitIdでシステム登録の撮像ユニットを指定する。',
+    params: [],
+    outputs: [out('frameId', 'フレームID', 'string'), out('sourceId', 'ソースID', 'string'), out('width', '幅', 'integer', 'px'), out('height', '高さ', 'integer', 'px'), out('uri', '画像URI', 'string')],
+  },
+  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px')] },
+  {
+    kind: 'position-correction', label: '位置補正', implemented: 'native',
+    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。',
+    params: [
+      en('method', '方式', ['orb', 'ncc', 'shape'], { default: 'orb', description: 'orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング' }),
+      str('templateUri', 'マスター画像URI（空ならマスター画像名で解決）', { default: '' }),
+      num('referenceX', '基準点X（マスター座標）', { unit: 'px', description: '未設定ならマスター中心' }),
+      num('referenceY', '基準点Y（マスター座標）', { unit: 'px' }),
+      num('minScore', '最小スコア', { min: 0, max: 1, default: 0.3 }),
+      num('maxAngleDeg', '許容回転角', { min: 0, max: 180, default: 45, unit: 'deg' }),
+      num('minScale', '許容スケール下限', { min: 0.1, max: 4, default: 0.5 }),
+      num('maxScale', '許容スケール上限', { min: 0.1, max: 4, default: 2 }),
+      bool('allowFailure', '失敗時も補正なしで継続しOK判定可', { default: false }),
+    ],
+    outputs: [out('dx', '平行移動X', 'number', 'px'), out('dy', '平行移動Y', 'number', 'px'), out('angle', '回転角', 'number', 'deg'), out('scale', 'スケール'), out('score', 'スコア'), out('centerX', '基準点X（実画像）', 'number', 'px'), out('centerY', '基準点Y（実画像）', 'number', 'px')],
+  },
+  {
+    kind: 'logic', label: 'AND/OR判定', implemented: 'js',
+    note: '推測実装・判断待ち。targetBlockNamesで参照した先行ブロックの判定を合成する。複数画像系統の判定合成用。',
+    params: [
+      en('operation', '合成方式', ['and', 'or', 'nand', 'nor', 'majority'], { default: 'and', effect: 'control' }),
+      bool('invert', '結果を反転', { default: false, effect: 'control' }),
+    ],
+    outputs: [out('okCount', 'OK数', 'integer'), out('ngCount', 'NG数', 'integer'), out('total', '対象数', 'integer')],
+  },
+  { kind: 'inspection', label: '検査', implemented: 'js', note: 'inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。', params: [], outputs: [] },
+  {
+    kind: 'switch', label: '分岐', implemented: 'js',
+    note: 'cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。',
+    params: [],
+    outputs: [out('case', '選択ケース', 'string')],
+  },
+  {
+    kind: 'repeat', label: '繰り返し', implemented: 'js',
+    note: 'body配列のユニット列を繰り返す。',
+    params: [
+      int('count', '回数', { min: 0, max: 100000, default: 3, effect: 'control' }),
+      int('maxCount', '最大回数', { min: 0, max: 100000, default: 100, effect: 'control' }),
+      num('timeoutSeconds', 'タイムアウト', { min: 0, default: 60, unit: 's', effect: 'control' }),
+      str('until', '終了条件式', { default: '', effect: 'control', description: '成立したら繰り返しを抜ける式' }),
+    ],
+    outputs: [out('timeout', 'タイムアウト', 'boolean')],
+  },
+  { kind: 'break', label: 'break', implemented: 'js', params: [], outputs: [] },
+  { kind: 'continue', label: 'continue', implemented: 'js', params: [], outputs: [] },
+  {
+    kind: 'wait', label: '手動待機', implemented: 'js',
+    params: [
+      str('message', '表示文', { default: 'ステップ2', effect: 'control' }),
+      num('timeoutSeconds', 'タイムアウト（0で無効）', { min: 0, default: 0, unit: 's', effect: 'control' }),
+      en('timeoutAction', 'タイムアウト時の動作', ['ng-next', 'abort'], { default: 'ng-next', effect: 'control' }),
+    ],
+    outputs: [out('action', '操作', 'string'), out('reason', '理由', 'string')],
+  },
+  {
+    kind: 'arithmetic', label: '四則演算', implemented: 'js',
+    params: [str('expression', '代入式（複数行可）', { default: '', effect: 'control', description: '例: job.NG数 = job.NG数 + 1' })],
+    outputs: [],
+  },
+  {
+    kind: 'job-call', label: 'ジョブ呼出', implemented: 'js',
+    note: 'params.jobNameで呼出先ジョブ名を指定する（旧jobIdも読む）。連鎖時にユニット名衝突をチェックする。',
+    params: [
+      str('jobName', '呼出先ジョブ名', { default: '', effect: 'control' }),
+      int('maxDepth', '深さ上限', { min: 1, max: 100, default: 10, effect: 'control' }),
+    ],
+    outputs: [out('judgement', '呼出先判定', 'string')],
+  },
+  {
+    kind: 'job-end', label: 'ジョブ終了', implemented: 'js',
+    params: [en('judgement', '終了判定', ['OK', 'NG'], { default: 'OK', effect: 'control' })],
+    outputs: [],
+  },
+  {
+    kind: 'communication', label: '通信', implemented: 'js',
+    params: [
+      en('protocol', 'プロトコル', ['http', 'tcp', 'udp', 'mqtt'], { default: 'http', effect: 'communication' }),
+      str('url', 'URL（http/mqtt）', { default: '', effect: 'communication' }),
+      str('host', 'ホスト（tcp/udp）', { default: '', effect: 'communication' }),
+      int('port', 'ポート（tcp/udp）', { min: 1, max: 65535, effect: 'communication' }),
+      str('topic', 'トピック（mqtt）', { default: 'inspection/result', effect: 'communication' }),
+      en('method', 'HTTPメソッド', ['GET', 'POST', 'PUT', 'DELETE'], { default: 'POST', effect: 'communication' }),
+      str('payload', '送信データ', { default: '{}', effect: 'communication' }),
+    ],
+    outputs: [out('sent', '送信完了', 'boolean'), out('status', 'HTTPステータス', 'integer'), out('ok', 'HTTP成功', 'boolean')],
+  },
+  {
+    kind: 'plc', label: 'PLC（三菱MC）', implemented: 'js',
+    params: [
+      en('series', 'シリーズ', ['Q', 'iQ-R'], { default: 'Q', effect: 'communication' }),
+      en('frame', 'フレーム', ['3E-binary', '4E-binary', '3E-ascii', '4E-ascii'], { default: '3E-binary', effect: 'communication', description: '現在は3Eバイナリのみ実装' }),
+      str('host', 'ホスト', { default: '192.168.0.10', effect: 'communication' }),
+      int('port', 'ポート', { min: 1, max: 65535, default: 5000, effect: 'communication' }),
+      str('device', 'デバイス', { default: 'D', effect: 'communication' }),
+      int('address', 'アドレス', { min: 0, default: 100, effect: 'communication' }),
+      en('operation', '操作', ['read', 'write'], { default: 'read', effect: 'communication' }),
+      int('count', '点数', { min: 1, max: 960, default: 1, effect: 'communication' }),
+      int('value', '書込値', { default: 0, effect: 'communication' }),
+    ],
+    outputs: [out('endCode', '終了コード', 'integer'), out('values', '読出値一覧', 'array')],
+  },
+];
+
+// Preprocess parameter keys, choices and defaults follow the IJToolsUsingOpenCV
+// dialogs (OCV_GaussianBlur, OCUtil_BluredImageDiff, OCV_Threshold,
+// OCV_AdaptiveThreshold, OCV_Canny, OCV_MedianBlur, OCV_MorphologyEx,
+// OCV_BilateralFilter) so settings transfer between the two tools.
+const BORDER_TYPES = ['BORDER_CONSTANT', 'BORDER_REPLICATE', 'BORDER_REFLECT', 'BORDER_REFLECT101', 'BORDER_ISOLATED'];
+export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[] }[] = [
+  { type: 'blur', label: 'ぼかし', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3, description: '奇数化する' }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3, description: '奇数化する' }), num('sigma_x', 'sigma_x', { min: 0, default: 0 }), num('sigma_y', 'sigma_y', { min: 0, default: 0 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
+  { type: 'smoothed-difference', label: '平滑化差分', params: [int('small_ksize_x', 'small_ksize_x', { min: 1, max: 201, default: 3 }), int('small_ksize_y', 'small_ksize_y', { min: 1, max: 201, default: 3 }), int('large_ksize_x', 'large_ksize_x', { min: 1, max: 401, default: 31 }), int('large_ksize_y', 'large_ksize_y', { min: 1, max: 401, default: 31 }), num('offset', 'offset', { default: 128 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
+  { type: 'threshold', label: '2値化', params: [num('thresh', 'thresh', { min: 0, max: 255, default: 125 }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV', 'THRESH_TRUNC', 'THRESH_TOZERO', 'THRESH_TOZERO_INV', 'THRESH_OTSU', 'THRESH_OTSU_INV', 'THRESH_TRIANGLE'], { default: 'THRESH_BINARY', description: 'otsu/triangleではthreshは自動決定' })] },
+  { type: 'adaptive-threshold', label: '適応的2値化', params: [num('maxValue', 'maxValue', { min: 1, max: 255, default: 255 }), en('adaptiveMethod', 'adaptiveMethod', ['ADAPTIVE_THRESH_MEAN_C', 'ADAPTIVE_THRESH_GAUSSIAN_C'], { default: 'ADAPTIVE_THRESH_MEAN_C' }), en('thresholdType', 'thresholdType', ['THRESH_BINARY', 'THRESH_BINARY_INV'], { default: 'THRESH_BINARY' }), int('blockSize', 'blockSize', { min: 3, max: 255, default: 5, description: '奇数。偶数指定時は+1する' }), num('constSubtractedFromMean', 'constSubtractedFromMean', { default: 10 })] },
+  { type: 'invert', label: '反転', params: [] },
+  { type: 'contrast', label: 'コントラスト', params: [num('factor', '係数alpha', { min: 0, max: 10, default: 1.2 }), num('beta', 'オフセットbeta', { min: -255, max: 255, default: 0 })] },
+  { type: 'edge', label: 'エッジ抽出', params: [num('threshold1', 'threshold1', { min: 0, max: 255, default: 0 }), num('threshold2', 'threshold2', { min: 0, max: 255, default: 0 })] }, // fast-opencv CannyはapertureSize/L2gradientを受けないため引数化しない
+  { type: 'color-extract', label: '色抽出', params: [num('hue', '色相', { min: 0, max: 360, default: 0, unit: 'deg' }), num('hueTolerance', '色相許容幅（半幅）', { min: 1, max: 180, default: 15, unit: 'deg' }), int('saturationMin', '彩度下限', { min: 0, max: 255, default: 50 }), int('valueMin', '明度下限', { min: 0, max: 255, default: 50 })] },
+  { type: 'median', label: 'メディアン', params: [int('ksize', 'ksize', { min: 1, max: 51, default: 3, description: '奇数化する' })] },
+  { type: 'morphology', label: 'モルフォロジー', params: [en('operation', 'operation', ['MORPH_ERODE', 'MORPH_DILATE', 'MORPH_OPEN', 'MORPH_CLOSE', 'MORPH_GRADIENT', 'MORPH_TOPHAT', 'MORPH_BLACKHAT'], { default: 'MORPH_ERODE' }), en('shape', 'shape', ['MORPH_RECT', 'MORPH_CROSS', 'MORPH_ELLIPSE'], { default: 'MORPH_RECT' }), int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), int('iterations', 'iterations', { min: 1, max: 100, default: 1 })] },
+  { type: 'range-threshold', label: '範囲2値化', params: [num('min', '範囲下限', { min: 0, max: 255, default: 0 }), num('max', '範囲上限', { min: 0, max: 255, default: 128 }), num('insideValue', '範囲内の値', { min: 0, max: 255, default: 255 }), num('outsideValue', '範囲外の値', { min: 0, max: 255, default: 0 })] },
+  { type: 'min-filter', label: '最小値フィルター（収縮）', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), int('iterations', 'iterations', { min: 1, max: 100, default: 1 })] },
+  { type: 'max-filter', label: '最大値フィルター（膨張）', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), int('iterations', 'iterations', { min: 1, max: 100, default: 1 })] },
+  { type: 'bilateral', label: 'バイラテラル', params: [int('diameter', 'diameter', { min: 0, max: 50, default: 5 }), num('sigmaColor', 'sigmaColor', { min: 0, default: 15 }), num('sigmaSpace', 'sigmaSpace', { min: 0, default: 8 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
+];
+
+export function findUnitType(kind: string, inspectionType?: string): UnitTypeDef | null {
+  if (kind === 'inspection') return INSPECTION_TYPES.find((t) => t.inspectionType === inspectionType) ?? null;
+  return UNIT_KINDS.find((t) => t.kind === kind) ?? null;
+}
+
+// Legacy judgement params read by older jobs. New jobs use the judgement list.
+export const LEGACY_JUDGEMENT_PARAMS = ['minMean', 'maxMean', 'minCount', 'minScore', 'allowPositionCorrectionFailure'];

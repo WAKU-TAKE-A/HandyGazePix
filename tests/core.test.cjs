@@ -6,8 +6,345 @@ const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
 const {runsToCsv}=require('../.test-build/log.js');
 const {buildMcRead,parseMcResponse}=require('../.test-build/plc.js');
 test('expression',()=>{const e=new ExpressionEvaluator(n=>({'job.NG数':2,'検査.判定':'OK'})[n]);assert.equal(e.evaluate('job.NG数 + 3 * 4'),14);assert.equal(e.evaluate('検査.判定 = OK'),true)});
-test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{smallRadius:1,largeRadius:5,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
-test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJob();job.units=job.units.filter(u=>u.kind!=='wait');const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});const r=await engine.run(job.id,true);assert.equal(r.judgement,'OK');assert.match(runsToCsv([r]),/濃淡検査\.判定/)});
+test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
+test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJob();job.units=job.units.filter(u=>u.kind!=='wait');const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});const r=await engine.run(job.id,true);assert.equal(r.judgement,'OK');assert.match(runsToCsv([r]),/濃淡検査001\.判定/)});
 test('mc protocol',()=>{assert.equal(buildMcRead('Q','D',100,1)[0],0x50);assert.deepEqual(parseMcResponse(new Uint8Array([0xd0,0,0,255,255,3,0,4,0,0,0,34,0])).values,[34])});
 const {FolderCursor}=require('../.test-build/folder.js');
 test('folder cursor session reset',()=>{const c=new FolderCursor();const files=[{path:'b.jpg',size:1,modified:2},{path:'a.jpg',size:1,modified:1}];c.beginSession(files);assert.equal(c.next(files).path,'a.jpg');assert.equal(c.next(files).path,'b.jpg');assert.equal(c.next(files),null);c.beginSession(files);assert.equal(c.next(files).path,'a.jpg')});
+const {DEBUG_LOG_MAX_FILE_BYTES,DEBUG_LOG_GENERATIONS,debugLogFileName,shouldRotateDebugLog,formatDebugRecord,normalizeDebugLogConfig}=require('../.test-build/debugLog.js');
+test('debug log rotation policy',()=>{
+  assert.equal(DEBUG_LOG_MAX_FILE_BYTES,200*1024);
+  assert.equal(DEBUG_LOG_GENERATIONS,50);
+  assert.equal(debugLogFileName(0),'app.log');
+  assert.equal(debugLogFileName(9),'app.9.log');
+  assert.equal(shouldRotateDebugLog(0,10),false);
+  assert.equal(shouldRotateDebugLog(DEBUG_LOG_MAX_FILE_BYTES-5,5),false);
+  assert.equal(shouldRotateDebugLog(DEBUG_LOG_MAX_FILE_BYTES-5,6),true);
+});
+test('debug log record format and redaction',()=>{
+  const line=formatDebugRecord({ts:'2026-12-17T00:00:00.000Z',session:'s1',level:'info',category:'native',message:'load_start:opencv',data:{password:'x',nested:{token:'y'},ok:1}});
+  const rec=JSON.parse(line);
+  assert.equal(rec.category,'native');
+  assert.equal(rec.data.password,'[redacted]');
+  assert.equal(rec.data.nested.token,'[redacted]');
+  assert.equal(rec.data.ok,1);
+  const big=formatDebugRecord({ts:'t',session:'s',level:'error',category:'job',message:'m'.repeat(20000),data:{blob:'x'.repeat(20000)}});
+  assert.ok(Buffer.byteLength(big)<=8192+1);
+  JSON.parse(big);
+});
+
+test('debug log config normalization',()=>{
+  assert.deepEqual(normalizeDebugLogConfig(null),{maxFileBytes:200*1024,generations:50});
+  assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:1024,generations:0}),{maxFileBytes:64*1024,generations:1});
+  assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:999*1024*1024,generations:999}),{maxFileBytes:16*1024*1024,generations:50});
+  assert.deepEqual(normalizeDebugLogConfig({maxFileBytes:512*1024,generations:3}),{maxFileBytes:512*1024,generations:3});
+});
+const {validateJob,validatePackage,isValidName}=require('../.test-build/validate.js');
+const {makePackage,exportPackage,importPackage,reassignIds,uniqueJobName}=require('../.test-build/package.js');
+const {defaultSystem:defSys,defaultJob:defJob}=require('../.test-build/defaults.js');
+test('default job and system validate clean',()=>{
+  const r=validateJob(defJob(),{system:defSys(),jobs:[defJob()]});
+  assert.deepEqual(r.errors,[]);
+});
+test('validation: unknown key warns, range and duplicate name error',()=>{
+  const job=defJob();
+  job.units.find(u=>u.inspectionType==='blob').params={threshold:300,unknownKey:1};
+  job.units.push({...job.units[1]});
+  const r=validateJob(job,{system:defSys(),jobs:[job]});
+  assert.ok(r.warnings.some(w=>w.code==='unknown-key'));
+  assert.ok(r.errors.some(e=>/しきい値/.test(e.message)));
+  assert.ok(r.errors.some(e=>e.code==='duplicate-name'));
+});
+test('name rules',()=>{
+  assert.equal(isValidName('濃淡検査_1'),true);
+  assert.equal(isValidName('USB Web'),false);
+  assert.equal(isValidName('ＵＳＢ'),false);
+  assert.equal(isValidName('ｶﾀｶﾅ'),false);
+  assert.equal(isValidName('a-b'),false);
+});
+test('judgement list and expression',async()=>{
+  const system=defSys();const job=defJob();job.units=job.units.filter(u=>u.kind!=='wait');
+  job.units.find(u=>u.inspectionType==='blob').judgement=[{output:'count',min:99}];
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'NG');
+  assert.ok(JSON.stringify(r.units.find(u=>u.unitName.includes('ブロブ')).outputs.judgementReasons).includes('count'));
+});
+test('package roundtrip and id reassignment rewrites references',()=>{
+  const pkg=makePackage('job',defJob());
+  const back=importPackage(exportPackage(pkg));
+  assert.equal(back.format,'handygazepix');
+  assert.equal(back.schemaVersion,2);
+  const copy=reassignIds(defJob());
+  assert.notEqual(copy.id,defJob().id);
+  assert.equal(uniqueJobName('外観検査',['外観検査','外観検査_2']),'外観検査_3');
+  const vr=validatePackage(pkg,{system:defSys(),jobs:[]});
+  assert.deepEqual(vr.errors,[]);
+});
+test('job-call chain collision is an error',async()=>{
+  const system=defSys();
+  const inner={id:'job-inner',name:'内側ジョブ',version:1,imageSave:'none',finalJudgementExpression:'true',variables:[],units:[{id:'u1',name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[]}]};
+  const outer=defJob();outer.units=[{id:'u-call',name:'呼出',kind:'job-call',params:{jobName:'内側ジョブ'}},{id:'u-gray2',name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[]}];
+  outer.finalJudgementExpression='true';
+  const vr=validateJob(outer,{system,jobs:[outer,inner]});
+  assert.ok(vr.errors.some(e=>e.code==='chain-collision'));
+});
+const {pointInRoi,roiPixels}=require('../.test-build/image.js');
+test('roi shapes: rotated rect, freehand polygon, line',()=>{
+  const rr={id:'r',name:'R',shape:'rotated-rect',x:40,y:90,width:100,height:20,angle:90,maskMode:'inside'};
+  assert.equal(pointInRoi(90,50,rr),true);   // rotated: long axis vertical
+  assert.equal(pointInRoi(140,100,rr),false);
+  const free={id:'f',name:'F',shape:'free',x:0,y:0,width:100,height:100,points:[{x:10,y:10},{x:90,y:10},{x:90,y:90},{x:10,y:90}],maskMode:'inside'};
+  assert.equal(pointInRoi(50,50,free),true);
+  assert.equal(pointInRoi(5,5,free),false);
+  const line={id:'l',name:'L',shape:'line',x:0,y:0,width:100,height:100,points:[{x:10,y:50},{x:90,y:50}],lineWidth:6,maskMode:'inside'};
+  assert.equal(pointInRoi(50,52,line),true);
+  assert.equal(pointInRoi(50,60,line),false);
+  const im={width:200,height:200,data:new Uint8ClampedArray(200*200*4)};
+  assert.ok(roiPixels(im,rr).length>1000);
+});
+
+const {formatLocalIso}=require('../.test-build/debugLog.js');
+test('log timestamp is local time with offset',()=>{
+  const s=formatLocalIso(new Date(2026,11,17,11,26,20,123));
+  assert.match(s,/^2026-12-17T11:26:20\.123[+-]\d{2}:\d{2}$/);
+  assert.equal(Date.parse(s),new Date(2026,11,17,11,26,20,123).getTime());
+});
+const {downscaleRaster}=require('../.test-build/image.js');
+test('downscaleRaster caps huge rasters',()=>{
+  const big={width:4032,height:3024,data:new Uint8ClampedArray(4032*3024*4)};
+  const small=downscaleRaster(big);
+  assert.equal(Math.max(small.width,small.height),1280);
+  const tiny={width:320,height:240,data:new Uint8ClampedArray(320*240*4)};
+  assert.equal(downscaleRaster(tiny),tiny);
+});
+
+test('captureBlockName must reference an earlier capture/preprocess block',()=>{
+  const job=defJob();
+  // reference to a non-image block
+  job.units[1].captureBlockName=job.units[2].name;
+  let r=validateJob(job,{system:defSys(),jobs:[job]});
+  assert.ok(r.errors.some(e=>/撮像／前処理／位置補正ブロックではありません/.test(e.message)));
+  // forward reference: move capture after the inspection
+  const job2=defJob();
+  const cap=job2.units.shift(); job2.units.push(cap);
+  r=validateJob(job2,{system:defSys(),jobs:[job2]});
+  assert.ok(r.errors.some(e=>/より後にあります/.test(e.message)));
+  // indirect preprocess cycle
+  const job3=defJob();
+  job3.units.splice(1,0,
+    {id:'p1',name:'前処理001',kind:'preprocess',captureBlockName:'前処理002',preprocess:[]},
+    {id:'p2',name:'前処理002',kind:'preprocess',captureBlockName:'前処理001',preprocess:[]});
+  r=validateJob(job3,{system:defSys(),jobs:[job3]});
+  assert.ok(r.errors.some(e=>/循環/.test(e.message)));
+});
+
+const {classifyCorrection,transformRoi,applySimilarity}=require('../.test-build/positionCorrection.js');
+test('position correction transform and failure classification',()=>{
+  const t={dx:10,dy:20,angleDeg:90,scale:2,referenceX:100,referenceY:100,centerX:110,centerY:120,score:0.9};
+  assert.deepEqual(applySimilarity(t,110,100),{x:110,y:140});
+  const roi=transformRoi({id:'r',name:'R',shape:'rect',x:90,y:90,width:20,height:10,maskMode:'inside'},t);
+  assert.equal(roi.width,40); assert.equal(roi.angle,90);
+  assert.equal(classifyCorrection({score:0.1,centerX:0,centerY:0},{x:0,y:0}).failure,'基準未検出');
+  assert.equal(classifyCorrection({score:0.9,centerX:0,centerY:0,matches:2},{x:0,y:0}).failure,'座標不足');
+  assert.equal(classifyCorrection({score:0.9,centerX:0,centerY:0,angleDeg:80},{x:0,y:0}).failure,'変換異常');
+  assert.equal(classifyCorrection({score:0.9,centerX:5,centerY:6},{x:0,y:0}).ok,true);
+});
+test('logic block AND/OR synthesis',async()=>{
+  const system=defSys();const job=defJob();job.units=job.units.filter(u=>u.kind!=='wait');
+  job.units.push({id:'u-logic',name:'AND判定001',kind:'logic',targetBlockNames:['濃淡検査001','ブロブ検査001'],params:{operation:'and'}});
+  job.finalJudgementExpression='AND判定001.判定 = OK';
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK');
+  const logic=r.units.find(u=>u.unitName==='AND判定001');
+  assert.equal(logic.outputs.okCount,2);
+  const vr=validateJob(job,{system,jobs:[job]});
+  assert.deepEqual(vr.errors,[]);
+});
+test('validate: logic reference and plaintext password rejected',()=>{
+  const job=defJob();
+  job.units.push({id:'u-logic',name:'AND判定001',kind:'logic',targetBlockNames:['存在しない'],params:{operation:'and'}});
+  const r=validateJob(job,{system:defSys(),jobs:[job]});
+  assert.ok(r.errors.some(e=>/対象ブロック/.test(e.message)));
+  const {validateSystem}=require('../.test-build/validate.js');
+  const sys=defSys();sys.sources.push({id:'s1',name:'カメラ001',kind:'axis-vapix',uri:'http://192.168.0.10',password:'secret',capabilities:[]});
+  const sr=validateSystem(sys);
+  assert.ok(sr.errors.some(e=>/平文/.test(e.message)));
+});
+
+const {resolveOnnxParams,buildInputTensor,decodeDetection,decodeClassification,decodeSegmentation}=require('../.test-build/onnx.js');
+const sigmoid=x=>1/(1+Math.exp(-x));
+const approx=(actual,expected)=>actual.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<1e-4,`${v} != ${expected[i]}`));
+test('onnx rf-detr detection: synthetic tensor truth recovery + NMS',()=>{
+  const params=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx',labels:'cat,dog'});
+  assert.equal(params.contract,'rf-detr');
+  const outputs={
+    pred_logits:{dims:[1,4,2],data:new Float32Array([
+      2,-2,   // q0 cat, sigmoid(2)=0.8808
+      1.5,-2, // q1 cat duplicate box, NMS-suppressed
+      -2,3,   // q2 dog, sigmoid(3)=0.9526
+      -3,-3,  // q3 below threshold
+    ])},
+    pred_boxes:{dims:[1,4,4],data:new Float32Array([
+      0.5,0.5,0.2,0.4,
+      0.51,0.5,0.2,0.4,
+      0.1,0.1,0.1,0.1,
+      0.9,0.9,0.1,0.1,
+    ])},
+  };
+  const geo={sourceWidth:1000,sourceHeight:500,offsetX:100,offsetY:50,inputWidth:640,inputHeight:640};
+  const r=decodeDetection(outputs,params,geo);
+  assert.equal(r.count,2);
+  assert.equal(r.bestLabel,'dog');
+  assert.ok(Math.abs(r.bestScore-sigmoid(3))<1e-6);
+  const dog=r.detections[0],cat=r.detections[1];
+  approx([dog.x,dog.y,dog.width,dog.height],[150,75,100,50]);
+  approx([cat.x,cat.y,cat.width,cat.height],[500,200,200,200]);
+  assert.ok(Math.abs(cat.score-sigmoid(2))<1e-6);
+  // No labels -> class number display.
+  const noLabels=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx'});
+  assert.equal(decodeDetection(outputs,noLabels,geo).bestLabel,'1');
+});
+test('onnx yolox detection: objectness*class and input-pixel scaling',()=>{
+  const params=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx',contract:'yolox',labels:'a,b',meanR:0,meanG:0,meanB:0,stdR:1,stdG:1,stdB:1});
+  const outputs={output:{dims:[1,2,7],data:new Float32Array([
+    320,320,128,64,0.9,0.8,0.1, // score 0.72 class a
+    100,100,50,50,0.4,0.9,0.9,  // score 0.36 below threshold
+  ])}};
+  const geo={sourceWidth:1280,sourceHeight:720,offsetX:0,offsetY:0,inputWidth:640,inputHeight:640};
+  const r=decodeDetection(outputs,params,geo);
+  assert.equal(r.count,1);
+  assert.equal(r.bestLabel,'a');
+  assert.ok(Math.abs(r.bestScore-0.72)<1e-6);
+  approx([r.detections[0].x,r.detections[0].y,r.detections[0].width,r.detections[0].height],[512,324,256,72]);
+});
+test('onnx classification: softmax top1/topK',()=>{
+  const params=resolveOnnxParams('onnx-classification',{modelUri:'file:///m.onnx',labels:'x,y,z',topK:2});
+  assert.equal(params.inputWidth,224);
+  const r=decodeClassification({logits:{dims:[1,3],data:new Float32Array([1,2,3])}},params);
+  const expected=Math.exp(3)/(Math.exp(1)+Math.exp(2)+Math.exp(3));
+  assert.equal(r.label,'z'); assert.equal(r.index,2);
+  assert.ok(Math.abs(r.score-expected)<1e-6);
+  assert.equal(r.topK.length,2); assert.equal(r.topK[1].label,'y');
+  // [C] shape is also accepted.
+  const r2=decodeClassification({out:{dims:[3],data:new Float32Array([3,2,1])}},params);
+  assert.equal(r2.label,'x');
+});
+test('onnx segmentation: rf-detr-seg mask area/centroid and generic argmax',()=>{
+  const geo={sourceWidth:200,sourceHeight:100,offsetX:10,offsetY:20,inputWidth:640,inputHeight:640};
+  const params=resolveOnnxParams('onnx-segmentation',{modelUri:'file:///m.onnx',labels:'defect'});
+  const r=decodeSegmentation({
+    pred_logits:{dims:[1,1,1],data:new Float32Array([2])},
+    pred_boxes:{dims:[1,1,4],data:new Float32Array([0.5,0.5,0.5,0.5])},
+    pred_masks:{dims:[1,1,2,2],data:new Float32Array([2,-2,-2,2])},
+  },params,geo);
+  assert.equal(r.count,1);
+  assert.equal(r.bestLabel,'defect');
+  assert.equal(r.maskAreaRatio,0.5);
+  assert.deepEqual([r.centroidX,r.centroidY],[110,70]); // mask centre of the crop
+  const generic=resolveOnnxParams('onnx-segmentation',{modelUri:'file:///m.onnx',contract:'generic',labels:'bg,fg'});
+  const g=decodeSegmentation({
+    output:{dims:[1,2,2,2],data:new Float32Array([5,5,5,-5, -5,-5,-5,5])},
+  },generic,geo);
+  assert.equal(g.count,2);
+  assert.equal(g.bestLabel,'bg');
+  assert.equal(g.maskAreaRatio,0.75);
+  assert.equal(g.bestScore,0.75); // generic: bestScore is the largest area ratio
+  assert.equal(g.segments[1].label,'fg');
+  assert.equal(g.segments[1].maskAreaRatio,0.25);
+});
+test('onnx shape mismatch is a reasoned error with expected/actual shapes',()=>{
+  const geo={sourceWidth:100,sourceHeight:100,offsetX:0,offsetY:0,inputWidth:640,inputHeight:640};
+  const det=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx'});
+  assert.throws(
+    ()=>decodeDetection({pred_logits:{dims:[1,3,2],data:new Float32Array(6)},pred_boxes:{dims:[1,3,5],data:new Float32Array(15)}},det,geo),
+    /期待 pred_logits \[1,Q,C\] \+ pred_boxes \[1,Q,4\]、実際 pred_logits=\[1, 3, 2\], pred_boxes=\[1, 3, 5\]/);
+  const yolox=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx',contract:'yolox'});
+  assert.throws(
+    ()=>decodeDetection({output:{dims:[1,10,4],data:new Float32Array(40)}},yolox,geo),
+    /期待 \[1,N,5\+C\]/);
+  const cls=resolveOnnxParams('onnx-classification',{modelUri:'file:///m.onnx'});
+  assert.throws(
+    ()=>decodeClassification({logits:{dims:[2,3],data:new Float32Array(6)}},cls),
+    /期待 \[1,C\] または \[C\]、実際 logits=\[2, 3\]/);
+  const seg=resolveOnnxParams('onnx-segmentation',{modelUri:'file:///m.onnx'});
+  assert.throws(
+    ()=>decodeSegmentation({pred_logits:{dims:[1,1,1],data:new Float32Array([0])}},seg,geo),
+    /pred_masks \[1,Q,H,W\]/);
+});
+test('onnx params: defaults match catalog, invalid values error',()=>{
+  const {INSPECTION_TYPES}=require('../.test-build/unitCatalog.js');
+  for(const type of ['onnx-detection','onnx-classification','onnx-segmentation']){
+    const def=INSPECTION_TYPES.find(t=>t.inspectionType===type);
+    assert.equal(def.implemented,'native');
+    const params=resolveOnnxParams(type,{modelUri:'file:///m.onnx'});
+    for(const pd of def.params){
+      if(pd.default===undefined||pd.key==='modelUri')continue;
+      const resolved={contract:params.contract,inputWidth:params.inputWidth,inputHeight:params.inputHeight,
+        meanR:params.mean[0],meanG:params.mean[1],meanB:params.mean[2],
+        stdR:params.std[0],stdG:params.std[1],stdB:params.std[2],labels:params.labels.join(','),
+        scoreThreshold:params.scoreThreshold,nmsThreshold:params.nmsThreshold,
+        maxDetections:params.maxDetections,maskThreshold:params.maskThreshold,topK:params.topK}[pd.key];
+      assert.equal(resolved,pd.default,`${type}.${pd.key} default drift`);
+    }
+  }
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{}),/モデルURIが未指定/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',contract:'generic'}),/使えません/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',stdR:0}),/stdR は正の数/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',scoreThreshold:2}),/0〜1/);
+});
+test('onnx input tensor: NCHW normalization on model-size data',()=>{
+  // 2x1 RGBA: red pixel, green pixel.
+  const rgba=new Uint8ClampedArray([255,0,0,255, 0,255,0,255]);
+  const t=buildInputTensor(rgba,2,1,[0,0,0],[1,1,1]);
+  assert.deepEqual([...t],[1,0, 0,1, 0,0]); // R plane, G plane, B plane
+  const t2=buildInputTensor(rgba,2,1,[0.5,0.5,0.5],[0.5,0.5,0.5]);
+  assert.deepEqual([...t2],[1,-1, -1,1, -1,-1]);
+  assert.throws(()=>buildInputTensor(new Uint8ClampedArray(4),2,1,[0,0,0],[1,1,1]),/不足/);
+});
+const {judgeCondition,parseSelector}=require('../.test-build/arrayJudgement.js');
+const {boundingRect,minAreaRect,minEnclosingCircle,inscribedRect,inscribedRotatedRect}=require('../.test-build/geometry.js');
+const {geometrySim}=require('../.test-build/image.js');
+test('array judgement selectors and aggregates',()=>{
+  const o={widths:[10,20,30,40],rois:[{width:5},{width:15}],empty:[]};
+  assert.equal(judgeCondition(o,{output:'widths[0]',min:5,max:15}),null);
+  assert.ok(judgeCondition(o,{output:'widths[9]',min:0}));
+  assert.equal(judgeCondition(o,{output:'widths[*]',min:10,max:40}),null);
+  assert.ok(judgeCondition(o,{output:'widths[1:3]',max:25}));
+  assert.equal(judgeCondition(o,{output:'widths[:2]',max:20}),null);
+  assert.equal(judgeCondition(o,{output:'widths[2:]',min:30}),null);
+  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'any',min:35}),null);
+  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'mean',min:25,max:25}),null);
+  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'count',min:4,max:4}),null);
+  assert.equal(judgeCondition(o,{output:'empty[*]',aggregate:'count',max:0}),null);
+  assert.ok(judgeCondition(o,{output:'empty[*]',min:0}));
+  assert.equal(judgeCondition(o,{output:'rois[*].width',min:5,max:15}),null);
+  assert.equal(parseSelector('widths[1:5]').slice.end,5);
+});
+test('expression array slices and aggregates',()=>{
+  const e=new ExpressionEvaluator(n=>({'検査.widths':[10,20,30,40],'検査.rois':[{width:5},{width:15}]})[n]);
+  assert.equal(e.evaluate('検査.widths[0] = 10'),true);
+  assert.equal(e.evaluate('検査.widths[*] >= 10'),true);
+  assert.equal(e.evaluate('検査.widths[1:3] <= 30'),true);
+  assert.equal(e.evaluate('count(検査.widths[:2]) = 2'),true);
+  assert.equal(e.evaluate('mean(検査.widths[2:]) = 35'),true);
+  assert.equal(e.evaluate('max(検査.rois[*].width) = 15'),true);
+  assert.throws(()=>e.evaluate('検査.widths[9] = 1'));
+});
+test('geometry shapes',()=>{
+  const square=[{x:0,y:0},{x:10,y:0},{x:10,y:10},{x:0,y:10}];
+  assert.equal(boundingRect(square).width,11);
+  assert.ok(Math.abs(minEnclosingCircle(square).radius-Math.hypot(5,5))<0.01);
+  assert.ok(inscribedRect(square).area>=99);
+  assert.ok(inscribedRotatedRect(square).area>=99);
+  const tri=[{x:0,y:0},{x:20,y:0},{x:0,y:20}];
+  assert.ok(inscribedRect(tri).area>90&&inscribedRect(tri).area<=110);
+  assert.ok(minAreaRect(square).area<=130);
+});
+test('geometry simulation produces rois',()=>{
+  const r=geometrySim({name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'auto',foreground:'dark',minArea:10}},demoRaster());
+  assert.ok(r.count>=1);assert.ok(Array.isArray(r.rois));assert.ok(r.rois[0].width>0);
+  const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:100,foreground:'dark',minArea:10}},demoRaster());
+  assert.ok(c.radius>0);
+});

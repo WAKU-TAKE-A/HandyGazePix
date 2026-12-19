@@ -1,0 +1,387 @@
+import { ExpressionEvaluator } from './expression';
+import { parseSelector, AGGREGATES } from './arrayJudgement';
+import type { FlowUnit, Job, SystemDef } from './types';
+import { LEGACY_JUDGEMENT_PARAMS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
+
+// Import validation rules (decided 2026-12-17):
+// - unknown keys: warning, still imported
+// - type/range violations and broken references: error, import stops
+// - unit names: unique within one job, half-width alphanumerics / Japanese /
+//   underscore only; duplicates across jobs are fine, job-call chains are
+//   checked for collisions.
+export interface ValidationIssue {
+  level: 'error' | 'warning';
+  path: string;
+  message: string;
+  code?: string;
+}
+export interface ValidationResult {
+  errors: ValidationIssue[];
+  warnings: ValidationIssue[];
+  needsReassign: ValidationIssue[];
+}
+export interface ValidationContext {
+  system?: SystemDef | null;
+  jobs?: Job[];
+}
+
+export const NAME_PATTERN = /^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$/;
+
+export function isValidName(name: unknown): name is string {
+  return typeof name === 'string' && NAME_PATTERN.test(name);
+}
+
+export function collectUnits(units: FlowUnit[] | undefined): FlowUnit[] {
+  const out: FlowUnit[] = [];
+  for (const u of units ?? []) {
+    out.push(u);
+    for (const c of u.cases ?? []) out.push(...collectUnits(c.units));
+    if (u.body) out.push(...collectUnits(u.body));
+  }
+  return out;
+}
+
+export function collectUnitNames(job: Job): Set<string> {
+  return new Set(collectUnits(job.units).map((u) => u.name));
+}
+
+class Collector {
+  errors: ValidationIssue[] = [];
+  warnings: ValidationIssue[] = [];
+  needsReassign: ValidationIssue[] = [];
+  error(path: string, message: string, code?: string) {
+    this.errors.push({ level: 'error', path, message, code });
+  }
+  warn(path: string, message: string, code?: string) {
+    this.warnings.push({ level: 'warning', path, message, code });
+  }
+  reassign(path: string, message: string) {
+    this.needsReassign.push({ level: 'warning', path, message, code: 'needs-reassign' });
+  }
+  result(): ValidationResult {
+    return { errors: this.errors, warnings: this.warnings, needsReassign: this.needsReassign };
+  }
+}
+
+function checkParams(c: Collector, path: string, params: Record<string, unknown> | undefined, defs: ParamDef[], allowLegacy: boolean) {
+  if (params === undefined) return;
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) {
+    c.error(path, 'paramsはオブジェクトでなければなりません');
+    return;
+  }
+  const known = new Map(defs.map((d) => [d.key, d]));
+  for (const [key, value] of Object.entries(params)) {
+    const def = known.get(key);
+    if (!def) {
+      if (allowLegacy && LEGACY_JUDGEMENT_PARAMS.includes(key)) {
+        c.warn(`${path}.${key}`, '旧形式の判定パラメータです。judgementリストへの移行を推奨します', 'legacy-param');
+      } else if (key === 'jobId') {
+        c.warn(`${path}.${key}`, '旧形式の参照です。jobNameへの移行を推奨します', 'legacy-param');
+      } else {
+        c.warn(`${path}.${key}`, '未知のキーです（無視されます）', 'unknown-key');
+      }
+      continue;
+    }
+    const p = `${path}.${key}`;
+    if (def.type === 'number' || def.type === 'integer') {
+      if (typeof value !== 'number' || !Number.isFinite(value)) c.error(p, `${def.label}は数値でなければなりません`);
+      else {
+        if (def.type === 'integer' && !Number.isInteger(value)) c.error(p, `${def.label}は整数でなければなりません`);
+        if (def.min !== undefined && value < def.min) c.error(p, `${def.label}は${def.min}以上でなければなりません（現在: ${value}）`);
+        if (def.max !== undefined && value > def.max) c.error(p, `${def.label}は${def.max}以下でなければなりません（現在: ${value}）`);
+      }
+    } else if (def.type === 'string') {
+      if (typeof value !== 'string') c.error(p, `${def.label}は文字列でなければなりません`);
+    } else if (def.type === 'boolean') {
+      if (typeof value !== 'boolean') c.error(p, `${def.label}は真偽値でなければなりません`);
+    } else if (def.type === 'enum') {
+      if (typeof value !== 'string' || !(def.options ?? []).includes(value)) {
+        c.error(p, `${def.label}は ${(def.options ?? []).join(' / ')} のいずれかでなければなりません（現在: ${String(value)}）`);
+      }
+    }
+  }
+}
+
+function checkExpressionSyntax(c: Collector, path: string, expr: string) {
+  try {
+    new ExpressionEvaluator(() => 0).evaluate(expr);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/解釈できません|必要です|末尾が不正|途中で終わ|不正なトークン|未対応の関数/.test(msg)) {
+      c.error(path, `式が不正です: ${msg}`);
+    }
+  }
+}
+
+function expressionReferences(expr: string): string[] {
+  const refs = new Set<string>();
+  const re = /([A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+)\.([A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(expr)) !== null) refs.add(m[1]);
+  return [...refs];
+}
+
+export function validateJob(job: any, ctx: ValidationContext = {}): ValidationResult {
+  const c = new Collector();
+  if (!job || typeof job !== 'object') {
+    c.error('job', 'ジョブはオブジェクトでなければなりません');
+    return c.result();
+  }
+  if (!isValidName(job.name)) c.error('job.name', 'ジョブ名は半角英数・日本語・アンダースコアのみ使えます');
+  if (!Array.isArray(job.units)) {
+    c.error('job.units', 'unitsは配列でなければなりません');
+    return c.result();
+  }
+  const units = collectUnits(job.units as FlowUnit[]);
+  const names = new Map<string, number>();
+  for (const u of units) names.set(u.name, (names.get(u.name) ?? 0) + 1);
+  for (const [name, count] of names) {
+    if (count > 1) c.error('job.units', `ユニット名「${name}」がジョブ内で重複しています`, 'duplicate-name');
+  }
+  const unitNames = new Set(units.map((u) => u.name));
+
+  const walk = (list: any[], path: string) => {
+    list.forEach((unit, i) => {
+      const p = `${path}[${i}]`;
+      if (!unit || typeof unit !== 'object') {
+        c.error(p, 'ユニットはオブジェクトでなければなりません');
+        return;
+      }
+      if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名「${String(unit.name)}」は半角英数・日本語・アンダースコアのみ使えます`);
+      const def = findUnitType(unit.kind, unit.inspectionType);
+      if (!def) {
+        c.error(p, unit.kind === 'inspection'
+          ? `未知のinspectionTypeです: ${String(unit.inspectionType)}`
+          : `未知のkindです: ${String(unit.kind)}`);
+      } else {
+        checkParams(c, `${p}.params`, unit.params, def.params, unit.kind === 'inspection');
+        if (def.implemented === 'unimplemented') c.warn(p, `${def.label}は未実装です`, 'unimplemented');
+        else if (def.implemented === 'partial') c.warn(p, `${def.label}は部分実装です: ${def.note ?? ''}`, 'partial');
+      }
+      if (unit.method !== undefined && !['mlkit', 'rf-detr', 'yolox', 'opencv', 'js'].includes(unit.method)) {
+        c.warn(`${p}.method`, `未知のmethodです: ${String(unit.method)}`, 'unknown-key');
+      }
+      for (const [j, step] of (unit.preprocess ?? []).entries()) {
+        const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
+        if (!pre) c.error(`${p}.preprocess[${j}]`, `未知の前処理です: ${String(step.type)}`);
+        else checkParams(c, `${p}.preprocess[${j}].params`, step.params, pre.params, false);
+      }
+      for (const [j, roi] of (unit.rois ?? []).entries()) {
+        if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line'].includes(roi.shape)) c.error(`${p}.rois[${j}].shape`, `未知のROI形状です: ${String(roi.shape)}`);
+        if (!['inside', 'outside'].includes(roi.maskMode)) c.error(`${p}.rois[${j}].maskMode`, 'maskModeはinside / outsideです');
+        if (!(roi.width > 0) || !(roi.height > 0)) c.error(`${p}.rois[${j}]`, 'ROIの幅・高さは正の数でなければなりません');
+      }
+      if (unit.judgement !== undefined) {
+        if (!Array.isArray(unit.judgement)) c.error(`${p}.judgement`, 'judgementは配列でなければなりません');
+        else {
+          const outputKeys = new Set((def?.outputs ?? []).map((o) => o.key));
+          unit.judgement.forEach((cond: any, j: number) => {
+            const jp = `${p}.judgement[${j}]`;
+            if (!cond || typeof cond.output !== 'string') c.error(jp, 'judgement条件にはoutputが必要です');
+            else if (def && outputKeys.size > 0) {
+              const sel = parseSelector(cond.output);
+              if (!sel) c.error(`${jp}.output`, `出力指定「${cond.output}」が不正です（例: area、widths[0]、widths[*]、widths[1:5]、rois[*].width）`);
+              else if (!outputKeys.has(sel.base)) c.error(`${jp}.output`, `出力「${sel.base}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}）`, 'broken-reference');
+            }
+            if (cond?.aggregate !== undefined && !AGGREGATES.includes(cond.aggregate)) c.error(`${jp}.aggregate`, `aggregateは${AGGREGATES.join(' / ')}のいずれかです`);
+            if (cond?.min !== undefined && typeof cond.min !== 'number') c.error(`${jp}.min`, 'minは数値でなければなりません');
+            if (cond?.max !== undefined && typeof cond.max !== 'number') c.error(`${jp}.max`, 'maxは数値でなければなりません');
+            if (typeof cond?.min === 'number' && typeof cond?.max === 'number' && cond.min > cond.max) c.error(jp, 'minがmaxより大きくなっています');
+            if (cond?.equals !== undefined && cond?.min === undefined && cond?.max === undefined) {
+              // equality condition is allowed on its own
+            } else if (cond && cond.min === undefined && cond.max === undefined && cond.equals === undefined) {
+              c.error(jp, 'judgement条件にはmin / max / equalsのいずれかが必要です');
+            }
+          });
+        }
+      }
+      if (unit.roiBlockName !== undefined) {
+        if (unit.roiBlockName === unit.name || !unitNames.has(unit.roiBlockName)) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」がジョブ内にありません`, 'broken-reference');
+        else {
+          const idx = units.findIndex((u) => u.name === unit.name);
+          const targetIdx = units.findIndex((u) => u.name === unit.roiBlockName);
+          if (targetIdx >= idx) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」は先行ブロックでなければなりません`, 'broken-reference');
+        }
+      }
+      if (unit.judgementExpression) checkExpressionSyntax(c, `${p}.judgementExpression`, String(unit.judgementExpression));
+      if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') {
+        if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
+        else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');
+        else {
+          const target = units.find((u) => u.name === unit.captureBlockName);
+          if (target && target.kind !== 'capture' && target.kind !== 'preprocess' && target.kind !== 'position-correction') {
+            c.error(p, `撮像ブロック「${unit.captureBlockName}」は撮像／前処理／位置補正ブロックではありません（kind: ${target.kind}）`, 'broken-reference');
+          } else {
+            // Top-level order: the image block must run before the block that uses it.
+            const top = job.units as FlowUnit[];
+            const selfIdx = top.findIndex((u) => u.name === unit.name);
+            const targetIdx = top.findIndex((u) => u.name === unit.captureBlockName);
+            if (selfIdx >= 0 && targetIdx > selfIdx) c.error(p, `撮像ブロック「${unit.captureBlockName}」がこのブロックより後にあります`, 'broken-reference');
+            // Indirect cycle through preprocess blocks (A -> B -> A).
+            const seen = new Set<string>([unit.name]);
+            let cur: FlowUnit | undefined = target;
+            while (cur && cur.kind === 'preprocess' && cur.captureBlockName) {
+              if (seen.has(cur.captureBlockName)) { c.error(p, `前処理ブロックの参照が循環しています: ${[...seen, cur.captureBlockName].join(' -> ')}`, 'broken-reference'); break; }
+              seen.add(cur.name);
+              cur = units.find((u) => u.name === cur!.captureBlockName);
+            }
+          }
+        }
+      }
+      if (unit.kind === 'logic') {
+        const targets = unit.targetBlockNames ?? [];
+        if (!targets.length) c.error(p, 'AND/OR判定にはtargetBlockNamesが必要です');
+        const top = job.units as FlowUnit[];
+        const selfIdx = top.findIndex((u) => u.name === unit.name);
+        for (const name of targets) {
+          if (name === unit.name || !unitNames.has(name)) c.error(p, `対象ブロック「${name}」がジョブ内にありません`, 'broken-reference');
+          else {
+            const idx = top.findIndex((u) => u.name === name);
+            if (selfIdx >= 0 && idx > selfIdx) c.error(p, `対象ブロック「${name}」がこのブロックより後にあります`, 'broken-reference');
+          }
+        }
+        if (new Set(targets).size !== targets.length) c.error(p, '対象ブロックが重複しています');
+      }
+      if (unit.kind === 'capture') {
+        const refName = unit.captureUnitName;
+        const refId = unit.captureUnitId;
+        if (!refName && !refId) c.error(p, '撮像ユニットにはcaptureUnitNameが必要です');
+        else if (ctx.system) {
+          const found = ctx.system.captureUnits.some((cu) => cu.name === refName || cu.id === refId);
+          if (!found) c.reassign(p, `撮像ユニット「${String(refName ?? refId)}」がシステムにありません。再割り当てが必要です`);
+        }
+      }
+      if (unit.masterImageName || unit.masterImageId) {
+        if (ctx.system) {
+          const found = (ctx.system.masterImages ?? []).some((m: any) => m.name === unit.masterImageName || m.id === unit.masterImageId);
+          if (!found) c.reassign(p, `マスター画像「${String(unit.masterImageName ?? unit.masterImageId)}」がシステムにありません。再割り当てが必要です`);
+        }
+      }
+      for (const ref of unit.roiRefs ?? []) {
+        const roi = ctx.system?.rois.find((r: any) => r.name === ref);
+        if (ctx.system && !roi) c.reassign(p, `共通ROI「${ref}」がシステムにありません。再割り当てが必要です`);
+        else if (roi?.masterImageId && unit.masterImageId && roi.masterImageId !== unit.masterImageId) c.error(p, `共通ROI「${ref}」は別マスター画像用です`, 'master-mismatch');
+      }
+      if (unit.kind === 'job-call') {
+        const targetName = unit.params?.jobName;
+        const targetId = unit.params?.jobId;
+        if (!targetName && !targetId) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
+        else if (ctx.jobs) {
+          const target = ctx.jobs.find((j) => j.name === targetName || j.id === targetId);
+          if (!target) c.reassign(p, `呼出先ジョブ「${String(targetName ?? targetId)}」がありません。再割り当てが必要です`);
+          else {
+            const collision = [...collectUnitNames(target)].filter((n) => unitNames.has(n));
+            if (collision.length > 0) {
+              c.error(p, `ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`, 'chain-collision');
+            }
+          }
+        }
+      }
+      for (const [j, kase] of (unit.cases ?? []).entries()) {
+        if (kase.condition) checkExpressionSyntax(c, `${p}.cases[${j}].condition`, String(kase.condition));
+        walk(kase.units ?? [], `${p}.cases[${j}].units`);
+      }
+      if (unit.body) walk(unit.body, `${p}.body`);
+    });
+  };
+  walk(job.units, 'job.units');
+
+  if (job.finalJudgementExpression) {
+    checkExpressionSyntax(c, 'job.finalJudgementExpression', String(job.finalJudgementExpression));
+    for (const ref of expressionReferences(String(job.finalJudgementExpression))) {
+      if (ref !== 'job' && ref !== 'system' && !unitNames.has(ref)) {
+        c.error('job.finalJudgementExpression', `式が存在しないユニット「${ref}」を参照しています`, 'broken-reference');
+      }
+    }
+  } else {
+    c.warn('job.finalJudgementExpression', 'ジョブ全体の終了判定が未設定です');
+  }
+  const varNames = new Set<string>();
+  for (const [i, v] of (job.variables ?? []).entries()) {
+    if (!isValidName(v.name)) c.error(`job.variables[${i}].name`, '変数名は半角英数・日本語・アンダースコアのみ使えます');
+    const key = `${v.scope}.${v.name}`;
+    if (varNames.has(key)) c.error(`job.variables[${i}]`, `変数「${key}」が重複しています`, 'duplicate-name');
+    varNames.add(key);
+  }
+  return c.result();
+}
+
+export function validateSystem(system: any): ValidationResult {
+  const c = new Collector();
+  if (!system || typeof system !== 'object') {
+    c.error('system', 'システムはオブジェクトでなければなりません');
+    return c.result();
+  }
+  const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
+  const sourceNames = new Set<string>();
+  for (const [i, s] of (system.sources ?? []).entries()) {
+    if (!isValidName(s.name)) c.error(`system.sources[${i}].name`, '画像ソース名は半角英数・日本語・アンダースコアのみ使えます');
+    if (sourceNames.has(s.name)) c.error(`system.sources[${i}]`, `画像ソース名「${s.name}」が重複しています`, 'duplicate-name');
+    sourceNames.add(s.name);
+    if (!sourceKinds.includes(s.kind)) c.error(`system.sources[${i}].kind`, `未知の画像ソース種別です: ${String(s.kind)}`);
+    if (s.password !== undefined) c.error(`system.sources[${i}].password`, 'パスワードを平文で設定JSONに入れないでください。credentialRef（SecureStore参照）を使ってください');
+    if (s.authMode && !['none','basic','digest'].includes(s.authMode)) c.error(`system.sources[${i}].authMode`, `未知の認証方式です: ${String(s.authMode)}`);
+    if ((s.kind === 'axis-vapix' || s.kind === 'onvif') && !s.uri && !s.snapshotUrl) c.error(`system.sources[${i}]`, 'ネットワークカメラにはuriまたはsnapshotUrlが必要です');
+    if ((s.kind === 'image-file' || s.kind === 'folder') && !s.uri) c.error(`system.sources[${i}]`, '画像ファイル／フォルダにはuriが必要です');
+    if (s.folderOrder && !['name','modified'].includes(s.folderOrder)) c.error(`system.sources[${i}].folderOrder`, 'folderOrderはname / modifiedです');
+    if (s.timeoutMs !== undefined && !(typeof s.timeoutMs === 'number' && s.timeoutMs > 0)) c.error(`system.sources[${i}].timeoutMs`, 'timeoutMsは正の数でなければなりません');
+  }
+  const capNames = new Set<string>();
+  for (const [i, cu] of (system.captureUnits ?? []).entries()) {
+    if (!isValidName(cu.name)) c.error(`system.captureUnits[${i}].name`, '撮像ユニット名は半角英数・日本語・アンダースコアのみ使えます');
+    if (capNames.has(cu.name)) c.error(`system.captureUnits[${i}]`, `撮像ユニット名「${cu.name}」が重複しています`, 'duplicate-name');
+    capNames.add(cu.name);
+    const found = (system.sources ?? []).some((s: any) => s.id === cu.sourceId || s.name === cu.sourceName);
+    if (!found) c.error(`system.captureUnits[${i}]`, '参照先の画像ソースがありません', 'broken-reference');
+    if (!['tap', 'center', 'continuous', 'manual-distance'].includes(cu.focusMode)) {
+      c.error(`system.captureUnits[${i}].focusMode`, `未知のフォーカス方式です: ${String(cu.focusMode)}`);
+    }
+  }
+  const roiNames = new Set<string>();
+  for (const [i, r] of (system.rois ?? []).entries()) {
+    if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, '共通ROI名は半角英数・日本語・アンダースコアのみ使えます');
+    if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `共通ROI名「${r.name}」が重複しています`, 'duplicate-name');
+    roiNames.add(r.name);
+    if (r.anchor && !['full','center','top-left','top-right','bottom-right','bottom-left','arbitrary'].includes(r.anchor)) c.error(`system.rois[${i}].anchor`, `未知の決め方です: ${String(r.anchor)}`);
+    if (r.captureConditionName && !(system.captureUnits ?? []).some((cu: any) => cu.name === r.captureConditionName)) c.error(`system.rois[${i}]`, `撮像条件「${r.captureConditionName}」がありません`, 'broken-reference');
+  }
+  const masterNames = new Set<string>();
+  for (const [i, m] of (system.masterImages ?? []).entries()) {
+    if (!isValidName(m.name)) c.error(`system.masterImages[${i}].name`, 'マスター画像名は半角英数・日本語・アンダースコアのみ使えます');
+    if (masterNames.has(m.name)) c.error(`system.masterImages[${i}]`, `マスター画像名「${m.name}」が重複しています`, 'duplicate-name');
+    masterNames.add(m.name);
+    if (!(m.width > 0) || !(m.height > 0)) c.error(`system.masterImages[${i}]`, 'マスター画像のサイズが不正です');
+    if (!['capture', 'file'].includes(m.origin)) c.error(`system.masterImages[${i}].origin`, `未知の登録方法です: ${String(m.origin)}`);
+  }
+  if (system.debugLog) {
+    const { maxFileKiB, generations } = system.debugLog;
+    if (typeof maxFileKiB !== 'number' || maxFileKiB < 64 || maxFileKiB > 16384) c.error('system.debugLog.maxFileKiB', '64〜16384の範囲でなければなりません');
+    if (typeof generations !== 'number' || generations < 1 || generations > 50) c.error('system.debugLog.generations', '1〜50の範囲でなければなりません');
+  }
+  return c.result();
+}
+
+export function validatePackage(pkg: any, ctx: ValidationContext = {}): ValidationResult {
+  const c = new Collector();
+  if (!pkg || typeof pkg !== 'object') {
+    c.error('package', 'パッケージはオブジェクトでなければなりません');
+    return c.result();
+  }
+  if (pkg.format !== undefined && pkg.format !== 'handygazepix') c.error('package.format', `未知の形式です: ${String(pkg.format)}`);
+  if (pkg.format === undefined) c.warn('package.format', 'formatがありません（旧形式として読みます）');
+  const schemaVersion = pkg.schemaVersion ?? pkg.version;
+  if (typeof schemaVersion !== 'number') c.warn('package.schemaVersion', 'スキーマ版数がありません');
+  else if (schemaVersion > 2) c.error('package.schemaVersion', `未対応のスキーマ版数です: ${schemaVersion}`);
+  const merge = (r: ValidationResult) => {
+    c.errors.push(...r.errors);
+    c.warnings.push(...r.warnings);
+    c.needsReassign.push(...r.needsReassign);
+  };
+  if (pkg.kind === 'job') merge(validateJob(pkg.payload, ctx));
+  else if (pkg.kind === 'system') merge(validateSystem(pkg.payload));
+  else if (pkg.kind === 'units') {
+    if (!Array.isArray(pkg.payload)) c.error('package.payload', 'unitsパッケージのpayloadは配列でなければなりません');
+    else merge(validateJob({ name: 'import', units: pkg.payload, finalJudgementExpression: 'true' }, ctx));
+  } else c.error('package.kind', `未知のkindです: ${String(pkg.kind)}`);
+  return c.result();
+}

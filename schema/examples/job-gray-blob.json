@@ -1,0 +1,40 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 2,
+  "kind": "job",
+  "payload": {
+    "id": "job-example",
+    "name": "外観検査_例",
+    "version": 1,
+    "imageSave": "NG",
+    "finalJudgementExpression": "濃淡検査001.ok && ブロブ検査001.ok",
+    "variables": [
+      { "id": "var-ng", "name": "NG数", "scope": "job", "type": "number", "initial": [0] }
+    ],
+    "units": [
+      { "id": "u-capture", "name": "撮像001", "kind": "capture", "captureUnitName": "撮像条件001" },
+      {
+        "id": "u-pre", "name": "前処理001", "kind": "preprocess", "captureBlockName": "撮像001",
+        "preprocess": [
+          { "id": "pre-diff", "type": "smoothed-difference", "params": { "small_ksize_x": 3, "small_ksize_y": 3, "large_ksize_x": 31, "large_ksize_y": 31, "offset": 128 } },
+          { "id": "pre-range", "type": "range-threshold", "params": { "min": 0, "max": 128, "insideValue": 255, "outsideValue": 0 } },
+          { "id": "pre-min", "type": "min-filter", "params": { "ksize_x": 3, "ksize_y": 3, "iterations": 1 } },
+          { "id": "pre-max", "type": "max-filter", "params": { "ksize_x": 3, "ksize_y": 3, "iterations": 1 } }
+        ]
+      },
+      {
+        "id": "u-gray", "name": "濃淡検査001", "kind": "inspection", "inspectionType": "gray", "captureBlockName": "前処理001",
+        "rois": [{ "id": "roi-gray", "name": "gROI001", "shape": "rect", "x": 40, "y": 30, "width": 240, "height": 180, "maskMode": "inside" }],
+        "params": {},
+        "judgement": [{ "output": "mean", "min": 20, "max": 240 }]
+      },
+      {
+        "id": "u-blob", "name": "ブロブ検査001", "kind": "inspection", "inspectionType": "blob", "captureBlockName": "前処理001",
+        "rois": [{ "id": "roi-blob", "name": "gROI001", "shape": "rect", "x": 40, "y": 30, "width": 240, "height": 180, "maskMode": "inside" }],
+        "params": { "threshold": 100 },
+        "judgement": [{ "output": "count", "min": 1 }, { "output": "area", "min": 50 }]
+      },
+      { "id": "u-wait", "name": "確認待ち001", "kind": "wait", "params": { "message": "ステップ2: 対象を確認してください", "timeoutSeconds": 0, "timeoutAction": "ng-next" } }
+    ]
+  }
+}
