@@ -6,7 +6,7 @@ const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
 const {runsToCsv}=require('../.test-build/log.js');
 const {buildMcRead,parseMcResponse}=require('../.test-build/plc.js');
 test('expression',()=>{const e=new ExpressionEvaluator(n=>({'job.NG数':2,'検査.判定':'OK'})[n]);assert.equal(e.evaluate('job.NG数 + 3 * 4'),14);assert.equal(e.evaluate('検査.判定 = OK'),true)});
-test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
+test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]);assert.ok(blobs(demoRaster(),120).length>=1);assert.ok(profile(im).points.length>0)});
 test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJob();job.units=job.units.filter(u=>u.kind!=='wait');const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});const r=await engine.run(job.id,true);assert.equal(r.judgement,'OK');assert.match(runsToCsv([r]),/濃淡検査001\.判定/)});
 test('mc protocol',()=>{assert.equal(buildMcRead('Q','D',100,1)[0],0x50);assert.deepEqual(parseMcResponse(new Uint8Array([0xd0,0,0,255,255,3,0,4,0,0,0,34,0])).values,[34])});
 const {FolderCursor}=require('../.test-build/folder.js');
@@ -345,6 +345,6 @@ test('geometry shapes',()=>{
 test('geometry simulation produces rois',()=>{
   const r=geometrySim({name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'auto',foreground:'dark',minArea:10}},demoRaster());
   assert.ok(r.count>=1);assert.ok(Array.isArray(r.rois));assert.ok(r.rois[0].width>0);
-  const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:100,foreground:'dark',minArea:10}},demoRaster());
+  const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:120,foreground:'dark',minArea:10}},demoRaster());
   assert.ok(c.radius>0);
 });

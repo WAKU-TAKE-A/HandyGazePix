@@ -1,10 +1,10 @@
 import type { PreprocessStep, RasterImage, Roi } from './types';
 export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data)});
-export const grayAt=(im:RasterImage,x:number,y:number)=>{const i=(y*im.width+x)*4;return 0.299*im.data[i]+0.587*im.data[i+1]+0.114*im.data[i+2]};
+export const grayAt=(im:RasterImage,x:number,y:number)=>{const i=(y*im.width+x)*4;return (im.data[i]+im.data[i+1]+im.data[i+2])/3};
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
 export function demoRaster(width=320,height=240):RasterImage{const data=new Uint8ClampedArray(width*height*4);for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=(y*width+x)*4;const circle=(x-160)**2+(y-120)**2<55**2;const bar=x>225&&x<255&&y>45&&y<195;const v=circle?45:bar?210:165+Math.round(25*Math.sin(x/28));data[i]=v;data[i+1]=circle?90:v;data[i+2]=circle?170:v;data[i+3]=255}return{width,height,data}}
 function boxBlur(im:RasterImage,r:number):RasterImage{const out=cloneRaster(im);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){let s=[0,0,0],n=0;for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){const i=(yy*im.width+xx)*4;s[0]+=im.data[i];s[1]+=im.data[i+1];s[2]+=im.data[i+2];n++}const o=(y*im.width+x)*4;out.data[o]=s[0]/n;out.data[o+1]=s[1]/n;out.data[o+2]=s[2]/n}return out}
-export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[]):RasterImage{let im=cloneRaster(input);for(const step of steps){const p=step.params;if(step.type==='blur')im=boxBlur(im,Math.max(0,Math.floor(Number(p.ksize_x??3)/2)));else if(step.type==='smoothed-difference'){const a=boxBlur(im,Math.max(0,Math.floor(Number(p.small_ksize_x??3)/2)));const b=boxBlur(im,Math.max(0,Math.floor(Number(p.large_ksize_x??31)/2)));const off=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=clamp(a.data[i]-b.data[i]+off,0,255);im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='threshold'||step.type==='adaptive-threshold'){const t=Number(p.thresh??125);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const v=grayAt(im,x,y)>t?255:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='range-threshold'){const lo=Number(p.min??0),hi=Number(p.max??128),iv=Number(p.insideValue??255),ov=Number(p.outsideValue??0);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const g=grayAt(im,x,y);const v=g>=lo&&g<=hi?iv:ov;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='min-filter'||step.type==='max-filter'){const rx=Math.floor(Number(p.ksize_x??3)/2),ry=Math.floor(Number(p.ksize_y??3)/2);for(let it=0;it<Number(p.iterations??1);it++){const src=cloneRaster(im);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){let v=step.type==='min-filter'?255:0;for(let yy=Math.max(0,y-ry);yy<=Math.min(im.height-1,y+ry);yy++)for(let xx=Math.max(0,x-rx);xx<=Math.min(im.width-1,x+rx);xx++){const g=grayAt(src,xx,yy);v=step.type==='min-filter'?Math.min(v,g):Math.max(v,g)}const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}else if(step.type==='invert'){for(let i=0;i<im.data.length;i+=4){im.data[i]=255-im.data[i];im.data[i+1]=255-im.data[i+1];im.data[i+2]=255-im.data[i+2]}}else if(step.type==='contrast'){const f=Number(p.factor??1.2);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp((im.data[i+c]-128)*f+128,0,255)}else if(step.type==='edge'){const src=cloneRaster(im);for(let y=1;y<im.height-1;y++)for(let x=1;x<im.width-1;x++){const gx=grayAt(src,x+1,y)-grayAt(src,x-1,y);const gy=grayAt(src,x,y+1)-grayAt(src,x,y-1);const v=clamp(Math.hypot(gx,gy),0,255);const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='color-extract'){const hue=Number(p.hue??0);for(let i=0;i<im.data.length;i+=4){const max=Math.max(im.data[i],im.data[i+1],im.data[i+2]);const min=Math.min(im.data[i],im.data[i+1],im.data[i+2]);const sat=max? (max-min)/max:0;const v=sat>0.25&&Math.abs(max-hue)<180?max:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}return im}
+export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[]):RasterImage{let im=cloneRaster(input);for(const step of steps){const p=step.params;if(step.type==='blur')im=boxBlur(im,Math.max(0,Math.floor(Number(p.ksize_x??3)/2)));else if(step.type==='smoothed-difference'){const a=boxBlur(im,Math.max(0,Math.floor(Number(p.small_ksize_x??3)/2)));const b=boxBlur(im,Math.max(0,Math.floor(Number(p.large_ksize_x??31)/2)));const off=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=clamp(a.data[i]-b.data[i]+off,0,255);im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='threshold'||step.type==='adaptive-threshold'){const t=Number(p.thresh??125);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const v=grayAt(im,x,y)>t?255:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='range-threshold'){const lo=Number(p.min??0),hi=Number(p.max??128),iv=Number(p.insideValue??255),ov=Number(p.outsideValue??0);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const g=grayAt(im,x,y);const v=g>=lo&&g<=hi?iv:ov;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='min-filter'||step.type==='max-filter'){const rx=Math.floor(Number(p.ksize_x??3)/2),ry=Math.floor(Number(p.ksize_y??3)/2);for(let it=0;it<Number(p.iterations??1);it++){const src=cloneRaster(im);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){let v=step.type==='min-filter'?255:0;for(let yy=Math.max(0,y-ry);yy<=Math.min(im.height-1,y+ry);yy++)for(let xx=Math.max(0,x-rx);xx<=Math.min(im.width-1,x+rx);xx++){const g=grayAt(src,xx,yy);v=step.type==='min-filter'?Math.min(v,g):Math.max(v,g)}const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}else if(step.type==='grayscale'){for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const v=grayAt(im,x,y);im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='channel-extract'){const ch=String(p.channel??'R');for(let i=0;i<im.data.length;i+=4){let v=0;const r=im.data[i],g=im.data[i+1],b=im.data[i+2];if(ch==='R')v=r;else if(ch==='G')v=g;else if(ch==='B')v=b;else{const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;if(ch==='V')v=mx;else if(ch==='S')v=mx?d/mx*255:0;else{let h=0;if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360}v=h/2}}im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='mean'){im=boxBlur(im,Math.max(0,Math.floor(Number(p.ksize_x??3)/2)))}else if(step.type==='invert'){for(let i=0;i<im.data.length;i+=4){im.data[i]=255-im.data[i];im.data[i+1]=255-im.data[i+1];im.data[i+2]=255-im.data[i+2]}}else if(step.type==='contrast'){const f=Number(p.factor??1.2);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp((im.data[i+c]-128)*f+128,0,255)}else if(step.type==='edge'){const src=cloneRaster(im);for(let y=1;y<im.height-1;y++)for(let x=1;x<im.width-1;x++){const gx=grayAt(src,x+1,y)-grayAt(src,x-1,y);const gy=grayAt(src,x,y+1)-grayAt(src,x,y-1);const v=clamp(Math.hypot(gx,gy),0,255);const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='color-extract'){const hue=Number(p.hue??0);for(let i=0;i<im.data.length;i+=4){const max=Math.max(im.data[i],im.data[i+1],im.data[i+2]);const min=Math.min(im.data[i],im.data[i+1],im.data[i+2]);const sat=max? (max-min)/max:0;const v=sat>0.25&&Math.abs(max-hue)<180?max:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}return im}
 export function pointInRoi(x:number,y:number,roi:Roi):boolean{
   let inside=false;
   if(roi.shape==='rect'){inside=x>=roi.x&&x<roi.x+roi.width&&y>=roi.y&&y<roi.y+roi.height}
@@ -35,4 +35,128 @@ export function downscaleRaster(im:RasterImage,maxDimension=1280):RasterImage{
   const data=new Uint8ClampedArray(w*h*4);
   for(let y=0;y<h;y++){const sy=Math.min(im.height-1,Math.floor(y/scale));for(let x=0;x<w;x++){const sx=Math.min(im.width-1,Math.floor(x/scale));const i=(sy*im.width+sx)*4,o=(y*w+x)*4;data[o]=im.data[i];data[o+1]=im.data[i+1];data[o+2]=im.data[i+2];data[o+3]=im.data[i+3]}}
   return{width:w,height:h,data};
+}
+
+// Geometry inspection, simulation path only (native path: opencvInspect).
+// Auto-binarization rule (判断待ち): thresholdMode=auto uses Otsu;
+// edgeMode=laplacian applies Laplacian -> abs -> Otsu instead of gray.
+// Foreground polarity is explicit (dark/light), never guessed.
+import { boundingRect, inscribedCircleFromDistance, inscribedRect, inscribedRotatedRect, minAreaRect, minEnclosingCircle, type Pt } from './geometry';
+export function otsuThreshold(values: number[]): number {
+  const hist = new Array(256).fill(0);
+  for (const v of values) hist[Math.max(0, Math.min(255, Math.round(v)))]++;
+  const total = values.length || 1;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, best = -1, threshold = 128;
+  for (let i = 0; i < 256; i++) {
+    wB += hist[i]; if (!wB) continue;
+    const wF = total - wB; if (!wF) break;
+    sumB += i * hist[i];
+    const between = wB * wF * (sumB / wB - (sum - sumB) / wF) ** 2;
+    if (between > best) { best = between; threshold = i; }
+  }
+  return threshold;
+}
+export function geometryFromComponents(
+  components: { points: Pt[]; area: number; dist?: { data: ArrayLike<number>; width: number; height: number; offsetX: number; offsetY: number } }[],
+  shape: string, namePrefix: string,
+): Record<string, unknown> {
+  const geoms = components.map((c) => {
+    if (shape === 'bounding-rect') return { ...boundingRect(c.points), radius: 0 };
+    if (shape === 'min-area-rect') return { ...minAreaRect(c.points), radius: 0 };
+    if (shape === 'enclosing-circle') { const g = minEnclosingCircle(c.points); return { x: g.centerX - g.radius, y: g.centerY - g.radius, width: g.radius * 2, height: g.radius * 2, centerX: g.centerX, centerY: g.centerY, angle: 0, area: g.area, radius: g.radius }; }
+    if (shape === 'inscribed-rect') return { ...inscribedRect(c.points), radius: 0 };
+    if (shape === 'inscribed-rotated-rect') return { ...inscribedRotatedRect(c.points), radius: 0 };
+    // inscribed-circle
+    if (c.dist) { const g = inscribedCircleFromDistance(c.dist.data, c.dist.width, c.dist.height, c.dist.offsetX, c.dist.offsetY); return { x: g.centerX - g.radius, y: g.centerY - g.radius, width: g.radius * 2, height: g.radius * 2, centerX: g.centerX, centerY: g.centerY, angle: 0, area: g.area, radius: g.radius }; }
+    const r = inscribedRect(c.points); const radius = Math.min(r.width, r.height) / 2;
+    return { x: r.centerX - radius, y: r.centerY - radius, width: radius * 2, height: radius * 2, centerX: r.centerX, centerY: r.centerY, angle: 0, area: Math.PI * radius * radius, radius };
+  });
+  const rois = geoms.map((g, i) => ({
+    id: `${namePrefix}-roi-${i}`, name: `${namePrefix}ROI${String(i + 1).padStart(3, '0')}`,
+    shape: shape.includes('circle') ? 'circle' : shape.includes('rotated') || shape === 'min-area-rect' ? 'rotated-rect' : 'rect',
+    x: g.x, y: g.y, width: Math.max(1, g.width), height: Math.max(1, g.height), angle: g.angle, maskMode: 'inside',
+  }));
+  const first = geoms[0];
+  return {
+    count: geoms.length,
+    x: first?.x ?? 0, y: first?.y ?? 0, width: first?.width ?? 0, height: first?.height ?? 0,
+    centerX: first?.centerX ?? 0, centerY: first?.centerY ?? 0, angle: first?.angle ?? 0,
+    radius: first?.radius ?? 0, area: first?.area ?? 0,
+    widths: geoms.map((g) => g.width), heights: geoms.map((g) => g.height),
+    areas: geoms.map((g) => g.area), radii: geoms.map((g) => g.radius),
+    centerXs: geoms.map((g) => g.centerX), centerYs: geoms.map((g) => g.centerY),
+    angles: geoms.map((g) => g.angle),
+    rois,
+  };
+}
+export function geometrySim(unit: { params?: Record<string, unknown>; name: string }, im: RasterImage, roi?: Roi): Record<string, any> {
+  const p = unit.params ?? {};
+  const shape = String(p.shape ?? 'bounding-rect');
+  const b = roiBounds(im, roi);
+  const gray = new Float64Array(im.width * im.height);
+  for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) gray[y * im.width + x] = grayAt(im, x, y);
+  let field = gray;
+  if (String(p.edgeMode ?? 'none') === 'laplacian') {
+    field = new Float64Array(im.width * im.height);
+    for (let y = 1; y < im.height - 1; y++) for (let x = 1; x < im.width - 1; x++) {
+      const i = y * im.width + x;
+      field[i] = Math.min(255, Math.abs(gray[i - im.width] + gray[i + im.width] + gray[i - 1] + gray[i + 1] - 4 * gray[i]));
+    }
+  }
+  const values: number[] = [];
+  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (!roi || pointInRoi(x, y, roi)) values.push(field[y * im.width + x]);
+  const threshold = String(p.thresholdMode ?? 'auto') === 'fixed' ? Number(p.threshold ?? 128) : otsuThreshold(values);
+  const dark = String(p.foreground ?? 'dark') !== 'light';
+  const fg = new Uint8Array(im.width * im.height);
+  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) {
+    if (roi && !pointInRoi(x, y, roi)) continue;
+    const v = field[y * im.width + x];
+    if (dark ? v <= threshold : v > threshold) fg[y * im.width + x] = 1;
+  }
+  const minArea = Math.max(1, Number(p.minArea ?? 10));
+  const seen = new Uint8Array(im.width * im.height);
+  const components: { points: Pt[]; area: number; dist?: any }[] = [];
+  for (let start = 0; start < fg.length; start++) {
+    if (!fg[start] || seen[start]) continue;
+    const q = [start]; seen[start] = 1; const pts: number[] = [];
+    while (q.length) {
+      const cur = q.pop()!; pts.push(cur);
+      const x = cur % im.width; const y = Math.floor(cur / im.width);
+      for (const [xx, yy] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        if (xx < 0 || yy < 0 || xx >= im.width || yy >= im.height) continue;
+        const id = yy * im.width + xx;
+        if (!seen[id] && fg[id]) { seen[id] = 1; q.push(id); }
+      }
+    }
+    if (pts.length < minArea) continue;
+    const inComp = new Set(pts);
+    const boundary: Pt[] = [];
+    for (const id of pts) {
+      const x = id % im.width; const y = Math.floor(id / im.width);
+      if (!inComp.has(id - 1) || !inComp.has(id + 1) || !inComp.has(id - im.width) || !inComp.has(id + im.width)) boundary.push({ x, y });
+    }
+    let dist: any;
+    if (shape === 'inscribed-circle') {
+      // BFS distance to background (simulation only).
+      const d = new Float64Array(im.width * im.height).fill(-1);
+      const queue: number[] = [];
+      for (const id of pts) {
+        const x = id % im.width; const y = Math.floor(id / im.width);
+        if (!inComp.has(id - 1) || !inComp.has(id + 1) || !inComp.has(id - im.width) || !inComp.has(id + im.width)) { d[id] = 1; queue.push(id); }
+      }
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi]; const x = cur % im.width; const y = Math.floor(cur / im.width);
+        for (const [xx, yy] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+          const id = yy * im.width + xx;
+          if (inComp.has(id) && d[id] < 0) { d[id] = d[cur] + 1; queue.push(id); }
+        }
+      }
+      dist = { data: d, width: im.width, height: im.height, offsetX: 0, offsetY: 0 };
+    }
+    components.push({ points: boundary.length ? boundary : pts.map((id) => ({ x: id % im.width, y: Math.floor(id / im.width) })), area: pts.length, dist });
+  }
+  components.sort((a, c) => c.area - a.area);
+  const selected = String(p.target ?? 'largest') === 'all' ? components : components.slice(0, 1);
+  return geometryFromComponents(selected, shape, unit.name) as Record<string, any>;
 }

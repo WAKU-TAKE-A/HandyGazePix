@@ -8,7 +8,7 @@ export const defaultJob=():Job=>({id:'job-demo',name:'デモ検査ジョブ',ver
  {id:'u-capture',name:'撮像001',kind:'capture',captureUnitId:'cap-back',captureUnitName:'撮像条件001'},
  {id:'u-pre',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocess:[{id:'pre-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]},
  {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'前処理001',rois:[{id:'roi-gray',name:'ROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],params:{},judgement:[{output:'mean',min:20,max:240}]},
- {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',rois:[{id:'roi-blob',name:'gROI001',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],params:{threshold:100},judgement:[{output:'count',min:1}]},
+ {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',rois:[{id:'roi-blob',name:'gROI001',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],params:{threshold:120},judgement:[{output:'count',min:1}]},
  {id:'u-wait',name:'確認待ち001',kind:'wait',params:{message:'ステップ2: 対象を確認してください',timeoutSeconds:0,timeoutAction:'ng-next'}}
 ]});
 
