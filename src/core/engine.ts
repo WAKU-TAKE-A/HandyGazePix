@@ -3,6 +3,7 @@ import { ExpressionEvaluator } from './expression';
 import { applyPreprocess, blobs, demoRaster, measureBasic, profile } from './image';
 import type { FlowUnit, FrameRef, Job, Judgement, RasterImage, Roi, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
+import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit)=>Promise<FrameRef>;
@@ -14,7 +15,7 @@ export interface EngineHooks{
  onUnitStart?:(unit:FlowUnit)=>void;
 }
 export class RunContext{
- variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,any[]>(); cancelled=false; depth=0; chainUnitNames:string[][]=[];
+ variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,any[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); cancelled=false; depth=0; chainUnitNames:string[][]=[];
  constructor(public system:SystemDef,public job:Job,public simulation=false){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial])}
  resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定;if(key==='ok'&&out)return out.判定==='OK';if(key==='ng'&&out)return out.判定==='NG'}throw new Error(`参照できません: ${name}`)};
  eval=(expr:string)=>new ExpressionEvaluator(this.resolve).evaluate(expr);
@@ -38,6 +39,8 @@ export class ExecutionEngine{
   try{
    if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit);ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??''}}
    else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);ctx.frameByBlock.set(unit.name,src);ctx.preprocessByBlock.set(unit.name,[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),...(unit.preprocess??[])]);outputs={width:src.width,height:src.height}}
+   else if(unit.kind==='position-correction'){outputs=await this.positionCorrection(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(outputs.positionCorrectionError&&unit.params?.allowFailure!==true)judgement='NG';if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
+   else if(unit.kind==='logic'){const targets=unit.targetBlockNames??[];if(!targets.length)throw new Error('AND/OR判定の対象ブロックが未設定です');let ok=0,ng=0;for(const name of targets){const out=ctx.outputs.get(name);if(!out)throw new Error(`対象ブロック「${name}」の判定がありません（先に実行してください）`);if(out.判定==='OK')ok++;else ng++}const op=String(unit.params?.operation??'and');let result=op==='or'?ok>0:op==='nand'?ng>0:op==='nor'?ok===0:op==='majority'?ok>ng:ng===0;if(unit.params?.invert===true)result=!result;outputs={okCount:ok,ngCount:ng,total:targets.length};judgement=result?'OK':'NG'}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='arithmetic'){const lines=String(unit.params?.expression??'').split('\n').filter(Boolean);for(const line of lines){const m=line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);if(!m)throw new Error(`代入式が不正です: ${line}`);const v=ctx.eval(m[2]);ctx.variables.set(m[1],v);outputs[m[1]]=v}}
    else if(unit.kind==='switch'){const cases=unit.cases??[];let chosen=cases.find(c=>c.condition&&Boolean(ctx.eval(c.condition)))??cases.find(c=>!c.condition);outputs={case:chosen?.label??''};if(chosen)await this.execUnits(chosen.units,ctx,results)}
@@ -63,6 +66,27 @@ export class ExecutionEngine{
   if(typeof o.count==='number'&&p.minCount!==undefined&&o.count<Number(p.minCount))reasons.push('countが旧判定下限未満です');
   if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
+ private async positionCorrection(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');
+  const frame=ctx.frameByBlock.get(unit.captureBlockName);
+  if(!frame)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
+  const master=(this.system.masterImages??[]).find(m=>m.name===unit.masterImageName||m.id===unit.masterImageId);
+  const templateUri=String(unit.params?.templateUri??'')||master?.uri||'';
+  if(!templateUri)throw new Error('位置補正のマスター画像が未設定です（入力値無効）');
+  const reference={x:Number(unit.params?.referenceX??(master?master.width/2:frame.width/2)),y:Number(unit.params?.referenceY??(master?master.height/2:frame.height/2))};
+  const method=String(unit.params?.method??'orb');
+  const probe:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...unit.params,templateUri},preprocess:ctx.preprocessByBlock.get(unit.captureBlockName)??[]};
+  const native=await this.hooks.inspectNative?.(probe,frame);
+  if(!native)throw new Error('位置補正のネイティブ経路が使えません（実機・テンプレートを確認してください）');
+  // NCC returns top-left; convert to template centre.
+  const raw={score:Number(native.score??0),centerX:method==='ncc'?Number(native.x??0)+reference.x:Number(native.x??native.centerX??0),centerY:method==='ncc'?Number(native.y??0)+reference.y:Number(native.y??native.centerY??0),angleDeg:Number(native.angle??0),scale:Number(native.scale??1),matches:native.matches!==undefined?Number(native.matches):undefined,inliers:native.inliers!==undefined?Number(native.inliers):undefined};
+  const classified=classifyCorrection(raw,reference,{minScore:Number(unit.params?.minScore??0.3),maxAngleDeg:Number(unit.params?.maxAngleDeg??45),minScale:Number(unit.params?.minScale??0.5),maxScale:Number(unit.params?.maxScale??2)});
+  ctx.frameByBlock.set(unit.name,frame);
+  ctx.preprocessByBlock.set(unit.name,ctx.preprocessByBlock.get(unit.captureBlockName)??[]);
+  if(classified.ok===false){ctx.correctionByBlock.set(unit.name,null);return{score:raw.score,positionCorrectionError:`${classified.failure}: ${classified.detail}`}}
+  const t=classified.transform;ctx.correctionByBlock.set(unit.name,t);
+  return{dx:t.dx,dy:t.dy,angle:t.angleDeg,scale:t.scale,score:t.score,centerX:t.centerX,centerY:t.centerY};
+ }
  private async inspect(rawUnit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
   if(!rawUnit.captureBlockName)throw new Error('撮像ブロックが未設定です');const frame=ctx.frameByBlock.get(rawUnit.captureBlockName);
   if(!frame)throw new Error(rawUnit.captureBlockName?`撮像ブロック「${rawUnit.captureBlockName}」の画像がありません`:'撮像画像がありません');
@@ -70,9 +94,14 @@ export class ExecutionEngine{
   const names=[...refs,...(rawUnit.rois??[])].map(r=>r.name);
   if(new Set(names).size!==names.length)throw new Error('ROI名がブロック内で重複しています');
   const resolveAnchor=(r:Roi):Roi=>{const W=frame.width||0,H=frame.height||0;if(!r.anchor||r.anchor==='arbitrary'||!W||!H)return r;const w=Math.min(r.width,W),h=Math.min(r.height,H);const pos={'full':{x:0,y:0,width:W,height:H},'center':{x:(W-w)/2,y:(H-h)/2,width:w,height:h},'top-left':{x:0,y:0,width:w,height:h},'top-right':{x:W-w,y:0,width:w,height:h},'bottom-right':{x:W-w,y:H-h,width:w,height:h},'bottom-left':{x:0,y:H-h,width:w,height:h}}[r.anchor];return{...r,...pos}};
-  const effective=[...refs,...(rawUnit.rois??[])].map(resolveAnchor);
+  const correction=ctx.correctionByBlock.get(rawUnit.captureBlockName!);
+  let effective=[...refs,...(rawUnit.rois??[])].map(resolveAnchor);
+  if(correction){effective=effective.map(r=>transformRoi(r,correction));const outside=effective.find(r=>roiOutsideImage(r,frame.width,frame.height));if(outside)throw new Error(`位置補正後のROI「${outside.name}」が画像外です（ROI画像外）`)}
+  else if(ctx.correctionByBlock.has(rawUnit.captureBlockName!)){/* correction failed: run uncorrected, judgement forced NG by caller via positionCorrectionError */}
+
   if(!effective.length)throw new Error('ROIが未設定です');const list=effective;
   const out:Record<string,Value>={};
+  if(ctx.correctionByBlock.has(rawUnit.captureBlockName!)&&!correction)out.positionCorrectionError='位置補正に失敗したため補正なしで実行しました';
   for(const roi of list){
     const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:[...(ctx.preprocessByBlock.get(rawUnit.captureBlockName!)??[]),...(rawUnit.preprocess??[])]};
     const native=await this.hooks.inspectNative?.(unit,frame);

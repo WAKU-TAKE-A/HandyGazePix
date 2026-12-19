@@ -1,3 +1,4 @@
+import type { FolderEntry } from '../core/folder';
 import type { Job, RunResult, SystemDef } from '../core/types';
 import { loadNativeModule } from './nativeAdapters';
 import { logDebug } from './logger';
@@ -139,4 +140,29 @@ export async function allRunsForJob(jobId: string): Promise<RunResult[]> {
   const d = await db();
   const rows = await d.getAllAsync('SELECT json FROM runs WHERE job_id=? ORDER BY started_at ASC', jobId);
   return rows.map((r: any) => JSON.parse(r.json));
+}
+
+// Folder-source consumed records. Identity is (path, size, modified) per
+// core/folder.ts: a replaced file at the same path is a new entry.
+export async function loadConsumed(sourceId: string): Promise<FolderEntry[]> {
+  const d = await db();
+  const rows = await d.getAllAsync('SELECT path,size,modified FROM consumed WHERE source_id=?', sourceId);
+  return rows.map((r: any) => ({ path: String(r.path), size: Number(r.size), modified: Number(r.modified) }));
+}
+
+export async function markConsumed(sourceId: string, entry: FolderEntry): Promise<void> {
+  const d = await db();
+  await d.runAsync(
+    'INSERT OR IGNORE INTO consumed(source_id,path,size,modified) VALUES(?,?,?,?)',
+    sourceId,
+    entry.path,
+    entry.size,
+    entry.modified,
+  );
+}
+
+export async function resetConsumed(sourceId: string): Promise<void> {
+  const d = await db();
+  await d.runAsync('DELETE FROM consumed WHERE source_id=?', sourceId);
+  logDebug('info', 'storage', 'consumed_reset', { sourceId });
 }

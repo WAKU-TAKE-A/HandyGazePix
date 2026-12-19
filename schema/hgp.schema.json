@@ -3,7 +3,7 @@
   "$id": "handygazepix/hgp.schema.json",
   "title": "HandyGazePix システム・ジョブ定義",
   "description": "AIエージェント向け契約。システム・ジョブ・ユニットはこのスキーマに従うJSONで表す。未知キーは警告（無視）、型・範囲違反と参照切れはエラー。ユニット名は1ジョブ内でユニーク、式はユニット名で参照する（例: 濃淡検査.判定 = OK）。",
-  "x-schemaVersion": 1,
+  "x-schemaVersion": 2,
   "x-unitTypes": [
     {
       "kind": "capture",
@@ -59,6 +59,181 @@
           "label": "高さ",
           "type": "integer",
           "unit": "px"
+        }
+      ]
+    },
+    {
+      "kind": "position-correction",
+      "label": "位置補正",
+      "implemented": "native",
+      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。",
+      "params": [
+        {
+          "key": "method",
+          "label": "方式",
+          "type": "enum",
+          "options": [
+            "orb",
+            "ncc",
+            "shape"
+          ],
+          "effect": "processing",
+          "default": "orb",
+          "description": "orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング"
+        },
+        {
+          "key": "templateUri",
+          "label": "マスター画像URI（空ならマスター画像名で解決）",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "referenceX",
+          "label": "基準点X（マスター座標）",
+          "type": "number",
+          "effect": "processing",
+          "unit": "px",
+          "description": "未設定ならマスター中心"
+        },
+        {
+          "key": "referenceY",
+          "label": "基準点Y（マスター座標）",
+          "type": "number",
+          "effect": "processing",
+          "unit": "px"
+        },
+        {
+          "key": "minScore",
+          "label": "最小スコア",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.3
+        },
+        {
+          "key": "maxAngleDeg",
+          "label": "許容回転角",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 180,
+          "default": 45,
+          "unit": "deg"
+        },
+        {
+          "key": "minScale",
+          "label": "許容スケール下限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 0.5
+        },
+        {
+          "key": "maxScale",
+          "label": "許容スケール上限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 2
+        },
+        {
+          "key": "allowFailure",
+          "label": "失敗時も補正なしで継続しOK判定可",
+          "type": "boolean",
+          "effect": "processing",
+          "default": false
+        }
+      ],
+      "outputs": [
+        {
+          "key": "dx",
+          "label": "平行移動X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "dy",
+          "label": "平行移動Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "angle",
+          "label": "回転角",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "scale",
+          "label": "スケール",
+          "type": "number"
+        },
+        {
+          "key": "score",
+          "label": "スコア",
+          "type": "number"
+        },
+        {
+          "key": "centerX",
+          "label": "基準点X（実画像）",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centerY",
+          "label": "基準点Y（実画像）",
+          "type": "number",
+          "unit": "px"
+        }
+      ]
+    },
+    {
+      "kind": "logic",
+      "label": "AND/OR判定",
+      "implemented": "js",
+      "note": "推測実装・判断待ち。targetBlockNamesで参照した先行ブロックの判定を合成する。複数画像系統の判定合成用。",
+      "params": [
+        {
+          "key": "operation",
+          "label": "合成方式",
+          "type": "enum",
+          "options": [
+            "and",
+            "or",
+            "nand",
+            "nor",
+            "majority"
+          ],
+          "effect": "control",
+          "default": "and"
+        },
+        {
+          "key": "invert",
+          "label": "結果を反転",
+          "type": "boolean",
+          "effect": "control",
+          "default": false
+        }
+      ],
+      "outputs": [
+        {
+          "key": "okCount",
+          "label": "OK数",
+          "type": "integer"
+        },
+        {
+          "key": "ngCount",
+          "label": "NG数",
+          "type": "integer"
+        },
+        {
+          "key": "total",
+          "label": "対象数",
+          "type": "integer"
         }
       ]
     },
@@ -739,9 +914,92 @@
       "kind": "inspection",
       "inspectionType": "shape-matching",
       "label": "形状マッチング",
-      "implemented": "unimplemented",
-      "note": "勾配方向方式。既存OSSをAndroidで評価して合わなければ自前実装する方針で、ライブラリ選定が未了のため未実装。NCCマッチングとは別。",
-      "params": [],
+      "implemented": "native",
+      "note": "勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。実機・性能未検証。",
+      "params": [
+        {
+          "key": "templateUri",
+          "label": "テンプレート画像URI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "angleStartDeg",
+          "label": "角度探索開始",
+          "type": "number",
+          "effect": "processing",
+          "min": -360,
+          "max": 360,
+          "default": -30,
+          "unit": "deg"
+        },
+        {
+          "key": "angleEndDeg",
+          "label": "角度探索終了",
+          "type": "number",
+          "effect": "processing",
+          "min": -360,
+          "max": 360,
+          "default": 30,
+          "unit": "deg"
+        },
+        {
+          "key": "angleStepDeg",
+          "label": "角度刻み",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 45,
+          "default": 2,
+          "unit": "deg"
+        },
+        {
+          "key": "scaleMin",
+          "label": "スケール下限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 0.9
+        },
+        {
+          "key": "scaleMax",
+          "label": "スケール上限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 1.1
+        },
+        {
+          "key": "scaleStep",
+          "label": "スケール刻み",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.01,
+          "max": 1,
+          "default": 0.1
+        },
+        {
+          "key": "gradientThreshold",
+          "label": "勾配強度しきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1000,
+          "default": 30
+        },
+        {
+          "key": "maxFeatures",
+          "label": "最大特徴点数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 10,
+          "max": 5000,
+          "default": 300
+        }
+      ],
       "outputs": [
         {
           "key": "score",
@@ -750,13 +1008,13 @@
         },
         {
           "key": "x",
-          "label": "位置X",
+          "label": "中心X",
           "type": "number",
           "unit": "px"
         },
         {
           "key": "y",
-          "label": "位置Y",
+          "label": "中心Y",
           "type": "number",
           "unit": "px"
         },
@@ -765,6 +1023,11 @@
           "label": "角度",
           "type": "number",
           "unit": "deg"
+        },
+        {
+          "key": "scale",
+          "label": "スケール",
+          "type": "number"
         }
       ]
     },
@@ -1997,6 +2260,44 @@
           "type": "string",
           "description": "認証情報への参照名。パスワード自体は含めない。"
         },
+        "snapshotUrl": {
+          "type": "string",
+          "description": "ネットワークカメラのスナップショットGET URL。空ならAxis VAPIX既定パス等を組み立てる。"
+        },
+        "authMode": {
+          "enum": [
+            "none",
+            "basic",
+            "digest"
+          ]
+        },
+        "username": {
+          "type": "string"
+        },
+        "credentialRef": {
+          "type": "string",
+          "description": "SecureStoreキー名のみ。パスワード平文は禁止（検証器がエラーにする）。"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "folderOrder": {
+          "enum": [
+            "name",
+            "modified"
+          ]
+        },
+        "fileExtensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "moveAfterReadUri": {
+          "type": "string",
+          "description": "フォルダ読み込み後の移動先（VE読み込み後移動フォルダー）。"
+        },
         "capabilities": {
           "type": "array",
           "items": {
@@ -2038,12 +2339,6 @@
         "manualFocusDistanceCm": {
           "type": "number",
           "minimum": 0
-        },
-        "preprocess": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/preprocessStep"
-          }
         }
       },
       "additionalProperties": true
@@ -2067,6 +2362,8 @@
           "enum": [
             "capture",
             "preprocess",
+            "position-correction",
+            "logic",
             "inspection",
             "switch",
             "repeat",
@@ -2118,7 +2415,14 @@
         },
         "captureBlockName": {
           "$ref": "#/$defs/name",
-          "description": "検査対象の撮像ブロック名。直前前提にしない。"
+          "description": "検査対象の撮像／前処理／位置補正ブロック名。直前前提にしない。"
+        },
+        "targetBlockNames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "description": "AND/OR判定ブロックの対象ブロック名一覧。先行ブロックのみ。"
         },
         "rois": {
           "type": "array",

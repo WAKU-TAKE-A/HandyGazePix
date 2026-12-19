@@ -17,6 +17,8 @@ import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
 import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
+import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
+import { saveCredential } from './src/platform/credentials';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
@@ -27,11 +29,18 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'プロファイル',make:()=>({id:uid('unit'),name:'プロファイル検査',kind:'inspection',inspectionType:'profile',params:{direction:'x'}})},
   {label:'文字認識',make:()=>({id:uid('unit'),name:'文字認識',kind:'inspection',inspectionType:'ocr',method:'mlkit',params:{}})},
   {label:'コード',make:()=>({id:uid('unit'),name:'コード読取',kind:'inspection',inspectionType:'barcode',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
+  {label:'形状マッチング',make:()=>({id:uid('unit'),name:'形状マッチング',kind:'inspection',inspectionType:'shape-matching',params:{templateUri:''},judgement:[{output:'score',min:0.7}]})},
+  {label:'特徴点マッチング',make:()=>({id:uid('unit'),name:'特徴点マッチング',kind:'inspection',inspectionType:'feature-matching',params:{templateUri:''},judgement:[{output:'score',min:0.3}]})},
+  {label:'NCCマッチング',make:()=>({id:uid('unit'),name:'NCCマッチング',kind:'inspection',inspectionType:'matching-ncc',params:{templateUri:''},judgement:[{output:'score',min:0.8}]})},
+  {label:'位置補正',make:()=>({id:uid('unit'),name:'位置補正',kind:'position-correction',params:{method:'orb'}})},
+  {label:'AND/OR判定',make:()=>({id:uid('unit'),name:'AND判定',kind:'logic',targetBlockNames:[],params:{operation:'and'}})},
   {label:'アナログメーター',make:()=>({id:uid('unit'),name:'アナログメーター',kind:'inspection',inspectionType:'analog-meter',params:{},judgement:[]})},
   {label:'セグメンテーション',make:()=>({id:uid('unit'),name:'セグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:''},judgement:[]})},
   {label:'姿勢検出',make:()=>({id:uid('unit'),name:'姿勢検出',kind:'inspection',inspectionType:'pose-mlkit',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'顔検出',make:()=>({id:uid('unit'),name:'顔検出',kind:'inspection',inspectionType:'face',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
-  {label:'ONNX',make:()=>({id:uid('unit'),name:'ONNX検査',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{modelUri:''}})},
+  {label:'ONNX物体検出',make:()=>({id:uid('unit'),name:'ONNX物体検出',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{modelUri:''}})},
+  {label:'ONNX分類',make:()=>({id:uid('unit'),name:'ONNX分類',kind:'inspection',inspectionType:'onnx-classification',params:{modelUri:''}})},
+  {label:'ONNXセグメンテーション',make:()=>({id:uid('unit'),name:'ONNXセグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:''}})},
   {label:'switch',make:()=>({id:uid('unit'),name:'分岐',kind:'switch',cases:[{id:uid('case'),label:'OK',condition:'true',units:[]},{id:uid('case'),label:'default',units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
   {label:'手動待機',make:()=>({id:uid('unit'),name:'手動待機',kind:'wait',params:{message:'ステップ2',timeoutSeconds:0,timeoutAction:'ng-next'}})},
@@ -51,7 +60,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.4';
+const JS_BUILD='2026-12-19.5';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -62,7 +71,7 @@ function AppInner(){
   const [runCards,setRunCards]=useState<RunResult[]>([]);
   const [stats,setStats]=useState({total:0,ok:0,ng:0,busy:0});
   const [status,setStatus]=useState('準備完了');
-  const [cameraPosition,setCameraPosition]=useState<'back'|'front'>('back');
+  const [cameraPosition,setCameraPosition]=useState<'back'|'front'|'external'>('back');
   const [commonRoiMasterId,setCommonRoiMasterId]=useState<string|undefined>(undefined);
   const [masterFlow,setMasterFlow]=useState<null|{step:'source'|'capture'|'confirm';sourceId?:string;photo?:{path:string;width:number;height:number}}>(null);
   const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
@@ -98,8 +107,13 @@ function AppInner(){
     const cap=system.captureUnits.find(c=>c.name===unit?.captureUnitName||c.id===captureUnitId)??system.captureUnits[0];
     const source=system.sources.find(s=>s.id===cap.sourceId||s.name===cap.sourceName)??system.sources[0];
     logDebug('info','camera','capture_start',{source:source.name,kind:source.kind,focusMode:cap.focusMode});
+    if(source.kind==='axis-vapix'||source.kind==='onvif'||source.kind==='image-file'||source.kind==='folder'){
+      const frame=await captureFromSource(source);
+      if(frame.uri){setLastFrameUri(frame.uri);setLastFrameSize({width:frame.width,height:frame.height})}
+      return frame;
+    }
     if(source.kind==='phone-back'||source.kind==='phone-front'||source.kind==='usb-uvc'){
-      const pos=source.kind==='phone-front'?'front':'back';setCameraPosition(pos);
+      const pos=source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back';setCameraPosition(pos);
       if(!hasPermission)await cameraRef.current?.requestPermission();
       if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
       const photo=await cameraRef.current?.takePhoto();
@@ -217,9 +231,9 @@ function AppInner(){
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}><Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={async(u)=>{const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{const mod=loadNativeModule('opencv');setPreviewUri(await preprocessPreview(uri,u.preprocess??[],mod))}catch(e){Alert.alert('処理後画像',String(e))}}} imageBlockNames={job.units.filter(u=>(u.kind==='capture'||u.kind==='preprocess')&&u.id!==unit.id).map(u=>u.name)} roiNames={system.rois.map(r=>r.name)} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={async(u)=>{const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{const chain:any[]=[];const seen=new Set<string>();let cur:FlowUnit|undefined=u;while(cur&&cur.kind==='preprocess'&&!seen.has(cur.id)){seen.add(cur.id);chain.unshift(...(cur.preprocess??[]));cur=job.units.find(x=>x.name===cur!.captureBlockName)}const mod=loadNativeModule('opencv');setPreviewUri(await preprocessPreview(uri,chain,mod))}catch(e){Alert.alert('処理後画像',String(e))}}} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
-                const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
+                const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
@@ -234,7 +248,39 @@ function AppInner(){
           {system.sources.filter(x=>x.name===source.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,name}:s)})}/>
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{sourceKinds.map(kind=><Pressable key={kind} style={[styles.chip,source.kind===kind&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,kind}:s)})}><Text>{kind}</Text></Pressable>)}</View>
-          <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/>{source.kind==='folder'&&<Button title="消費済みをリセット" onPress={()=>Alert.alert('フォルダ','消費済み記録をリセットしました')}/>}<TextInput style={styles.input} placeholder="URI / パス" value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/></>}
+          {(source.kind==='axis-vapix'||source.kind==='onvif')&&<>
+            <Text style={styles.label}>カメラURL（例 http://192.168.0.10）</Text>
+            <TextInput style={styles.input} placeholder="http://192.168.0.10" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+            <Text style={styles.label}>スナップショットURL（空なら既定パス）</Text>
+            <TextInput style={styles.input} placeholder={source.kind==='axis-vapix'?'空なら /axis-cgi/jpg/image.cgi':'ONVIFスナップショットURI'} autoCapitalize="none" autoCorrect={false} value={source.snapshotUrl??''} onChangeText={snapshotUrl=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,snapshotUrl}:s)})}/>
+            <Text style={styles.label}>認証方式</Text>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['none','basic','digest'] as const).map(mode=><Pressable key={mode} style={[styles.chip,(source.authMode??'digest')===mode&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,authMode:mode}:s)})}><Text>{mode==='none'?'なし':mode}</Text></Pressable>)}</View>
+            {(source.authMode??'digest')!=='none'&&<>
+              <Text style={styles.label}>ユーザー名</Text>
+              <TextInput style={styles.input} autoCapitalize="none" autoCorrect={false} value={source.username??''} onChangeText={username=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,username}:s)})}/>
+              <Text style={styles.label}>パスワード（端末内SecureStoreに保存、設定JSONには入れません）</Text>
+              <TextInput style={styles.input} secureTextEntry placeholder={source.credentialRef?'保存済み（変更時のみ入力）':'パスワード'} onEndEditing={async e=>{const pw=e.nativeEvent.text;if(!pw)return;const ref=source.credentialRef??`source-${source.id}`;try{await saveCredential(ref,`${source.username??''}:${pw}`);setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,credentialRef:ref}:s)});Alert.alert('認証情報','保存しました')}catch(err){Alert.alert('認証情報',String(err))}}}/>
+            </>}
+            <Text style={styles.label}>タイムアウト（ms）</Text>
+            <TextInput style={styles.input} keyboardType="numeric" defaultValue={String(source.timeoutMs??10000)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(v>0)setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,timeoutMs:v}:s)})}}/>
+          </>}
+          {source.kind==='image-file'&&<>
+            <Text style={styles.label}>画像ファイルURI</Text>
+            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+          </>}
+          {source.kind==='folder'&&<>
+            <Text style={styles.label}>フォルダURI</Text>
+            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+            <Text style={styles.label}>読み込み順序</Text>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{([['name','ファイル名順'],['modified','更新時刻順']] as const).map(([v,label])=><Pressable key={v} style={[styles.chip,(source.folderOrder??'name')===v&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,folderOrder:v}:s)})}><Text>{label}</Text></Pressable>)}</View>
+            <Text style={styles.label}>対象拡張子（カンマ区切り）</Text>
+            <TextInput style={styles.input} autoCapitalize="none" autoCorrect={false} defaultValue={(source.fileExtensions??['jpg','jpeg','png','bmp']).join(',')} onEndEditing={e=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,fileExtensions:e.nativeEvent.text.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)}:s)})}/>
+            <Text style={styles.label}>読み込み後移動フォルダーURI（空なら移動しない）</Text>
+            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.moveAfterReadUri??''} onChangeText={moveAfterReadUri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri}:s)})}/>
+            <Button title="消費済みをリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','消費済み記録をリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
+          </>}
+          {source.kind==='usb-uvc'&&<Text>USB UVCカメラを接続し、実行タブで撮像します（撮像のみ）。外部カメラが見つからない場合はその旨表示されます。</Text>}
+          <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/></>}
         </View>)}
         <Text style={styles.section}>撮像条件</Text>
         <Button title="撮像条件追加" onPress={()=>{let n=1;while(system.captureUnits.some(c=>c.name===`撮像条件${String(n).padStart(3,'0')}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像条件${String(n).padStart(3,'0')}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center'}]})}}/>
@@ -283,7 +329,7 @@ function AppInner(){
       </>}
       {tab==='run'&&<>
         <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
-        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
+        <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="外部(UVC)" onPress={()=>setCameraPosition('external')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
         <Text style={styles.section}>{job.name}</Text>
         <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>
         <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
@@ -330,7 +376,7 @@ function AppInner(){
       <Text style={styles.section}>マスター画像登録</Text>
       {masterFlow?.step==='source'&&<>
         <Text>1. 画像ソースを選択</Text>
-        {system.sources.map(src=><Button key={src.id} title={`${src.name}（${src.kind}）`} onPress={()=>{if(src.kind!=='phone-front'&&src.kind!=='phone-back'){Alert.alert('マスター画像',`${src.kind}からの撮像は未実装です。画像読み込みを使ってください`);return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}}/>)}
+        {system.sources.map(src=><Button key={src.id} title={`${src.name}（${src.kind}）`} onPress={async()=>{if(src.kind!=='phone-front'&&src.kind!=='phone-back'){try{const frame=await captureFromSource(src);if(frame.uri)await addMaster(frame.uri,frame.width,frame.height,'capture',src.name);setMasterFlow(null)}catch(e){Alert.alert('マスター画像',String(e))}return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}}/>)}
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
       {masterFlow?.step==='capture'&&<>
@@ -353,7 +399,7 @@ function AppInner(){
       <FlatList data={(picker?.items??[]).filter(n=>n.includes(pickerQuery))} keyExtractor={n=>n} renderItem={({item})=><Pressable style={[styles.chip,{marginBottom:8}]} onPress={()=>{picker?.onPick(item);setPicker(null);setPickerQuery('')}}><Text>{item}</Text></Pressable>}/>
       <Button title="キャンセル" onPress={()=>{setPicker(null);setPickerQuery('')}}/>
     </View></Modal>
-    <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection'||made.kind==='preprocess')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess').slice(-1)[0]?.name;u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
+    <Modal visible={insertAt!==null} transparent animationType="slide"><View style={styles.modal}><ScrollView>{unitTemplates.map(t=><Button key={t.label} title={t.label} onPress={()=>{const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}}/>)}</ScrollView><Button title="閉じる" onPress={()=>setInsertAt(null)}/></View></Modal>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
 }

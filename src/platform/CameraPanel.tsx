@@ -13,7 +13,7 @@ export interface CameraPanelHandle {
 }
 
 interface Props {
-  position: 'back' | 'front';
+  position: 'back' | 'front' | 'external';
   onPermissionChange?: (granted: boolean) => void;
 }
 
@@ -22,7 +22,12 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
   ref,
 ) {
   const cameraRef = useRef<any>(null);
-  const device = vc.useCameraDevice(position);
+  // External (USB UVC) cameras have no fixed position slot; pick the first
+  // device VisionCamera reports as 'external'. Both hooks run unconditionally.
+  const devices = vc.useCameraDevices();
+  const builtinDevice = vc.useCameraDevice(position === 'external' ? 'back' : position);
+  const device =
+    position === 'external' ? devices.find((d: any) => d.position === 'external') : builtinDevice;
   const { hasPermission, requestPermission } = vc.useCameraPermission();
 
   useEffect(() => {
@@ -60,11 +65,19 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
     },
   }));
 
-  if (!device || !hasPermission) {
+  if (!hasPermission) {
     return (
       <View style={styles.center}>
-        <Text>カメラ権限またはデバイスがありません</Text>
+        <Text>カメラ権限がありません</Text>
         <Button title="権限を許可" onPress={() => void requestPermission()} />
+      </View>
+    );
+  }
+  if (!device) {
+    return (
+      <View style={styles.center}>
+        <Text>{position === 'external' ? '外部カメラが見つかりません' : 'カメラデバイスがありません'}</Text>
+        {position === 'external' ? <Text>USBカメラを接続してください（接続すると自動で表示されます）</Text> : null}
       </View>
     );
   }

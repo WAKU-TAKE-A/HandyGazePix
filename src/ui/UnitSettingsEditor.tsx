@@ -18,6 +18,9 @@ export interface UnitSettingsEditorProps {
   imageBlockNames?: string[];
   roiNames?: string[];
   onPreviewPreprocess?: (unit: FlowUnit) => void;
+  /** Earlier block names in the job, for AND/OR target selection. */
+  blockNames?: string[];
+  masterNames?: string[];
 }
 
 function paramError(def: ParamDef, text: string): string | null {
@@ -30,9 +33,9 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], masterNames = [] }: UnitSettingsEditorProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocess'>(null);
+  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocess' | 'logic' | 'master'>(null);
   const [pickerQuery, setPickerQuery] = useState('');
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
   const params = unit.params ?? {};
@@ -208,7 +211,10 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           />
           <Button title="削除" onPress={() => setJudgement(judgement.filter((_, i) => i !== index))} />
         </View>
-        {cond.equals !== undefined ? <Text style={styles.meta}>一致条件: {String(cond.equals)}（JSONで編集）</Text> : null}
+        <View style={styles.row}>
+          <Text style={styles.meta}>一致条件（任意）</Text>
+          <TextInput style={[styles.input, styles.boundInput]} placeholder="空なら上下限のみ" defaultValue={cond.equals === undefined ? '' : String(cond.equals)} onEndEditing={(e) => { const text = e.nativeEvent.text.trim(); setJudgement(judgement.map((c, i) => { if (i !== index) return c; const updated = { ...c }; if (text === '') delete updated.equals; else updated.equals = Number.isFinite(Number(text)) && text !== '' && !isNaN(Number(text)) && /^[0-9.\-]+$/.test(text) ? Number(text) : text; return updated; })); }} />
+        </View>
         {rowError ? <Text style={styles.error}>{rowError}</Text> : null}
       </View>
     );
@@ -292,9 +298,9 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             <Text style={styles.meta}>式はこの名前で参照します。改名の確定は入力欄を離れたときです。</Text>
           </View>
 
-          {(unit.kind === 'inspection' || unit.kind === 'preprocess') ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') ? (
             <View style={styles.field}>
-              <Text style={styles.label}>{unit.kind === 'preprocess' ? '入力画像ブロック（必須）' : '撮像ブロック（必須）'}</Text>
+              <Text style={styles.label}>{unit.kind === 'inspection' ? '撮像ブロック（必須）' : '入力画像ブロック（必須）'}</Text>
               {unit.captureBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, captureBlockName: undefined })}><Text>{unit.captureBlockName} ×</Text></Pressable></View> : <Text style={styles.error}>未設定です</Text>}
               <Button title="撮像ブロックを追加" onPress={() => setPickerKind('image')} />
             </View>
@@ -305,6 +311,21 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(unit.roiRefs ?? []).map((name) => <Pressable key={name} style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiRefs: (unit.roiRefs ?? []).filter((x) => x !== name) })}><Text>{name} ×</Text></Pressable>)}</View>
               {!(unit.roiRefs?.length) && !(unit.rois?.length) ? <Text style={styles.error}>ROIが未設定です</Text> : null}
               <Button title="ROIを追加" onPress={() => setPickerKind('roi')} />
+            </View>
+          ) : null}
+          {unit.kind === 'position-correction' ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>マスター画像</Text>
+              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（テンプレート画像URIで指定も可）</Text>}
+              <Button title="マスター画像を選択" onPress={() => setPickerKind('master')} />
+            </View>
+          ) : null}
+          {unit.kind === 'logic' ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>対象ブロック（必須、複数可）</Text>
+              <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(unit.targetBlockNames ?? []).map((name) => <Pressable key={name} style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, targetBlockNames: (unit.targetBlockNames ?? []).filter((x) => x !== name) })}><Text>{name} ×</Text></Pressable>)}</View>
+              {!(unit.targetBlockNames?.length) ? <Text style={styles.error}>対象ブロックが未設定です</Text> : null}
+              <Button title="対象ブロックを追加" onPress={() => setPickerKind('logic')} />
             </View>
           ) : null}
           {unit.kind === 'preprocess' ? (
@@ -335,15 +356,17 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           ) : null}
           <Modal visible={pickerKind !== null} animationType="slide">
             <View style={{ flex: 1, padding: 16, gap: 12 }}>
-              <Text style={styles.label}>{pickerKind === 'roi' ? 'ROIを選択' : pickerKind === 'preprocess' ? '前処理を選択' : '撮像ブロックを選択'}</Text>
+              <Text style={styles.label}>{pickerKind === 'roi' ? 'ROIを選択' : pickerKind === 'preprocess' ? '前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : '撮像ブロックを選択'}</Text>
               <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false} />
               <FlatList
-                data={(pickerKind === 'roi' ? roiNames : pickerKind === 'preprocess' ? PREPROCESS_TYPES.map((t) => t.label) : imageBlockNames).filter((n) => n.includes(pickerQuery))}
+                data={(pickerKind === 'roi' ? roiNames : pickerKind === 'preprocess' ? PREPROCESS_TYPES.map((t) => t.label) : pickerKind === 'logic' ? blockNames : pickerKind === 'master' ? masterNames : imageBlockNames).filter((n) => n.includes(pickerQuery))}
                 keyExtractor={(n) => n}
                 renderItem={({ item }) => (
                   <Pressable style={[styles.chip, { marginBottom: 8 }]} onPress={() => {
                     if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
                     else if (pickerKind === 'preprocess') { const t = PREPROCESS_TYPES.find((x) => x.label === item); if (t) onChange({ ...unit, preprocess: [...(unit.preprocess ?? []), { id: `pre-${Date.now()}`, type: t.type, params: Object.fromEntries(t.params.filter((pd) => pd.default !== undefined).map((pd) => [pd.key, pd.default as string | number | boolean])) }] }); }
+                    else if (pickerKind === 'logic') onChange({ ...unit, targetBlockNames: [...new Set([...(unit.targetBlockNames ?? []), item])] });
+                    else if (pickerKind === 'master') onChange({ ...unit, masterImageName: item });
                     else onChange({ ...unit, captureBlockName: item });
                     setPickerKind(null); setPickerQuery('');
                   }}><Text>{item}</Text></Pressable>
@@ -416,7 +439,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             />
             <Text style={styles.meta}>出力キーをそのまま参照できます。上下限と両方ある場合は両方成立でOKです。</Text>
           </View>
-          <Text style={styles.meta}>ROI・前処理・switch条件・繰り返しの中身はJSONモードで編集してください。</Text>
+          <Text style={styles.meta}>判定式以外の設定はこのフォームで完結します。JSONモードはエージェント向けの確認・一括編集用です。</Text>
         </>
       )}
     </View>

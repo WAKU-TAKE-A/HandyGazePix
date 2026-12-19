@@ -156,7 +156,16 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
             ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
             ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
           })
-        : await vision.shapeMatch(templateUri, frame.uri, {});
+        : await vision.shapeMatch(templateUri, frame.uri, {
+            angleStartDeg: Number(unit.params?.angleStartDeg ?? -30),
+            angleEndDeg: Number(unit.params?.angleEndDeg ?? 30),
+            angleStepDeg: Number(unit.params?.angleStepDeg ?? 2),
+            scaleMin: Number(unit.params?.scaleMin ?? 0.9),
+            scaleMax: Number(unit.params?.scaleMax ?? 1.1),
+            scaleStep: Number(unit.params?.scaleStep ?? 0.1),
+            gradientThreshold: Number(unit.params?.gradientThreshold ?? 30),
+            maxFeatures: Number(unit.params?.maxFeatures ?? 300),
+          });
     for (const st of result.stages ?? []) {
       logDebug(result.ok ? 'info' : 'warn', 'native', `${type}:${st.stage}`, { ms: st.ms, detail: st.detail });
     }
@@ -166,6 +175,7 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
       x: result.center?.x ?? result.x ?? 0,
       y: result.center?.y ?? result.y ?? 0,
       angle: result.angleDeg ?? 0,
+      scale: result.scale ?? 1,
       matches: result.matches ?? 0,
       inliers: result.inliers ?? 0,
     };

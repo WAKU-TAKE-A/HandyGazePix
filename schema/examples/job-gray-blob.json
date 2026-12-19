@@ -1,6 +1,6 @@
 {
   "format": "handygazepix",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "job",
   "payload": {
     "id": "job-example",
