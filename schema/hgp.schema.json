@@ -2035,6 +2035,101 @@
   ],
   "x-preprocessTypes": [
     {
+      "type": "grayscale",
+      "label": "グレースケール化",
+      "params": [
+        {
+          "key": "method",
+          "label": "method",
+          "type": "enum",
+          "options": [
+            "mean",
+            "weighted",
+            "R",
+            "G",
+            "B",
+            "H",
+            "S",
+            "V",
+            "R-G",
+            "G-B",
+            "B-R"
+          ],
+          "effect": "processing",
+          "default": "mean",
+          "description": "mean=単純平均, weighted=加重平均, R/G/B/H/S/V=チャンネル抽出, R-G等=チャンネル差分"
+        },
+        {
+          "key": "offset",
+          "label": "offset（差分用）",
+          "type": "number",
+          "effect": "processing",
+          "min": -255,
+          "max": 255,
+          "default": 128
+        }
+      ]
+    },
+    {
+      "type": "channel-extract",
+      "label": "チャンネル抽出（RGB/HSV）",
+      "params": [
+        {
+          "key": "channel",
+          "label": "channel",
+          "type": "enum",
+          "options": [
+            "R",
+            "G",
+            "B",
+            "H",
+            "S",
+            "V"
+          ],
+          "effect": "processing",
+          "default": "R"
+        }
+      ]
+    },
+    {
+      "type": "mean",
+      "label": "平均化フィルター（mean）",
+      "params": [
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "borderType",
+          "label": "borderType",
+          "type": "enum",
+          "options": [
+            "BORDER_CONSTANT",
+            "BORDER_REPLICATE",
+            "BORDER_REFLECT",
+            "BORDER_REFLECT101",
+            "BORDER_ISOLATED"
+          ],
+          "effect": "processing",
+          "default": "BORDER_REFLECT"
+        }
+      ]
+    },
+    {
       "type": "blur",
       "label": "ぼかし",
       "params": [
@@ -2700,6 +2795,9 @@
         },
         "type": {
           "enum": [
+            "grayscale",
+            "channel-extract",
+            "mean",
             "blur",
             "smoothed-difference",
             "threshold",

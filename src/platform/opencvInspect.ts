@@ -76,6 +76,9 @@ const SUPPORTED_PREPROCESS = new Set([
   'range-threshold',
   'min-filter',
   'max-filter',
+  'grayscale',
+  'channel-extract',
+  'mean',
 ]);
 
 // Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
@@ -84,6 +87,20 @@ function toGray(cv: any, mat: any): any {
   const dst = cv.createObject('mat', 0, 0, CV_8UC1);
   try { cv.invoke('cvtColor', mat, dst, COLOR_BGR2GRAY); return dst; }
   catch { return mat; } // already single-channel
+}
+function meanGray(cv: any, mat: any): any {
+  try {
+    const parts = [0, 1, 2].map((idx) => {
+      const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('extractChannel', mat, dst, idx);
+      return dst;
+    });
+    const tmp = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('addWeighted', parts[0], 1 / 3, parts[1], 1 / 3, 0, tmp);
+    const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('addWeighted', tmp, 1, parts[2], 1 / 3, 0, dst);
+    return dst;
+  } catch { return mat; } // already single-channel
 }
 function monoConvert(cv: any, mat: any, mode: string): any {
   const channel = (idx: number) => {
@@ -108,7 +125,7 @@ function monoConvert(cv: any, mat: any, mode: string): any {
       cv.invoke('addWeighted', channel(2), 2 / 3, channel(1), -1 / 3, 85, dst);
       return dst;
     }
-    default: return toGray(cv, mat);
+    default: return meanGray(cv, mat);
   }
 }
 
@@ -129,7 +146,8 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'median': {
-        cv.invoke('medianBlur', mat, dst, oddKsize(p.ksize, 3));
+        const k = oddKsize(p.ksize, 3);
+        cv.invoke('medianBlur', k > 5 ? meanGray(cv, mat) : mat, dst, k);
         break;
       }
       case 'morphology': {
@@ -154,7 +172,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
       }
       case 'threshold':
       case 'adaptive-threshold': {
-        const gray = toGray(cv, mat);
+        const gray = meanGray(cv, mat);
         if (step.type === 'threshold') {
           const tType = THRESH_TYPES[String(p.type ?? 'THRESH_BINARY')] ?? THRESH_BINARY;
           cv.invoke('threshold', gray, dst, Number(p.thresh ?? 125), Number(p.maxval ?? 255), tType);
@@ -174,7 +192,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         cv.invoke('convertScaleAbs', mat, dst, Number(p.factor ?? 1.2), Number(p.beta ?? 0));
         break;
       case 'edge': {
-        const gray = toGray(cv, mat);
+        const gray = meanGray(cv, mat);
         cv.invoke('Canny', gray, dst, Number(p.threshold1 ?? 0), Number(p.threshold2 ?? 0));
         break;
       }
@@ -191,7 +209,8 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         // Hue-centred extraction in HSV. hue is degrees 0-360,
         // hueTolerance is the half-width in degrees (default 15).
         const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
-        cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV);
+        try { cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV); }
+        catch { throw new Error('色抽出にはカラー画像が必要です（グレースケール入力）'); }
         const hueDeg = ((Number(p.hue ?? 0) % 360) + 360) % 360;
         const tolDeg = Math.max(1, Number(p.hueTolerance ?? 15));
         const satMin = Number(p.saturationMin ?? 50);
@@ -226,7 +245,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'range-threshold': {
-        const gray = toGray(cv, mat);
+        const gray = meanGray(cv, mat);
         const mask = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('inRange', gray, cv.createObject('scalar', Number(p.min ?? 0)), cv.createObject('scalar', Number(p.max ?? 128)), mask);
         const outside = cv.createObject('mat', 0, 0, CV_8UC1);
@@ -242,6 +261,53 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         const kernel = cv.invoke('getStructuringElement', 0, cv.createObject('size', kx, ky));
         const iterations = Math.max(1, Math.round(Number(p.iterations ?? 1)));
         cv.invoke(step.type === 'min-filter' ? 'erode' : 'dilate', mat, dst, kernel, cv.createObject('point', -1, -1), iterations);
+        break;
+      }
+      case 'grayscale': {
+        const method = String(p.method ?? 'mean');
+        let gray: any;
+        if (method === 'mean') gray = meanGray(cv, mat);
+        else if (method === 'weighted') gray = toGray(cv, mat);
+        else if (['R', 'G', 'B', 'H', 'S', 'V'].includes(method)) {
+          let src = mat; let idx = method === 'R' ? 2 : method === 'G' ? 1 : 0;
+          if (['H', 'S', 'V'].includes(method)) {
+            const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
+            try { cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV); }
+            catch { throw new Error('HSV抽出にはカラー画像が必要です（グレースケール入力）'); }
+            src = hsv; idx = method === 'H' ? 0 : method === 'S' ? 1 : 2;
+          }
+          gray = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('extractChannel', src, gray, idx);
+        } else {
+          const pairs: Record<string, [number, number]> = { 'R-G': [2, 1], 'G-B': [1, 0], 'B-R': [0, 2] };
+          const [a, b] = pairs[method] ?? [2, 1];
+          const ca = cv.createObject('mat', 0, 0, CV_8UC1);
+          const cb = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('extractChannel', mat, ca, a);
+          cv.invoke('extractChannel', mat, cb, b);
+          gray = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('addWeighted', ca, 1, cb, -1, Number(p.offset ?? 128), gray);
+        }
+        cv.invoke('copyTo', gray, dst, gray);
+        break;
+      }
+      case 'channel-extract': {
+        const ch = String(p.channel ?? 'R');
+        let src = mat;
+        let idx = 2;
+        if (ch === 'R') idx = 2; else if (ch === 'G') idx = 1; else if (ch === 'B') idx = 0;
+        else {
+          const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
+          try { cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV); }
+          catch { throw new Error('HSV抽出にはカラー画像が必要です（グレースケール入力）'); }
+          src = hsv;
+          idx = ch === 'H' ? 0 : ch === 'S' ? 1 : 2;
+        }
+        cv.invoke('extractChannel', src, dst, idx);
+        break;
+      }
+      case 'mean': {
+        cv.invoke('blur', mat, dst, cv.createObject('size', Math.max(1, Math.round(Number(p.ksize_x ?? 3))), Math.max(1, Math.round(Number(p.ksize_y ?? 3)))), cv.createObject('point', -1, -1), borderTypeOf(p));
         break;
       }
       default:
