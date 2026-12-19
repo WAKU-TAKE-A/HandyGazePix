@@ -16,7 +16,7 @@ export interface EngineHooks{
 export class RunContext{
  variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,any[]>(); cancelled=false; depth=0; chainUnitNames:string[][]=[];
  constructor(public system:SystemDef,public job:Job,public simulation=false){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial])}
- resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定}throw new Error(`参照できません: ${name}`)};
+ resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定;if(key==='ok'&&out)return out.判定==='OK';if(key==='ng'&&out)return out.判定==='NG'}throw new Error(`参照できません: ${name}`)};
  eval=(expr:string)=>new ExpressionEvaluator(this.resolve).evaluate(expr);
 }
 class BreakSignal{} class ContinueSignal{} class EndSignal{constructor(public judgement:Judgement){}}
