@@ -51,6 +51,31 @@ const out = (key: string, label: string, type: OutputDef['type'] = 'number', uni
   key, label, type, unit,
 });
 
+// ONNX params (推測契約・判断待ち, 2026-12-19). Defaults must match
+// resolveOnnxParams in src/core/onnx.ts (a test asserts this). Every param
+// here is read by the inference path; per-type extras are appended by the
+// caller so no ineffective item is listed (classification has no
+// scoreThreshold: it always returns top1 and judgement uses score bounds).
+const onnxCommonParams = (
+  contractOptions: string[],
+  contractDescription: string,
+  sizeDefault: number,
+  extra: ParamDef[],
+): ParamDef[] => [
+  str('modelUri', 'モデルURI', { default: '', description: '端末内のモデルファイル（.onnx）のURI。未指定はエラー' }),
+  en('contract', '出力契約', contractOptions, { default: contractOptions[0], description: contractDescription }),
+  int('inputWidth', 'モデル入力幅', { min: 1, max: 4096, default: sizeDefault, unit: 'px', description: 'ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる' }),
+  int('inputHeight', 'モデル入力高さ', { min: 1, max: 4096, default: sizeDefault, unit: 'px' }),
+  num('meanR', '正規化mean R', { min: -2, max: 2, default: 0.485, description: '(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）' }),
+  num('meanG', '正規化mean G', { min: -2, max: 2, default: 0.456 }),
+  num('meanB', '正規化mean B', { min: -2, max: 2, default: 0.406 }),
+  num('stdR', '正規化std R', { min: 0.0001, max: 10, default: 0.229 }),
+  num('stdG', '正規化std G', { min: 0.0001, max: 10, default: 0.224 }),
+  num('stdB', '正規化std B', { min: 0.0001, max: 10, default: 0.225 }),
+  str('labels', 'クラス名（カンマ区切り）', { default: '', description: '例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示' }),
+  ...extra,
+];
+
 export const INSPECTION_TYPES: UnitTypeDef[] = [
   {
     kind: 'inspection', inspectionType: 'gray', label: '濃淡検査', implemented: 'native',
@@ -73,6 +98,20 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
       int('maxArea', '最大面積（0で無制限）', { min: 0, default: 0, unit: 'px' }),
     ],
     outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array')],
+  },
+  {
+    kind: 'inspection', inspectionType: 'geometry', label: '最小矩形・円（内接/外接）', implemented: 'native',
+    note: 'IJTools OCV_BoundingRect/OCV_MinAreaRect/OCV_MinEnclosingCircle準拠で出力は数値+ROI。入力は自動2値化（auto=Otsu、fixed=しきい値）し、edgeMode=laplacianではラプラシアン→絶対値→Otsu。前景の明暗はforegroundで明示（推測しない）。外接円はfast-opencvにminEnclosingCircleが無いため輪郭点列から計算、内接円は距離変換の最大値、内接矩形は輪郭多角形内の最大矩形、内接回転矩形は凸包辺角度候補から最大。rois出力は後段ブロックのROI入力（roiBlockName）で使える。推測実装・判断待ち。',
+    params: [
+      en('shape', '形状', ['bounding-rect', 'min-area-rect', 'enclosing-circle', 'inscribed-rect', 'inscribed-rotated-rect', 'inscribed-circle'], { default: 'bounding-rect', description: 'bounding-rect=最小水平矩形、min-area-rect=最小回転矩形、enclosing-circle=最小外接円、inscribed-*=最大内接' }),
+      en('target', '対象', ['largest', 'all'], { default: 'largest', description: 'largest=最大ブロブのみ、all=全前景ブロブ（面積順）' }),
+      en('thresholdMode', '2値化', ['auto', 'fixed'], { default: 'auto', description: 'auto=Otsu自動、fixed=しきい値固定' }),
+      int('threshold', '2値化しきい値（fixed時）', { min: 0, max: 255, default: 128 }),
+      en('foreground', '前景', ['dark', 'light'], { default: 'dark', description: 'dark=しきい値以下が前景、light=しきい値超が前景' }),
+      en('edgeMode', 'エッジ自動適用', ['none', 'laplacian'], { default: 'none', description: 'laplacian=ラプラシアンでエッジ抽出してから自動2値化（このときforegroundはlight推奨）' }),
+      int('minArea', '最小面積', { min: 1, default: 10, unit: 'px' }),
+    ],
+    outputs: [out('count', '対象数', 'integer'), out('x', '左上X', 'number', 'px'), out('y', '左上Y', 'number', 'px'), out('width', '幅', 'number', 'px'), out('height', '高さ', 'number', 'px'), out('centerX', '中心X', 'number', 'px'), out('centerY', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('radius', '半径（円）', 'number', 'px'), out('area', '面積', 'number', 'px'), out('widths', '幅一覧', 'array'), out('heights', '高さ一覧', 'array'), out('areas', '面積一覧', 'array'), out('radii', '半径一覧', 'array'), out('centerXs', '中心X一覧', 'array'), out('centerYs', '中心Y一覧', 'array'), out('angles', '角度一覧', 'array'), out('rois', 'ROI一覧（後段で使用可）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'profile', label: 'プロファイル', implemented: 'native',
@@ -158,22 +197,46 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
     outputs: [out('value', 'メーター数値'), out('angleDeg', '針角度', 'number', 'deg'), out('edgeStrength', 'エッジ強度'), out('count', '検出数', 'integer')],
   },
   {
-    kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'partial',
-    note: 'モデルの読み込み確認まで。前処理・後処理契約はモデル登録時に検証する。',
-    params: [str('modelUri', 'モデルURI', { default: '' })],
-    outputs: [out('modelLoaded', 'モデル読込', 'boolean'), out('inputs', '入力名一覧', 'array'), out('outputs', '出力名一覧', 'array')],
+    kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'native',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    params: onnxCommonParams(
+      ['rf-detr', 'yolox'],
+      'rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力',
+      640,
+      [
+        num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'この値以上の検出だけを返す' }),
+        num('nmsThreshold', 'NMS IoUしきい値', { min: 0, max: 1, default: 0.5, description: 'クラス別NMSで重なりがこの値を超えた低スコア検出を除く' }),
+        int('maxDetections', '最大検出数', { min: 1, max: 10000, default: 100 }),
+      ],
+    ),
+    outputs: [out('count', '検出数', 'integer'), out('bestScore', '最高スコア'), out('bestLabel', '最高スコアのクラス名', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、元画像座標px）', 'array')],
   },
   {
-    kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'partial',
-    note: 'モデルの読み込み確認まで。マスク面積判定は未実装。',
-    params: [str('modelUri', 'モデルURI', { default: '' })],
-    outputs: [out('modelLoaded', 'モデル読込', 'boolean'), out('inputs', '入力名一覧', 'array'), out('outputs', '出力名一覧', 'array')],
+    kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'native',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    params: onnxCommonParams(
+      ['rf-detr-seg', 'generic'],
+      'rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax',
+      640,
+      [
+        num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでこの値以上のインスタンスだけを返す。genericでは使わない（argmax面積比のため）' }),
+        num('maskThreshold', 'マスクしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでsigmoid(マスクlogit)がこの値以上の画素をマスクとする。genericでは使わない' }),
+      ],
+    ),
+    outputs: [out('count', 'セグメント数', 'integer'), out('bestLabel', '最良セグメントのクラス名', 'string'), out('bestScore', '最良スコア（genericでは最大面積比）'), out('maskAreaRatio', '最良マスク面積比（ROI比）'), out('centroidX', '最良マスク重心X', 'number', 'px'), out('centroidY', '最良マスク重心Y', 'number', 'px'), out('segments', 'セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）', 'array')],
   },
   {
-    kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'partial',
-    note: 'モデルの読み込み確認まで。',
-    params: [str('modelUri', 'モデルURI', { default: '' })],
-    outputs: [out('modelLoaded', 'モデル読込', 'boolean'), out('inputs', '入力名一覧', 'array'), out('outputs', '出力名一覧', 'array')],
+    kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'native',
+    note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    params: onnxCommonParams(
+      ['generic'],
+      'generic=[1,C]または[C]のlogitsをsoftmax',
+      224,
+      [
+        int('topK', 'topK件数', { min: 1, max: 1000, default: 5, description: 'topK出力に含める上位件数（クラス数で頭打ち）' }),
+      ],
+    ),
+    outputs: [out('label', '分類クラス名', 'string'), out('score', '分類スコア'), out('index', '分類クラス番号', 'integer'), out('topK', '上位一覧（label/score/index）', 'array')],
   },
 ];
 

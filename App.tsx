@@ -60,7 +60,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.5';
+const JS_BUILD='2026-12-19.6';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -211,7 +211,7 @@ function AppInner(){
   const pickFile=async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}const r=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(!r.canceled)Alert.alert('ファイル選択',r.assets[0].name)};
 
   return <View style={styles.root}>
-    <View style={styles.header}><Text style={styles.title}>Vision Inspection</Text><Text>{status}</Text></View>
+    <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
     <View style={styles.tabs}>{(['jobs','sources','roi','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>

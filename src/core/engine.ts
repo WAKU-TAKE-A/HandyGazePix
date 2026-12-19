@@ -1,8 +1,9 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
-import { applyPreprocess, blobs, demoRaster, measureBasic, profile } from './image';
+import { applyPreprocess, blobs, demoRaster, geometrySim, measureBasic, profile } from './image';
 import type { FlowUnit, FrameRef, Job, Judgement, RasterImage, Roi, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
+import { judgeCondition } from './arrayJudgement';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
 export interface EngineHooks{
@@ -55,11 +56,7 @@ export class ExecutionEngine{
   outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date())};results.push(result);ctx.outputs.set(unit.name,outputs);this.hooks.onUnit?.(result,unit)}
  private judge(unit:FlowUnit,o:Record<string,Value>,ctx:RunContext):{judgement:Judgement;reasons:string[]}{const p=unit.params??{};const reasons:string[]=[];
   if(o.positionCorrectionError&&p.allowPositionCorrectionFailure!==true)reasons.push('位置補正失敗');
-  for(const cond of unit.judgement??[]){const key=cond.roi?`${cond.roi}.${cond.output}`:cond.output;const v=o[key]??o[cond.output];
-   if(cond.equals!==undefined){if(v!==cond.equals)reasons.push(`${key}が${String(cond.equals)}ではありません（現在: ${String(v)}）`);continue}
-   if(typeof v!=='number'){reasons.push(`${key}が数値ではありません`);continue}
-   if(cond.min!==undefined&&v<cond.min)reasons.push(`${key}が下限${cond.min}未満です（現在: ${v}）`);
-   if(cond.max!==undefined&&v>cond.max)reasons.push(`${key}が上限${cond.max}超です（現在: ${v}）`)}
+  for(const cond of unit.judgement??[]){const reason=judgeCondition(o,cond);if(reason)reasons.push(reason)}
   if(unit.judgementExpression){try{const ok=new ExpressionEvaluator((name)=>{if(name in o)return o[name];return ctx.resolve(name)}).evaluate(unit.judgementExpression);if(!ok)reasons.push(`判定式が成立しません: ${unit.judgementExpression}`)}catch(e){reasons.push(`判定式エラー: ${e instanceof Error?e.message:String(e)}`)}}
   // Legacy judgement params (pre-judgement-list jobs)
   if(typeof o.mean==='number'&&(o.mean<Number(p.minMean??0)||o.mean>Number(p.maxMean??255)))reasons.push('meanが旧判定範囲外です');
@@ -91,6 +88,7 @@ export class ExecutionEngine{
   if(!rawUnit.captureBlockName)throw new Error('撮像ブロックが未設定です');const frame=ctx.frameByBlock.get(rawUnit.captureBlockName);
   if(!frame)throw new Error(rawUnit.captureBlockName?`撮像ブロック「${rawUnit.captureBlockName}」の画像がありません`:'撮像画像がありません');
   const refs=(rawUnit.roiRefs??[]).map(n=>{const r=this.system.rois.find(x=>x.name===n);if(!r)throw new Error(`共通ROI「${n}」がありません`);return r});
+  if(rawUnit.roiBlockName){const src=ctx.outputs.get(rawUnit.roiBlockName);const produced=src?.rois;if(!Array.isArray(produced))throw new Error(`ROI出力ブロック「${rawUnit.roiBlockName}」のROIがありません（先に実行してください）`);for(const r of produced as unknown as Roi[])refs.push(r)}
   const names=[...refs,...(rawUnit.rois??[])].map(r=>r.name);
   if(new Set(names).size!==names.length)throw new Error('ROI名がブロック内で重複しています');
   const resolveAnchor=(r:Roi):Roi=>{const W=frame.width||0,H=frame.height||0;if(!r.anchor||r.anchor==='arbitrary'||!W||!H)return r;const w=Math.min(r.width,W),h=Math.min(r.height,H);const pos={'full':{x:0,y:0,width:W,height:H},'center':{x:(W-w)/2,y:(H-h)/2,width:w,height:h},'top-left':{x:0,y:0,width:w,height:h},'top-right':{x:W-w,y:0,width:w,height:h},'bottom-right':{x:W-w,y:H-h,width:w,height:h},'bottom-left':{x:0,y:H-h,width:w,height:h}}[r.anchor];return{...r,...pos}};
@@ -118,7 +116,9 @@ export class ExecutionEngine{
   const raster=applyPreprocess(source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480)),unit.preprocess);const type=unit.inspectionType??'gray';
   if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
   if(type==='blob'){const list=blobs(raster,Number(unit.params?.threshold??128),roi);return{count:list.length,area:list[0]?.area??0,centroidX:list[0]?.centroidX??0,centroidY:list[0]?.centroidY??0,blobs:list as unknown as Value}}
+  if(type==='geometry')return geometrySim(unit,raster,roi);
   if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x');return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
+  if(type.startsWith('onnx'))throw new Error('ONNX推論はネイティブ経路でのみ実行できます（モデル・実画像・ONNX Runtimeが必要です）');
   if(type==='matching-ncc'||type==='shape-matching'||type==='analog-meter')return{count:0,note:'ネイティブ経路でのみ実行可能（テンプレート未指定・ライブラリ未選定・実画像なし）'};
   return{method:unit.method??type,note:'ネイティブアダプタ未接続または対象なし',count:0}}
 }

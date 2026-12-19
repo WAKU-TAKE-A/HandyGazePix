@@ -790,6 +790,198 @@
     },
     {
       "kind": "inspection",
+      "inspectionType": "geometry",
+      "label": "最小矩形・円（内接/外接）",
+      "implemented": "native",
+      "note": "IJTools OCV_BoundingRect/OCV_MinAreaRect/OCV_MinEnclosingCircle準拠で出力は数値+ROI。入力は自動2値化（auto=Otsu、fixed=しきい値）し、edgeMode=laplacianではラプラシアン→絶対値→Otsu。前景の明暗はforegroundで明示（推測しない）。外接円はfast-opencvにminEnclosingCircleが無いため輪郭点列から計算、内接円は距離変換の最大値、内接矩形は輪郭多角形内の最大矩形、内接回転矩形は凸包辺角度候補から最大。rois出力は後段ブロックのROI入力（roiBlockName）で使える。推測実装・判断待ち。",
+      "params": [
+        {
+          "key": "shape",
+          "label": "形状",
+          "type": "enum",
+          "options": [
+            "bounding-rect",
+            "min-area-rect",
+            "enclosing-circle",
+            "inscribed-rect",
+            "inscribed-rotated-rect",
+            "inscribed-circle"
+          ],
+          "effect": "processing",
+          "default": "bounding-rect",
+          "description": "bounding-rect=最小水平矩形、min-area-rect=最小回転矩形、enclosing-circle=最小外接円、inscribed-*=最大内接"
+        },
+        {
+          "key": "target",
+          "label": "対象",
+          "type": "enum",
+          "options": [
+            "largest",
+            "all"
+          ],
+          "effect": "processing",
+          "default": "largest",
+          "description": "largest=最大ブロブのみ、all=全前景ブロブ（面積順）"
+        },
+        {
+          "key": "thresholdMode",
+          "label": "2値化",
+          "type": "enum",
+          "options": [
+            "auto",
+            "fixed"
+          ],
+          "effect": "processing",
+          "default": "auto",
+          "description": "auto=Otsu自動、fixed=しきい値固定"
+        },
+        {
+          "key": "threshold",
+          "label": "2値化しきい値（fixed時）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "foreground",
+          "label": "前景",
+          "type": "enum",
+          "options": [
+            "dark",
+            "light"
+          ],
+          "effect": "processing",
+          "default": "dark",
+          "description": "dark=しきい値以下が前景、light=しきい値超が前景"
+        },
+        {
+          "key": "edgeMode",
+          "label": "エッジ自動適用",
+          "type": "enum",
+          "options": [
+            "none",
+            "laplacian"
+          ],
+          "effect": "processing",
+          "default": "none",
+          "description": "laplacian=ラプラシアンでエッジ抽出してから自動2値化（このときforegroundはlight推奨）"
+        },
+        {
+          "key": "minArea",
+          "label": "最小面積",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "default": 10,
+          "unit": "px"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "対象数",
+          "type": "integer"
+        },
+        {
+          "key": "x",
+          "label": "左上X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "左上Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "width",
+          "label": "幅",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centerX",
+          "label": "中心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centerY",
+          "label": "中心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "angle",
+          "label": "角度",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "radius",
+          "label": "半径（円）",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "area",
+          "label": "面積",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "widths",
+          "label": "幅一覧",
+          "type": "array"
+        },
+        {
+          "key": "heights",
+          "label": "高さ一覧",
+          "type": "array"
+        },
+        {
+          "key": "areas",
+          "label": "面積一覧",
+          "type": "array"
+        },
+        {
+          "key": "radii",
+          "label": "半径一覧",
+          "type": "array"
+        },
+        {
+          "key": "centerXs",
+          "label": "中心X一覧",
+          "type": "array"
+        },
+        {
+          "key": "centerYs",
+          "label": "中心Y一覧",
+          "type": "array"
+        },
+        {
+          "key": "angles",
+          "label": "角度一覧",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "ROI一覧（後段で使用可）",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
       "inspectionType": "profile",
       "label": "プロファイル",
       "implemented": "native",
@@ -1364,31 +1556,162 @@
       "kind": "inspection",
       "inspectionType": "onnx-detection",
       "label": "ONNX物体検出",
-      "implemented": "partial",
-      "note": "モデルの読み込み確認まで。前処理・後処理契約はモデル登録時に検証する。",
+      "implemented": "native",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
           "label": "モデルURI",
           "type": "string",
           "effect": "processing",
-          "default": ""
+          "default": "",
+          "description": "端末内のモデルファイル（.onnx）のURI。未指定はエラー"
+        },
+        {
+          "key": "contract",
+          "label": "出力契約",
+          "type": "enum",
+          "options": [
+            "rf-detr",
+            "yolox"
+          ],
+          "effect": "processing",
+          "default": "rf-detr",
+          "description": "rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力"
+        },
+        {
+          "key": "inputWidth",
+          "label": "モデル入力幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px",
+          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+        },
+        {
+          "key": "inputHeight",
+          "label": "モデル入力高さ",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "正規化mean R",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.485,
+          "description": "(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）"
+        },
+        {
+          "key": "meanG",
+          "label": "正規化mean G",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.456
+        },
+        {
+          "key": "meanB",
+          "label": "正規化mean B",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.406
+        },
+        {
+          "key": "stdR",
+          "label": "正規化std R",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.229
+        },
+        {
+          "key": "stdG",
+          "label": "正規化std G",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.224
+        },
+        {
+          "key": "stdB",
+          "label": "正規化std B",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.225
+        },
+        {
+          "key": "labels",
+          "label": "クラス名（カンマ区切り）",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示"
+        },
+        {
+          "key": "scoreThreshold",
+          "label": "スコアしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "この値以上の検出だけを返す"
+        },
+        {
+          "key": "nmsThreshold",
+          "label": "NMS IoUしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "クラス別NMSで重なりがこの値を超えた低スコア検出を除く"
+        },
+        {
+          "key": "maxDetections",
+          "label": "最大検出数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 10000,
+          "default": 100
         }
       ],
       "outputs": [
         {
-          "key": "modelLoaded",
-          "label": "モデル読込",
-          "type": "boolean"
+          "key": "count",
+          "label": "検出数",
+          "type": "integer"
         },
         {
-          "key": "inputs",
-          "label": "入力名一覧",
-          "type": "array"
+          "key": "bestScore",
+          "label": "最高スコア",
+          "type": "number"
         },
         {
-          "key": "outputs",
-          "label": "出力名一覧",
+          "key": "bestLabel",
+          "label": "最高スコアのクラス名",
+          "type": "string"
+        },
+        {
+          "key": "detections",
+          "label": "検出一覧（label/score/x/y/width/height、元画像座標px）",
           "type": "array"
         }
       ]
@@ -1397,31 +1720,170 @@
       "kind": "inspection",
       "inspectionType": "onnx-segmentation",
       "label": "セグメンテーション",
-      "implemented": "partial",
-      "note": "モデルの読み込み確認まで。マスク面積判定は未実装。",
+      "implemented": "native",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
           "label": "モデルURI",
           "type": "string",
           "effect": "processing",
-          "default": ""
+          "default": "",
+          "description": "端末内のモデルファイル（.onnx）のURI。未指定はエラー"
+        },
+        {
+          "key": "contract",
+          "label": "出力契約",
+          "type": "enum",
+          "options": [
+            "rf-detr-seg",
+            "generic"
+          ],
+          "effect": "processing",
+          "default": "rf-detr-seg",
+          "description": "rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax"
+        },
+        {
+          "key": "inputWidth",
+          "label": "モデル入力幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px",
+          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+        },
+        {
+          "key": "inputHeight",
+          "label": "モデル入力高さ",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "正規化mean R",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.485,
+          "description": "(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）"
+        },
+        {
+          "key": "meanG",
+          "label": "正規化mean G",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.456
+        },
+        {
+          "key": "meanB",
+          "label": "正規化mean B",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.406
+        },
+        {
+          "key": "stdR",
+          "label": "正規化std R",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.229
+        },
+        {
+          "key": "stdG",
+          "label": "正規化std G",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.224
+        },
+        {
+          "key": "stdB",
+          "label": "正規化std B",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.225
+        },
+        {
+          "key": "labels",
+          "label": "クラス名（カンマ区切り）",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示"
+        },
+        {
+          "key": "scoreThreshold",
+          "label": "スコアしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "rf-detr-segでこの値以上のインスタンスだけを返す。genericでは使わない（argmax面積比のため）"
+        },
+        {
+          "key": "maskThreshold",
+          "label": "マスクしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "rf-detr-segでsigmoid(マスクlogit)がこの値以上の画素をマスクとする。genericでは使わない"
         }
       ],
       "outputs": [
         {
-          "key": "modelLoaded",
-          "label": "モデル読込",
-          "type": "boolean"
+          "key": "count",
+          "label": "セグメント数",
+          "type": "integer"
         },
         {
-          "key": "inputs",
-          "label": "入力名一覧",
-          "type": "array"
+          "key": "bestLabel",
+          "label": "最良セグメントのクラス名",
+          "type": "string"
         },
         {
-          "key": "outputs",
-          "label": "出力名一覧",
+          "key": "bestScore",
+          "label": "最良スコア（genericでは最大面積比）",
+          "type": "number"
+        },
+        {
+          "key": "maskAreaRatio",
+          "label": "最良マスク面積比（ROI比）",
+          "type": "number"
+        },
+        {
+          "key": "centroidX",
+          "label": "最良マスク重心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centroidY",
+          "label": "最良マスク重心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "segments",
+          "label": "セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）",
           "type": "array"
         }
       ]
@@ -1430,31 +1892,142 @@
       "kind": "inspection",
       "inspectionType": "onnx-classification",
       "label": "ONNX分類",
-      "implemented": "partial",
-      "note": "モデルの読み込み確認まで。",
+      "implemented": "native",
+      "note": "推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
           "label": "モデルURI",
           "type": "string",
           "effect": "processing",
-          "default": ""
+          "default": "",
+          "description": "端末内のモデルファイル（.onnx）のURI。未指定はエラー"
+        },
+        {
+          "key": "contract",
+          "label": "出力契約",
+          "type": "enum",
+          "options": [
+            "generic"
+          ],
+          "effect": "processing",
+          "default": "generic",
+          "description": "generic=[1,C]または[C]のlogitsをsoftmax"
+        },
+        {
+          "key": "inputWidth",
+          "label": "モデル入力幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 224,
+          "unit": "px",
+          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+        },
+        {
+          "key": "inputHeight",
+          "label": "モデル入力高さ",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 224,
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "正規化mean R",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.485,
+          "description": "(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）"
+        },
+        {
+          "key": "meanG",
+          "label": "正規化mean G",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.456
+        },
+        {
+          "key": "meanB",
+          "label": "正規化mean B",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.406
+        },
+        {
+          "key": "stdR",
+          "label": "正規化std R",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.229
+        },
+        {
+          "key": "stdG",
+          "label": "正規化std G",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.224
+        },
+        {
+          "key": "stdB",
+          "label": "正規化std B",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.225
+        },
+        {
+          "key": "labels",
+          "label": "クラス名（カンマ区切り）",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示"
+        },
+        {
+          "key": "topK",
+          "label": "topK件数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 1000,
+          "default": 5,
+          "description": "topK出力に含める上位件数（クラス数で頭打ち）"
         }
       ],
       "outputs": [
         {
-          "key": "modelLoaded",
-          "label": "モデル読込",
-          "type": "boolean"
+          "key": "label",
+          "label": "分類クラス名",
+          "type": "string"
         },
         {
-          "key": "inputs",
-          "label": "入力名一覧",
-          "type": "array"
+          "key": "score",
+          "label": "分類スコア",
+          "type": "number"
         },
         {
-          "key": "outputs",
-          "label": "出力名一覧",
+          "key": "index",
+          "label": "分類クラス番号",
+          "type": "integer"
+        },
+        {
+          "key": "topK",
+          "label": "上位一覧（label/score/index）",
           "type": "array"
         }
       ]
@@ -2156,7 +2729,7 @@
       "required": [
         "output"
       ],
-      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはx-unitTypesのoutputsに定義されたキー。",
+      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。",
       "properties": {
         "roi": {
           "$ref": "#/$defs/name",
@@ -2164,6 +2737,17 @@
         },
         "output": {
           "type": "string"
+        },
+        "aggregate": {
+          "enum": [
+            "all",
+            "any",
+            "max",
+            "min",
+            "mean",
+            "count"
+          ],
+          "description": "配列判定の集約。all=全要素、any=1つでも、max/min/mean/count=集約値で比較。空配列はcount以外NG、範囲外添字はNG。"
         },
         "min": {
           "type": "number"
@@ -2382,6 +2966,7 @@
             "gray",
             "area-color",
             "blob",
+            "geometry",
             "profile",
             "matching-ncc",
             "shape-matching",
@@ -2429,6 +3014,10 @@
           "items": {
             "$ref": "#/$defs/roi"
           }
+        },
+        "roiBlockName": {
+          "$ref": "#/$defs/name",
+          "description": "ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う。"
         },
         "roiRefs": {
           "type": "array",
