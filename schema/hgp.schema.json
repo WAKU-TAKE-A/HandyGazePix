@@ -1,0 +1,3302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "handygazepix/hgp.schema.json",
+  "title": "HandyGazePix システム・ジョブ定義",
+  "description": "AIエージェント向け契約。システム・ジョブ・ユニットはこのスキーマに従うJSONで表す。未知キーは警告（無視）、型・範囲違反と参照切れはエラー。ユニット名は1ジョブ内でユニーク、式はユニット名で参照する（例: 濃淡検査.判定 = OK）。",
+  "x-schemaVersion": 2,
+  "x-unitTypes": [
+    {
+      "kind": "capture",
+      "label": "撮像",
+      "implemented": "js",
+      "note": "captureUnitIdでシステム登録の撮像ユニットを指定する。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "frameId",
+          "label": "フレームID",
+          "type": "string"
+        },
+        {
+          "key": "sourceId",
+          "label": "ソースID",
+          "type": "string"
+        },
+        {
+          "key": "width",
+          "label": "幅",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "uri",
+          "label": "画像URI",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "preprocess",
+      "label": "前処理",
+      "implemented": "js",
+      "note": "captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "width",
+          "label": "幅",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ",
+          "type": "integer",
+          "unit": "px"
+        }
+      ]
+    },
+    {
+      "kind": "position-correction",
+      "label": "位置補正",
+      "implemented": "native",
+      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。Vision Editionの位置補正（XY・角度θ）準拠。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。",
+      "params": [
+        {
+          "key": "method",
+          "label": "方式",
+          "type": "enum",
+          "options": [
+            "orb",
+            "ncc",
+            "shape"
+          ],
+          "effect": "processing",
+          "default": "orb",
+          "description": "orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング"
+        },
+        {
+          "key": "templateUri",
+          "label": "マスター画像URI（空ならマスター画像名で解決）",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "referenceX",
+          "label": "基準点X（マスター座標）",
+          "type": "number",
+          "effect": "processing",
+          "unit": "px",
+          "description": "未設定ならマスター中心"
+        },
+        {
+          "key": "referenceY",
+          "label": "基準点Y（マスター座標）",
+          "type": "number",
+          "effect": "processing",
+          "unit": "px"
+        },
+        {
+          "key": "minScore",
+          "label": "最小スコア",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.3
+        },
+        {
+          "key": "maxAngleDeg",
+          "label": "許容回転角",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 180,
+          "default": 45,
+          "unit": "deg"
+        },
+        {
+          "key": "minScale",
+          "label": "許容スケール下限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 0.5
+        },
+        {
+          "key": "maxScale",
+          "label": "許容スケール上限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 2
+        },
+        {
+          "key": "allowFailure",
+          "label": "失敗時も補正なしで継続しOK判定可",
+          "type": "boolean",
+          "effect": "processing",
+          "default": false
+        }
+      ],
+      "outputs": [
+        {
+          "key": "dx",
+          "label": "平行移動X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "dy",
+          "label": "平行移動Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "angle",
+          "label": "回転角",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "scale",
+          "label": "スケール",
+          "type": "number"
+        },
+        {
+          "key": "score",
+          "label": "スコア",
+          "type": "number"
+        },
+        {
+          "key": "centerX",
+          "label": "基準点X（実画像）",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centerY",
+          "label": "基準点Y（実画像）",
+          "type": "number",
+          "unit": "px"
+        }
+      ]
+    },
+    {
+      "kind": "logic",
+      "label": "AND/OR判定",
+      "implemented": "js",
+      "note": "推測実装・判断待ち。targetBlockNamesで参照した先行ブロックの判定を合成する。複数画像系統の判定合成用。",
+      "params": [
+        {
+          "key": "operation",
+          "label": "合成方式",
+          "type": "enum",
+          "options": [
+            "and",
+            "or",
+            "nand",
+            "nor",
+            "majority"
+          ],
+          "effect": "control",
+          "default": "and"
+        },
+        {
+          "key": "invert",
+          "label": "結果を反転",
+          "type": "boolean",
+          "effect": "control",
+          "default": false
+        }
+      ],
+      "outputs": [
+        {
+          "key": "okCount",
+          "label": "OK数",
+          "type": "integer"
+        },
+        {
+          "key": "ngCount",
+          "label": "NG数",
+          "type": "integer"
+        },
+        {
+          "key": "total",
+          "label": "対象数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "label": "検査",
+      "implemented": "js",
+      "note": "inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。",
+      "params": [],
+      "outputs": []
+    },
+    {
+      "kind": "switch",
+      "label": "分岐",
+      "implemented": "js",
+      "note": "cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "case",
+          "label": "選択ケース",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "repeat",
+      "label": "繰り返し",
+      "implemented": "js",
+      "note": "body配列のユニット列を繰り返す。",
+      "params": [
+        {
+          "key": "count",
+          "label": "回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 0,
+          "max": 100000,
+          "default": 3
+        },
+        {
+          "key": "maxCount",
+          "label": "最大回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 0,
+          "max": 100000,
+          "default": 100
+        },
+        {
+          "key": "timeoutSeconds",
+          "label": "タイムアウト",
+          "type": "number",
+          "effect": "control",
+          "min": 0,
+          "default": 60,
+          "unit": "s"
+        },
+        {
+          "key": "until",
+          "label": "終了条件式",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "成立したら繰り返しを抜ける式"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "timeout",
+          "label": "タイムアウト",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "kind": "break",
+      "label": "break",
+      "implemented": "js",
+      "params": [],
+      "outputs": []
+    },
+    {
+      "kind": "continue",
+      "label": "continue",
+      "implemented": "js",
+      "params": [],
+      "outputs": []
+    },
+    {
+      "kind": "wait",
+      "label": "手動待機",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "message",
+          "label": "表示文",
+          "type": "string",
+          "effect": "control",
+          "default": "ステップ2"
+        },
+        {
+          "key": "timeoutSeconds",
+          "label": "タイムアウト（0で無効）",
+          "type": "number",
+          "effect": "control",
+          "min": 0,
+          "default": 0,
+          "unit": "s"
+        },
+        {
+          "key": "timeoutAction",
+          "label": "タイムアウト時の動作",
+          "type": "enum",
+          "options": [
+            "ng-next",
+            "abort"
+          ],
+          "effect": "control",
+          "default": "ng-next"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "action",
+          "label": "操作",
+          "type": "string"
+        },
+        {
+          "key": "reason",
+          "label": "理由",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "arithmetic",
+      "label": "四則演算",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "expression",
+          "label": "代入式（複数行可）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: job.NG数 = job.NG数 + 1"
+        }
+      ],
+      "outputs": []
+    },
+    {
+      "kind": "job-call",
+      "label": "ジョブ呼出",
+      "implemented": "js",
+      "note": "params.jobNameで呼出先ジョブ名を指定する（旧jobIdも読む）。連鎖時にユニット名衝突をチェックする。",
+      "params": [
+        {
+          "key": "jobName",
+          "label": "呼出先ジョブ名",
+          "type": "string",
+          "effect": "control",
+          "default": ""
+        },
+        {
+          "key": "maxDepth",
+          "label": "深さ上限",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 100,
+          "default": 10
+        }
+      ],
+      "outputs": [
+        {
+          "key": "judgement",
+          "label": "呼出先判定",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "job-end",
+      "label": "ジョブ終了",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "judgement",
+          "label": "終了判定",
+          "type": "enum",
+          "options": [
+            "OK",
+            "NG"
+          ],
+          "effect": "control",
+          "default": "OK"
+        }
+      ],
+      "outputs": []
+    },
+    {
+      "kind": "communication",
+      "label": "通信",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "protocol",
+          "label": "プロトコル",
+          "type": "enum",
+          "options": [
+            "http",
+            "tcp",
+            "udp",
+            "mqtt"
+          ],
+          "effect": "communication",
+          "default": "http"
+        },
+        {
+          "key": "url",
+          "label": "URL（http/mqtt）",
+          "type": "string",
+          "effect": "communication",
+          "default": ""
+        },
+        {
+          "key": "host",
+          "label": "ホスト（tcp/udp）",
+          "type": "string",
+          "effect": "communication",
+          "default": ""
+        },
+        {
+          "key": "port",
+          "label": "ポート（tcp/udp）",
+          "type": "integer",
+          "effect": "communication",
+          "min": 1,
+          "max": 65535
+        },
+        {
+          "key": "topic",
+          "label": "トピック（mqtt）",
+          "type": "string",
+          "effect": "communication",
+          "default": "inspection/result"
+        },
+        {
+          "key": "method",
+          "label": "HTTPメソッド",
+          "type": "enum",
+          "options": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE"
+          ],
+          "effect": "communication",
+          "default": "POST"
+        },
+        {
+          "key": "payload",
+          "label": "送信データ",
+          "type": "string",
+          "effect": "communication",
+          "default": "{}"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "sent",
+          "label": "送信完了",
+          "type": "boolean"
+        },
+        {
+          "key": "status",
+          "label": "HTTPステータス",
+          "type": "integer"
+        },
+        {
+          "key": "ok",
+          "label": "HTTP成功",
+          "type": "boolean"
+        }
+      ]
+    },
+    {
+      "kind": "plc",
+      "label": "PLC（三菱MC）",
+      "implemented": "js",
+      "params": [
+        {
+          "key": "series",
+          "label": "シリーズ",
+          "type": "enum",
+          "options": [
+            "Q",
+            "iQ-R"
+          ],
+          "effect": "communication",
+          "default": "Q"
+        },
+        {
+          "key": "frame",
+          "label": "フレーム",
+          "type": "enum",
+          "options": [
+            "3E-binary",
+            "4E-binary",
+            "3E-ascii",
+            "4E-ascii"
+          ],
+          "effect": "communication",
+          "default": "3E-binary",
+          "description": "現在は3Eバイナリのみ実装"
+        },
+        {
+          "key": "host",
+          "label": "ホスト",
+          "type": "string",
+          "effect": "communication",
+          "default": "192.168.0.10"
+        },
+        {
+          "key": "port",
+          "label": "ポート",
+          "type": "integer",
+          "effect": "communication",
+          "min": 1,
+          "max": 65535,
+          "default": 5000
+        },
+        {
+          "key": "device",
+          "label": "デバイス",
+          "type": "string",
+          "effect": "communication",
+          "default": "D"
+        },
+        {
+          "key": "address",
+          "label": "アドレス",
+          "type": "integer",
+          "effect": "communication",
+          "min": 0,
+          "default": 100
+        },
+        {
+          "key": "operation",
+          "label": "操作",
+          "type": "enum",
+          "options": [
+            "read",
+            "write"
+          ],
+          "effect": "communication",
+          "default": "read"
+        },
+        {
+          "key": "count",
+          "label": "点数",
+          "type": "integer",
+          "effect": "communication",
+          "min": 1,
+          "max": 960,
+          "default": 1
+        },
+        {
+          "key": "value",
+          "label": "書込値",
+          "type": "integer",
+          "effect": "communication",
+          "default": 0
+        }
+      ],
+      "outputs": [
+        {
+          "key": "endCode",
+          "label": "終了コード",
+          "type": "integer"
+        },
+        {
+          "key": "values",
+          "label": "読出値一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "gray",
+      "label": "濃淡検査",
+      "implemented": "native",
+      "params": [],
+      "outputs": [
+        {
+          "key": "mean",
+          "label": "平均濃淡",
+          "type": "number"
+        },
+        {
+          "key": "min",
+          "label": "最小濃淡",
+          "type": "number"
+        },
+        {
+          "key": "max",
+          "label": "最大濃淡",
+          "type": "number"
+        },
+        {
+          "key": "count",
+          "label": "画素数",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "平均R",
+          "type": "number"
+        },
+        {
+          "key": "meanG",
+          "label": "平均G",
+          "type": "number"
+        },
+        {
+          "key": "meanB",
+          "label": "平均B",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "area-color",
+      "label": "エリア＋色",
+      "implemented": "native",
+      "note": "濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "mean",
+          "label": "平均濃淡",
+          "type": "number"
+        },
+        {
+          "key": "min",
+          "label": "最小濃淡",
+          "type": "number"
+        },
+        {
+          "key": "max",
+          "label": "最大濃淡",
+          "type": "number"
+        },
+        {
+          "key": "count",
+          "label": "画素数",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "平均R",
+          "type": "number"
+        },
+        {
+          "key": "meanG",
+          "label": "平均G",
+          "type": "number"
+        },
+        {
+          "key": "meanB",
+          "label": "平均B",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "blob",
+      "label": "ブロブ",
+      "implemented": "native",
+      "note": "connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。",
+      "params": [
+        {
+          "key": "threshold",
+          "label": "2値化しきい値",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "invert",
+          "label": "暗ブロブ検出",
+          "type": "boolean",
+          "effect": "processing",
+          "default": true,
+          "description": "true: しきい値以下をブロブ、false: しきい値超をブロブ"
+        },
+        {
+          "key": "minArea",
+          "label": "最小面積",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "default": 3,
+          "unit": "px"
+        },
+        {
+          "key": "maxArea",
+          "label": "最大面積（0で無制限）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "default": 0,
+          "unit": "px"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "ブロブ数",
+          "type": "integer"
+        },
+        {
+          "key": "area",
+          "label": "最大ブロブ面積",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "centroidX",
+          "label": "重心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centroidY",
+          "label": "重心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "blobs",
+          "label": "ブロブ一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "geometry",
+      "label": "最小矩形・円（内接/外接）",
+      "implemented": "native",
+      "note": "IJTools OCV_BoundingRect/OCV_MinAreaRect/OCV_MinEnclosingCircle準拠で出力は数値+ROI。入力は自動2値化（auto=Otsu、fixed=しきい値）し、edgeMode=laplacianではラプラシアン→絶対値→Otsu。前景の明暗はforegroundで明示（推測しない）。外接円はfast-opencvにminEnclosingCircleが無いため輪郭点列から計算、内接円は距離変換の最大値、内接矩形は輪郭多角形内の最大矩形、内接回転矩形は凸包辺角度候補から最大。rois出力は後段ブロックのROI入力（roiBlockName）で使える。推測実装・判断待ち。",
+      "params": [
+        {
+          "key": "shape",
+          "label": "形状",
+          "type": "enum",
+          "options": [
+            "bounding-rect",
+            "min-area-rect",
+            "enclosing-circle",
+            "inscribed-rect",
+            "inscribed-rotated-rect",
+            "inscribed-circle"
+          ],
+          "effect": "processing",
+          "default": "bounding-rect",
+          "description": "bounding-rect=最小水平矩形、min-area-rect=最小回転矩形、enclosing-circle=最小外接円、inscribed-*=最大内接"
+        },
+        {
+          "key": "target",
+          "label": "対象",
+          "type": "enum",
+          "options": [
+            "largest",
+            "all"
+          ],
+          "effect": "processing",
+          "default": "largest",
+          "description": "largest=最大ブロブのみ、all=全前景ブロブ（面積順）"
+        },
+        {
+          "key": "thresholdMode",
+          "label": "2値化",
+          "type": "enum",
+          "options": [
+            "auto",
+            "fixed"
+          ],
+          "effect": "processing",
+          "default": "auto",
+          "description": "auto=Otsu自動、fixed=しきい値固定"
+        },
+        {
+          "key": "threshold",
+          "label": "2値化しきい値（fixed時）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "foreground",
+          "label": "前景",
+          "type": "enum",
+          "options": [
+            "dark",
+            "light"
+          ],
+          "effect": "processing",
+          "default": "dark",
+          "description": "dark=しきい値以下が前景、light=しきい値超が前景"
+        },
+        {
+          "key": "edgeMode",
+          "label": "エッジ自動適用",
+          "type": "enum",
+          "options": [
+            "none",
+            "laplacian"
+          ],
+          "effect": "processing",
+          "default": "none",
+          "description": "laplacian=ラプラシアンでエッジ抽出してから自動2値化（このときforegroundはlight推奨）"
+        },
+        {
+          "key": "minArea",
+          "label": "最小面積",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "default": 10,
+          "unit": "px"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "対象数",
+          "type": "integer"
+        },
+        {
+          "key": "x",
+          "label": "左上X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "左上Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "width",
+          "label": "幅",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centerX",
+          "label": "中心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centerY",
+          "label": "中心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "angle",
+          "label": "角度",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "radius",
+          "label": "半径（円）",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "area",
+          "label": "面積",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "widths",
+          "label": "幅一覧",
+          "type": "array"
+        },
+        {
+          "key": "heights",
+          "label": "高さ一覧",
+          "type": "array"
+        },
+        {
+          "key": "areas",
+          "label": "面積一覧",
+          "type": "array"
+        },
+        {
+          "key": "radii",
+          "label": "半径一覧",
+          "type": "array"
+        },
+        {
+          "key": "centerXs",
+          "label": "中心X一覧",
+          "type": "array"
+        },
+        {
+          "key": "centerYs",
+          "label": "中心Y一覧",
+          "type": "array"
+        },
+        {
+          "key": "angles",
+          "label": "角度一覧",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "ROI一覧（後段で使用可）",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "profile",
+      "label": "プロファイル",
+      "implemented": "native",
+      "params": [
+        {
+          "key": "direction",
+          "label": "投影方向",
+          "type": "enum",
+          "options": [
+            "x",
+            "y"
+          ],
+          "effect": "processing",
+          "default": "x"
+        },
+        {
+          "key": "smoothingWidth",
+          "label": "平滑化幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 101,
+          "default": 1,
+          "unit": "px",
+          "description": "1で平滑化なし。移動平均の窓幅"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "edgePosition",
+          "label": "エッジ位置",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "edgeWidth",
+          "label": "エッジ幅",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "peak",
+          "label": "ピーク値",
+          "type": "number"
+        },
+        {
+          "key": "valley",
+          "label": "谷値",
+          "type": "number"
+        },
+        {
+          "key": "mean",
+          "label": "平均",
+          "type": "number"
+        },
+        {
+          "key": "min",
+          "label": "最小",
+          "type": "number"
+        },
+        {
+          "key": "max",
+          "label": "最大",
+          "type": "number"
+        },
+        {
+          "key": "profile",
+          "label": "プロファイル点列",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "matching-ncc",
+      "label": "NCCマッチング",
+      "implemented": "native",
+      "note": "OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指定が必須。形状マッチングとは別物。",
+      "params": [
+        {
+          "key": "templateUri",
+          "label": "テンプレート画像URI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "method",
+          "label": "method",
+          "type": "enum",
+          "options": [
+            "TM_SQDIFF_NORMED",
+            "TM_CCORR_NORMED",
+            "TM_CCOEFF_NORMED"
+          ],
+          "effect": "processing",
+          "default": "TM_CCORR_NORMED",
+          "description": "IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "score",
+          "label": "相関スコア",
+          "type": "number"
+        },
+        {
+          "key": "x",
+          "label": "位置X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "位置Y",
+          "type": "number",
+          "unit": "px"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "shape-matching",
+      "label": "形状マッチング",
+      "implemented": "native",
+      "note": "勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。実機・性能未検証。",
+      "params": [
+        {
+          "key": "templateUri",
+          "label": "テンプレート画像URI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "angleStartDeg",
+          "label": "角度探索開始",
+          "type": "number",
+          "effect": "processing",
+          "min": -360,
+          "max": 360,
+          "default": -30,
+          "unit": "deg"
+        },
+        {
+          "key": "angleEndDeg",
+          "label": "角度探索終了",
+          "type": "number",
+          "effect": "processing",
+          "min": -360,
+          "max": 360,
+          "default": 30,
+          "unit": "deg"
+        },
+        {
+          "key": "angleStepDeg",
+          "label": "角度刻み",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 45,
+          "default": 2,
+          "unit": "deg"
+        },
+        {
+          "key": "scaleMin",
+          "label": "スケール下限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 0.9
+        },
+        {
+          "key": "scaleMax",
+          "label": "スケール上限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.1,
+          "max": 4,
+          "default": 1.1
+        },
+        {
+          "key": "scaleStep",
+          "label": "スケール刻み",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.01,
+          "max": 1,
+          "default": 0.1
+        },
+        {
+          "key": "gradientThreshold",
+          "label": "勾配強度しきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1000,
+          "default": 30
+        },
+        {
+          "key": "maxFeatures",
+          "label": "最大特徴点数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 10,
+          "max": 5000,
+          "default": 300
+        }
+      ],
+      "outputs": [
+        {
+          "key": "score",
+          "label": "スコア",
+          "type": "number"
+        },
+        {
+          "key": "x",
+          "label": "中心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "中心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "angle",
+          "label": "角度",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "scale",
+          "label": "スケール",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "feature-matching",
+      "label": "特徴点マッチング（ORB）",
+      "implemented": "native",
+      "note": "自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。",
+      "params": [
+        {
+          "key": "templateUri",
+          "label": "テンプレート画像URI",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "maxFeatures",
+          "label": "最大特徴点数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 10,
+          "max": 5000,
+          "default": 1000
+        },
+        {
+          "key": "ratioThreshold",
+          "label": "ratio testしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.75
+        },
+        {
+          "key": "ransacThreshold",
+          "label": "RANSAC再投影しきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 3,
+          "unit": "px"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "score",
+          "label": "スコア",
+          "type": "number"
+        },
+        {
+          "key": "x",
+          "label": "中心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "中心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "angle",
+          "label": "角度",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "matches",
+          "label": "対応点数",
+          "type": "integer"
+        },
+        {
+          "key": "inliers",
+          "label": "インライア数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "ocr",
+      "label": "文字認識",
+      "implemented": "native",
+      "note": "ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "text",
+          "label": "認識文字列",
+          "type": "string"
+        },
+        {
+          "key": "count",
+          "label": "テキストブロック数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "barcode",
+      "label": "コード読取",
+      "implemented": "native",
+      "note": "ML Kitバーコードスキャンを使用。引数なし・固定。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "読取数",
+          "type": "integer"
+        },
+        {
+          "key": "values",
+          "label": "読取値一覧",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "object-mlkit",
+      "label": "物体検出（ML Kit）",
+      "implemented": "native",
+      "note": "ML Kitを使用。引数なし・固定。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "検出数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "pose-mlkit",
+      "label": "姿勢検出（ML Kit）",
+      "implemented": "native",
+      "note": "ML Kitを使用。引数なし・固定。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "ランドマーク数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "face",
+      "label": "顔検出",
+      "implemented": "native",
+      "note": "ML Kitを使用。引数なし・固定。",
+      "params": [],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "顔数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "analog-meter",
+      "label": "アナログメーター",
+      "implemented": "native",
+      "note": "Vision Edition 2 アナログメーター読み取りユニット準拠。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。",
+      "params": [
+        {
+          "key": "centerX",
+          "label": "円の中心X",
+          "type": "number",
+          "effect": "processing",
+          "unit": "px"
+        },
+        {
+          "key": "centerY",
+          "label": "円の中心Y",
+          "type": "number",
+          "effect": "processing",
+          "unit": "px"
+        },
+        {
+          "key": "radius",
+          "label": "半径",
+          "type": "number",
+          "effect": "processing",
+          "min": 1,
+          "unit": "px"
+        },
+        {
+          "key": "innerRadiusRatio",
+          "label": "内半径比",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 0.95,
+          "default": 0.5
+        },
+        {
+          "key": "startAngleDeg",
+          "label": "始点角度",
+          "type": "number",
+          "effect": "processing",
+          "default": 135,
+          "unit": "deg"
+        },
+        {
+          "key": "sweepAngleDeg",
+          "label": "角度の拡張（時計回り正）",
+          "type": "number",
+          "effect": "processing",
+          "default": 270,
+          "unit": "deg"
+        },
+        {
+          "key": "edgeDirection",
+          "label": "エッジ検出方向",
+          "type": "enum",
+          "options": [
+            "all",
+            "dark-to-light",
+            "light-to-dark",
+            "center-dark",
+            "center-light"
+          ],
+          "effect": "processing",
+          "default": "center-dark"
+        },
+        {
+          "key": "edgeThreshold",
+          "label": "エッジ強度しきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 10
+        },
+        {
+          "key": "filterWidth",
+          "label": "エッジフィルター幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 51,
+          "default": 5
+        },
+        {
+          "key": "needleWidthMinDeg",
+          "label": "針幅の最小値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 0.5,
+          "unit": "deg"
+        },
+        {
+          "key": "needleWidthMaxDeg",
+          "label": "針幅の最大値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 10,
+          "unit": "deg"
+        },
+        {
+          "key": "minAngleDeg",
+          "label": "メーター最小値の角度",
+          "type": "number",
+          "effect": "processing",
+          "default": 135,
+          "unit": "deg"
+        },
+        {
+          "key": "minValue",
+          "label": "メーターの最小値",
+          "type": "number",
+          "effect": "processing",
+          "default": 0
+        },
+        {
+          "key": "maxAngleDeg",
+          "label": "メーター最大値までの回転角度",
+          "type": "number",
+          "effect": "processing",
+          "default": 270,
+          "unit": "deg"
+        },
+        {
+          "key": "maxValue",
+          "label": "メーターの最大値",
+          "type": "number",
+          "effect": "processing",
+          "default": 100
+        },
+        {
+          "key": "centerCorrectionDeg",
+          "label": "針中央の角度補正",
+          "type": "number",
+          "effect": "processing",
+          "default": 0,
+          "unit": "deg"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "value",
+          "label": "メーター数値",
+          "type": "number"
+        },
+        {
+          "key": "angleDeg",
+          "label": "針角度",
+          "type": "number",
+          "unit": "deg"
+        },
+        {
+          "key": "edgeStrength",
+          "label": "エッジ強度",
+          "type": "number"
+        },
+        {
+          "key": "count",
+          "label": "検出数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "onnx-detection",
+      "label": "ONNX物体検出",
+      "implemented": "native",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
+      "params": [
+        {
+          "key": "modelUri",
+          "label": "モデルURI",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "端末内のモデルファイル（.onnx）のURI。未指定はエラー"
+        },
+        {
+          "key": "contract",
+          "label": "出力契約",
+          "type": "enum",
+          "options": [
+            "rf-detr",
+            "yolox"
+          ],
+          "effect": "processing",
+          "default": "rf-detr",
+          "description": "rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力"
+        },
+        {
+          "key": "inputWidth",
+          "label": "モデル入力幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px",
+          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+        },
+        {
+          "key": "inputHeight",
+          "label": "モデル入力高さ",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "正規化mean R",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.485,
+          "description": "(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）"
+        },
+        {
+          "key": "meanG",
+          "label": "正規化mean G",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.456
+        },
+        {
+          "key": "meanB",
+          "label": "正規化mean B",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.406
+        },
+        {
+          "key": "stdR",
+          "label": "正規化std R",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.229
+        },
+        {
+          "key": "stdG",
+          "label": "正規化std G",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.224
+        },
+        {
+          "key": "stdB",
+          "label": "正規化std B",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.225
+        },
+        {
+          "key": "labels",
+          "label": "クラス名（カンマ区切り）",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示"
+        },
+        {
+          "key": "scoreThreshold",
+          "label": "スコアしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "この値以上の検出だけを返す"
+        },
+        {
+          "key": "nmsThreshold",
+          "label": "NMS IoUしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "クラス別NMSで重なりがこの値を超えた低スコア検出を除く"
+        },
+        {
+          "key": "maxDetections",
+          "label": "最大検出数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 10000,
+          "default": 100
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "検出数",
+          "type": "integer"
+        },
+        {
+          "key": "bestScore",
+          "label": "最高スコア",
+          "type": "number"
+        },
+        {
+          "key": "bestLabel",
+          "label": "最高スコアのクラス名",
+          "type": "string"
+        },
+        {
+          "key": "detections",
+          "label": "検出一覧（label/score/x/y/width/height、元画像座標px）",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "onnx-segmentation",
+      "label": "セグメンテーション",
+      "implemented": "native",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
+      "params": [
+        {
+          "key": "modelUri",
+          "label": "モデルURI",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "端末内のモデルファイル（.onnx）のURI。未指定はエラー"
+        },
+        {
+          "key": "contract",
+          "label": "出力契約",
+          "type": "enum",
+          "options": [
+            "rf-detr-seg",
+            "generic"
+          ],
+          "effect": "processing",
+          "default": "rf-detr-seg",
+          "description": "rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax"
+        },
+        {
+          "key": "inputWidth",
+          "label": "モデル入力幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px",
+          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+        },
+        {
+          "key": "inputHeight",
+          "label": "モデル入力高さ",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 640,
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "正規化mean R",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.485,
+          "description": "(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）"
+        },
+        {
+          "key": "meanG",
+          "label": "正規化mean G",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.456
+        },
+        {
+          "key": "meanB",
+          "label": "正規化mean B",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.406
+        },
+        {
+          "key": "stdR",
+          "label": "正規化std R",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.229
+        },
+        {
+          "key": "stdG",
+          "label": "正規化std G",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.224
+        },
+        {
+          "key": "stdB",
+          "label": "正規化std B",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.225
+        },
+        {
+          "key": "labels",
+          "label": "クラス名（カンマ区切り）",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示"
+        },
+        {
+          "key": "scoreThreshold",
+          "label": "スコアしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "rf-detr-segでこの値以上のインスタンスだけを返す。genericでは使わない（argmax面積比のため）"
+        },
+        {
+          "key": "maskThreshold",
+          "label": "マスクしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "description": "rf-detr-segでsigmoid(マスクlogit)がこの値以上の画素をマスクとする。genericでは使わない"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "セグメント数",
+          "type": "integer"
+        },
+        {
+          "key": "bestLabel",
+          "label": "最良セグメントのクラス名",
+          "type": "string"
+        },
+        {
+          "key": "bestScore",
+          "label": "最良スコア（genericでは最大面積比）",
+          "type": "number"
+        },
+        {
+          "key": "maskAreaRatio",
+          "label": "最良マスク面積比（ROI比）",
+          "type": "number"
+        },
+        {
+          "key": "centroidX",
+          "label": "最良マスク重心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centroidY",
+          "label": "最良マスク重心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "segments",
+          "label": "セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
+      "inspectionType": "onnx-classification",
+      "label": "ONNX分類",
+      "implemented": "native",
+      "note": "推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
+      "params": [
+        {
+          "key": "modelUri",
+          "label": "モデルURI",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "端末内のモデルファイル（.onnx）のURI。未指定はエラー"
+        },
+        {
+          "key": "contract",
+          "label": "出力契約",
+          "type": "enum",
+          "options": [
+            "generic"
+          ],
+          "effect": "processing",
+          "default": "generic",
+          "description": "generic=[1,C]または[C]のlogitsをsoftmax"
+        },
+        {
+          "key": "inputWidth",
+          "label": "モデル入力幅",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 224,
+          "unit": "px",
+          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+        },
+        {
+          "key": "inputHeight",
+          "label": "モデル入力高さ",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 4096,
+          "default": 224,
+          "unit": "px"
+        },
+        {
+          "key": "meanR",
+          "label": "正規化mean R",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.485,
+          "description": "(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）"
+        },
+        {
+          "key": "meanG",
+          "label": "正規化mean G",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.456
+        },
+        {
+          "key": "meanB",
+          "label": "正規化mean B",
+          "type": "number",
+          "effect": "processing",
+          "min": -2,
+          "max": 2,
+          "default": 0.406
+        },
+        {
+          "key": "stdR",
+          "label": "正規化std R",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.229
+        },
+        {
+          "key": "stdG",
+          "label": "正規化std G",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.224
+        },
+        {
+          "key": "stdB",
+          "label": "正規化std B",
+          "type": "number",
+          "effect": "processing",
+          "min": 0.0001,
+          "max": 10,
+          "default": 0.225
+        },
+        {
+          "key": "labels",
+          "label": "クラス名（カンマ区切り）",
+          "type": "string",
+          "effect": "processing",
+          "default": "",
+          "description": "例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示"
+        },
+        {
+          "key": "topK",
+          "label": "topK件数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 1000,
+          "default": 5,
+          "description": "topK出力に含める上位件数（クラス数で頭打ち）"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "label",
+          "label": "分類クラス名",
+          "type": "string"
+        },
+        {
+          "key": "score",
+          "label": "分類スコア",
+          "type": "number"
+        },
+        {
+          "key": "index",
+          "label": "分類クラス番号",
+          "type": "integer"
+        },
+        {
+          "key": "topK",
+          "label": "上位一覧（label/score/index）",
+          "type": "array"
+        }
+      ]
+    }
+  ],
+  "x-preprocessTypes": [
+    {
+      "type": "blur",
+      "label": "ぼかし",
+      "params": [
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3,
+          "description": "奇数化する"
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3,
+          "description": "奇数化する"
+        },
+        {
+          "key": "sigma_x",
+          "label": "sigma_x",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 0
+        },
+        {
+          "key": "sigma_y",
+          "label": "sigma_y",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 0
+        },
+        {
+          "key": "borderType",
+          "label": "borderType",
+          "type": "enum",
+          "options": [
+            "BORDER_CONSTANT",
+            "BORDER_REPLICATE",
+            "BORDER_REFLECT",
+            "BORDER_REFLECT101",
+            "BORDER_ISOLATED"
+          ],
+          "effect": "processing",
+          "default": "BORDER_REFLECT"
+        }
+      ]
+    },
+    {
+      "type": "smoothed-difference",
+      "label": "平滑化差分",
+      "params": [
+        {
+          "key": "small_ksize_x",
+          "label": "small_ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "small_ksize_y",
+          "label": "small_ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "large_ksize_x",
+          "label": "large_ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 401,
+          "default": 31
+        },
+        {
+          "key": "large_ksize_y",
+          "label": "large_ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 401,
+          "default": 31
+        },
+        {
+          "key": "offset",
+          "label": "offset",
+          "type": "number",
+          "effect": "processing",
+          "default": 128
+        },
+        {
+          "key": "borderType",
+          "label": "borderType",
+          "type": "enum",
+          "options": [
+            "BORDER_CONSTANT",
+            "BORDER_REPLICATE",
+            "BORDER_REFLECT",
+            "BORDER_REFLECT101",
+            "BORDER_ISOLATED"
+          ],
+          "effect": "processing",
+          "default": "BORDER_REFLECT"
+        }
+      ]
+    },
+    {
+      "type": "threshold",
+      "label": "2値化",
+      "params": [
+        {
+          "key": "thresh",
+          "label": "thresh",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 125
+        },
+        {
+          "key": "maxval",
+          "label": "maxval",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 255
+        },
+        {
+          "key": "type",
+          "label": "type",
+          "type": "enum",
+          "options": [
+            "THRESH_BINARY",
+            "THRESH_BINARY_INV",
+            "THRESH_TRUNC",
+            "THRESH_TOZERO",
+            "THRESH_TOZERO_INV",
+            "THRESH_OTSU",
+            "THRESH_OTSU_INV",
+            "THRESH_TRIANGLE"
+          ],
+          "effect": "processing",
+          "default": "THRESH_BINARY",
+          "description": "otsu/triangleではthreshは自動決定"
+        }
+      ]
+    },
+    {
+      "type": "adaptive-threshold",
+      "label": "適応的2値化",
+      "params": [
+        {
+          "key": "maxValue",
+          "label": "maxValue",
+          "type": "number",
+          "effect": "processing",
+          "min": 1,
+          "max": 255,
+          "default": 255
+        },
+        {
+          "key": "adaptiveMethod",
+          "label": "adaptiveMethod",
+          "type": "enum",
+          "options": [
+            "ADAPTIVE_THRESH_MEAN_C",
+            "ADAPTIVE_THRESH_GAUSSIAN_C"
+          ],
+          "effect": "processing",
+          "default": "ADAPTIVE_THRESH_MEAN_C"
+        },
+        {
+          "key": "thresholdType",
+          "label": "thresholdType",
+          "type": "enum",
+          "options": [
+            "THRESH_BINARY",
+            "THRESH_BINARY_INV"
+          ],
+          "effect": "processing",
+          "default": "THRESH_BINARY"
+        },
+        {
+          "key": "blockSize",
+          "label": "blockSize",
+          "type": "integer",
+          "effect": "processing",
+          "min": 3,
+          "max": 255,
+          "default": 5,
+          "description": "奇数。偶数指定時は+1する"
+        },
+        {
+          "key": "constSubtractedFromMean",
+          "label": "constSubtractedFromMean",
+          "type": "number",
+          "effect": "processing",
+          "default": 10
+        }
+      ]
+    },
+    {
+      "type": "invert",
+      "label": "反転",
+      "params": []
+    },
+    {
+      "type": "contrast",
+      "label": "コントラスト",
+      "params": [
+        {
+          "key": "factor",
+          "label": "係数alpha",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 10,
+          "default": 1.2
+        },
+        {
+          "key": "beta",
+          "label": "オフセットbeta",
+          "type": "number",
+          "effect": "processing",
+          "min": -255,
+          "max": 255,
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type": "edge",
+      "label": "エッジ抽出",
+      "params": [
+        {
+          "key": "threshold1",
+          "label": "threshold1",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 0
+        },
+        {
+          "key": "threshold2",
+          "label": "threshold2",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type": "color-extract",
+      "label": "色抽出",
+      "params": [
+        {
+          "key": "hue",
+          "label": "色相",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 360,
+          "default": 0,
+          "unit": "deg"
+        },
+        {
+          "key": "hueTolerance",
+          "label": "色相許容幅（半幅）",
+          "type": "number",
+          "effect": "processing",
+          "min": 1,
+          "max": 180,
+          "default": 15,
+          "unit": "deg"
+        },
+        {
+          "key": "saturationMin",
+          "label": "彩度下限",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 50
+        },
+        {
+          "key": "valueMin",
+          "label": "明度下限",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 50
+        }
+      ]
+    },
+    {
+      "type": "median",
+      "label": "メディアン",
+      "params": [
+        {
+          "key": "ksize",
+          "label": "ksize",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 51,
+          "default": 3,
+          "description": "奇数化する"
+        }
+      ]
+    },
+    {
+      "type": "morphology",
+      "label": "モルフォロジー",
+      "params": [
+        {
+          "key": "operation",
+          "label": "operation",
+          "type": "enum",
+          "options": [
+            "MORPH_ERODE",
+            "MORPH_DILATE",
+            "MORPH_OPEN",
+            "MORPH_CLOSE",
+            "MORPH_GRADIENT",
+            "MORPH_TOPHAT",
+            "MORPH_BLACKHAT"
+          ],
+          "effect": "processing",
+          "default": "MORPH_ERODE"
+        },
+        {
+          "key": "shape",
+          "label": "shape",
+          "type": "enum",
+          "options": [
+            "MORPH_RECT",
+            "MORPH_CROSS",
+            "MORPH_ELLIPSE"
+          ],
+          "effect": "processing",
+          "default": "MORPH_RECT"
+        },
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "iterations",
+          "label": "iterations",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 1
+        }
+      ]
+    },
+    {
+      "type": "range-threshold",
+      "label": "範囲2値化",
+      "params": [
+        {
+          "key": "min",
+          "label": "範囲下限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 0
+        },
+        {
+          "key": "max",
+          "label": "範囲上限",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "insideValue",
+          "label": "範囲内の値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 255
+        },
+        {
+          "key": "outsideValue",
+          "label": "範囲外の値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 0
+        }
+      ]
+    },
+    {
+      "type": "min-filter",
+      "label": "最小値フィルター（収縮）",
+      "params": [
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "iterations",
+          "label": "iterations",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 1
+        }
+      ]
+    },
+    {
+      "type": "max-filter",
+      "label": "最大値フィルター（膨張）",
+      "params": [
+        {
+          "key": "ksize_x",
+          "label": "ksize_x",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "ksize_y",
+          "label": "ksize_y",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 201,
+          "default": 3
+        },
+        {
+          "key": "iterations",
+          "label": "iterations",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 1
+        }
+      ]
+    },
+    {
+      "type": "bilateral",
+      "label": "バイラテラル",
+      "params": [
+        {
+          "key": "diameter",
+          "label": "diameter",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 50,
+          "default": 5
+        },
+        {
+          "key": "sigmaColor",
+          "label": "sigmaColor",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 15
+        },
+        {
+          "key": "sigmaSpace",
+          "label": "sigmaSpace",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "default": 8
+        },
+        {
+          "key": "borderType",
+          "label": "borderType",
+          "type": "enum",
+          "options": [
+            "BORDER_CONSTANT",
+            "BORDER_REPLICATE",
+            "BORDER_REFLECT",
+            "BORDER_REFLECT101",
+            "BORDER_ISOLATED"
+          ],
+          "effect": "processing",
+          "default": "BORDER_REFLECT"
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$",
+      "description": "半角英数・日本語・アンダースコアのみ。全角英数・半角カタカナ禁止。"
+    },
+    "roi": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "shape",
+        "x",
+        "y",
+        "width",
+        "height",
+        "maskMode"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "shape": {
+          "enum": [
+            "rect",
+            "rotated-rect",
+            "circle",
+            "polygon",
+            "annulus",
+            "free",
+            "line"
+          ]
+        },
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "x",
+              "y"
+            ],
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "angle": {
+          "type": "number",
+          "description": "rotated-rectの回転角（度、中心まわり）"
+        },
+        "lineWidth": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "lineの太さ（px）"
+        },
+        "innerRadius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "maskMode": {
+          "enum": [
+            "inside",
+            "outside"
+          ]
+        },
+        "anchor": {
+          "enum": [
+            "full",
+            "center",
+            "top-left",
+            "top-right",
+            "bottom-right",
+            "bottom-left",
+            "arbitrary"
+          ],
+          "description": "撮像条件にぶら下がらないROIの決め方。中央・四隅は幅高さだけ設定し画像サイズに追随。"
+        },
+        "captureConditionName": {
+          "$ref": "#/$defs/name",
+          "description": "ROIがぶら下がる撮像条件。無ければanchorで決める。"
+        },
+        "masterImageName": {
+          "$ref": "#/$defs/name"
+        }
+      },
+      "additionalProperties": true
+    },
+    "preprocessStep": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "params"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "blur",
+            "smoothed-difference",
+            "threshold",
+            "adaptive-threshold",
+            "invert",
+            "contrast",
+            "edge",
+            "color-extract",
+            "median",
+            "morphology",
+            "range-threshold",
+            "min-filter",
+            "max-filter",
+            "bilateral"
+          ]
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "種別ごとのパラメータはx-preprocessTypes参照"
+        }
+      },
+      "additionalProperties": true
+    },
+    "judgementCondition": {
+      "type": "object",
+      "required": [
+        "output"
+      ],
+      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。",
+      "properties": {
+        "roi": {
+          "$ref": "#/$defs/name",
+          "description": "対象ROI名。複数ROIではROIごとに別々の判定を持つ。"
+        },
+        "output": {
+          "type": "string"
+        },
+        "aggregate": {
+          "enum": [
+            "all",
+            "any",
+            "max",
+            "min",
+            "mean",
+            "count"
+          ],
+          "description": "配列判定の集約。all=全要素、any=1つでも、max/min/mean/count=集約値で比較。空配列はcount以外NG、範囲外添字はNG。"
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "equals": {
+          "type": [
+            "number",
+            "string",
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "variable": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "scope",
+        "type",
+        "initial"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "scope": {
+          "enum": [
+            "job",
+            "system"
+          ]
+        },
+        "type": {
+          "enum": [
+            "number",
+            "string",
+            "boolean",
+            "datetime"
+          ]
+        },
+        "initial": {
+          "type": "array",
+          "description": "初期値。変数は基本的に配列として扱い、単一値は要素1つ。"
+        },
+        "persist": {
+          "type": "boolean"
+        },
+        "keepPrevious": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "imageSource": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "kind": {
+          "enum": [
+            "phone-front",
+            "phone-back",
+            "usb-uvc",
+            "axis-vapix",
+            "onvif",
+            "image-file",
+            "folder"
+          ]
+        },
+        "uri": {
+          "type": "string"
+        },
+        "deviceId": {
+          "type": "string"
+        },
+        "usernameRef": {
+          "type": "string",
+          "description": "認証情報への参照名。パスワード自体は含めない。"
+        },
+        "snapshotUrl": {
+          "type": "string",
+          "description": "ネットワークカメラのスナップショットGET URL。空ならAxis VAPIX既定パス等を組み立てる。"
+        },
+        "authMode": {
+          "enum": [
+            "none",
+            "basic",
+            "digest"
+          ]
+        },
+        "username": {
+          "type": "string"
+        },
+        "credentialRef": {
+          "type": "string",
+          "description": "SecureStoreキー名のみ。パスワード平文は禁止（検証器がエラーにする）。"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "folderOrder": {
+          "enum": [
+            "name",
+            "modified"
+          ]
+        },
+        "fileExtensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "moveAfterReadUri": {
+          "type": "string",
+          "description": "フォルダ読み込み後の移動先（VE読み込み後移動フォルダー）。"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "captureUnit": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "sourceId",
+        "focusMode"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "sourceId": {
+          "type": "string"
+        },
+        "sourceName": {
+          "$ref": "#/$defs/name"
+        },
+        "focusMode": {
+          "enum": [
+            "tap",
+            "center",
+            "continuous",
+            "manual-distance"
+          ]
+        },
+        "manualFocusDistanceCm": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "unit": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name",
+          "description": "1ジョブ内でユニーク。式はこの名前で参照する。"
+        },
+        "kind": {
+          "enum": [
+            "capture",
+            "preprocess",
+            "position-correction",
+            "logic",
+            "inspection",
+            "switch",
+            "repeat",
+            "break",
+            "continue",
+            "wait",
+            "arithmetic",
+            "job-call",
+            "job-end",
+            "communication",
+            "plc"
+          ]
+        },
+        "inspectionType": {
+          "enum": [
+            "gray",
+            "area-color",
+            "blob",
+            "geometry",
+            "profile",
+            "matching-ncc",
+            "shape-matching",
+            "feature-matching",
+            "ocr",
+            "barcode",
+            "object-mlkit",
+            "pose-mlkit",
+            "face",
+            "analog-meter",
+            "onnx-detection",
+            "onnx-segmentation",
+            "onnx-classification"
+          ]
+        },
+        "method": {
+          "enum": [
+            "mlkit",
+            "rf-detr",
+            "yolox",
+            "opencv",
+            "js"
+          ]
+        },
+        "captureUnitId": {
+          "type": "string"
+        },
+        "captureUnitName": {
+          "$ref": "#/$defs/name",
+          "description": "撮像条件名での参照（推奨）"
+        },
+        "captureBlockName": {
+          "$ref": "#/$defs/name",
+          "description": "検査対象の撮像／前処理／位置補正ブロック名。直前前提にしない。"
+        },
+        "targetBlockNames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "description": "AND/OR判定ブロックの対象ブロック名一覧。先行ブロックのみ。"
+        },
+        "rois": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roi"
+          }
+        },
+        "roiBlockName": {
+          "$ref": "#/$defs/name",
+          "description": "ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う。"
+        },
+        "roiRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "description": "システム共通ROIへの名前参照。参照先を直すと全ユニットに効く。個別設定はroisに実体を持つ。"
+        },
+        "masterImageId": {
+          "type": "string"
+        },
+        "masterImageName": {
+          "$ref": "#/$defs/name",
+          "description": "マスター画像名での参照。ROIはこのマスター画像に対して定義される。"
+        },
+        "preprocess": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/preprocessStep"
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "種別ごとのパラメータはx-unitTypes参照。未知キーは警告で無視される。"
+        },
+        "judgement": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/judgementCondition"
+          }
+        },
+        "judgementExpression": {
+          "type": "string",
+          "description": "任意の追加判定式。出力キーをそのまま参照できる（例: count >= 1）。"
+        },
+        "cases": {
+          "type": "array",
+          "description": "switch用。conditionの無いケースがdefault。",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "units"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "condition": {
+                "type": "string"
+              },
+              "units": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/unit"
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          },
+          "description": "repeat用ユニット列"
+        }
+      },
+      "additionalProperties": true
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "units",
+        "finalJudgementExpression"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/name"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
+        },
+        "finalJudgementExpression": {
+          "type": "string",
+          "description": "例: 濃淡検査.判定 = OK and ブロブ検査.判定 = OK"
+        },
+        "imageSave": {
+          "enum": [
+            "OK",
+            "NG",
+            "all",
+            "none"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "system": {
+      "type": "object",
+      "required": [
+        "sources",
+        "captureUnits"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/imageSource"
+          }
+        },
+        "captureUnits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/captureUnit"
+          }
+        },
+        "rois": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roi"
+          }
+        },
+        "masterImages": {
+          "type": "array",
+          "description": "マスター画像。ROIはマスター画像に対して描く。複数登録可。",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "uri",
+              "width",
+              "height",
+              "origin"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "uri": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "origin": {
+                "enum": [
+                  "capture",
+                  "file"
+                ]
+              },
+              "sourceId": {
+                "type": "string"
+              },
+              "sourceName": {
+                "type": "string",
+                "description": "何のソースからのマスター画像か"
+              },
+              "captureConditionName": {
+                "$ref": "#/$defs/name",
+                "description": "マスター画像がぶら下がる撮像条件"
+              },
+              "createdAt": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "variables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/variable"
+          }
+        },
+        "debugLog": {
+          "type": "object",
+          "properties": {
+            "maxFileKiB": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 16384,
+              "default": 1024
+            },
+            "generations": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "format",
+        "schemaVersion",
+        "kind",
+        "payload"
+      ],
+      "properties": {
+        "format": {
+          "const": "handygazepix"
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "kind": {
+          "enum": [
+            "job",
+            "units",
+            "system"
+          ]
+        },
+        "exportedAt": {
+          "type": "string"
+        },
+        "payload": {
+          "description": "kindに応じてjob / unit配列 / system"
+        },
+        "assets": {
+          "type": "object",
+          "description": "アセットがある場合はzip化し、manifest.jsonとassets/に分ける"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/package"
+    },
+    {
+      "$ref": "#/$defs/job"
+    },
+    {
+      "$ref": "#/$defs/system"
+    }
+  ]
+}

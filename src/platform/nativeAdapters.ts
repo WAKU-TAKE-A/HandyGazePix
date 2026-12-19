@@ -1,7 +1,189 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
-function load(name:string){try{switch(name){case 'opencv':return require('react-native-fast-opencv');case 'onnx':return require('onnxruntime-react-native');case 'mlkit':return require('../../modules/mlkit/src');case 'tcp':return require('react-native-tcp-socket');case 'udp':return require('react-native-udp');default:return null}}catch{return null}}
-export function nativeCapabilities(){return{opencv:Boolean(load('opencv')),onnx:Boolean(load('onnx')),mlkit:Boolean(load('mlkit')),tcp:Boolean(load('tcp')),udp:Boolean(load('udp'))}}
-export async function inspectNative(unit:FlowUnit,frame:FrameRef):Promise<Record<string,Value>|null>{const type=unit.inspectionType??'';
- if(['ocr','barcode','object-mlkit','pose-mlkit','face'].includes(type)){const mlkit=load('mlkit');if(!mlkit?.analyze||!frame.uri)return null;return mlkit.analyze(type,frame.uri)}
- if(type.startsWith('onnx')){const ort=load('onnx');const modelUri=String(unit.params?.modelUri??'');if(!ort||!modelUri)return null;const session=await ort.InferenceSession.create(modelUri);return{modelLoaded:true,inputs:session.inputNames as unknown as Value,outputs:session.outputNames as unknown as Value,note:'前処理・後処理契約はモデル登録時に検証'}}
- return null}
+import { NativeModules } from 'react-native';
+import { breadcrumb, logDebug } from './logger';
+import { inspectWithOpenCV } from './opencvInspect';
+
+// Native modules are loaded lazily, one at a time, only when actually used.
+// A breadcrumb is persisted before each require(), so if a module crashes the
+// process natively, the next launch shows which module was being loaded.
+export type NativeModuleName =
+  | 'vision-camera'
+  | 'opencv'
+  | 'onnx'
+  | 'mlkit'
+  | 'tcp'
+  | 'udp'
+  | 'mqtt'
+  | 'sqlite'
+  | 'document-picker'
+  | 'image-picker'
+  | 'zip-archive'
+  | 'secure-store'
+  | 'image-manipulator'
+  | 'hgp-vision';
+
+export const NATIVE_MODULE_NAMES: NativeModuleName[] = [
+  'vision-camera',
+  'opencv',
+  'onnx',
+  'mlkit',
+  'tcp',
+  'udp',
+  'mqtt',
+  'sqlite',
+  'document-picker',
+  'image-picker',
+  'zip-archive',
+  'secure-store',
+  'image-manipulator',
+  'hgp-vision',
+];
+
+export type NativeModuleState = 'unknown' | 'ok' | 'failed';
+
+const cache = new Map<NativeModuleName, unknown>();
+const states = new Map<NativeModuleName, NativeModuleState>();
+
+function requireModule(name: NativeModuleName): unknown {
+  switch (name) {
+    case 'vision-camera':
+      return require('react-native-vision-camera');
+    case 'opencv':
+      return require('react-native-fast-opencv');
+    case 'onnx':
+      return require('onnxruntime-react-native');
+    case 'mlkit':
+      return require('../../modules/mlkit/src');
+    case 'tcp':
+      return require('react-native-tcp-socket');
+    case 'udp':
+      return require('react-native-udp');
+    case 'mqtt':
+      return require('mqtt');
+    case 'sqlite':
+      return require('expo-sqlite');
+    case 'document-picker':
+      return require('expo-document-picker');
+    case 'image-picker':
+      return require('expo-image-picker');
+    case 'zip-archive':
+      return require('react-native-zip-archive');
+    case 'secure-store':
+      return require('expo-secure-store');
+    case 'image-manipulator':
+      return require('expo-image-manipulator');
+    case 'hgp-vision':
+      return require('../../modules/hgp-vision/src');
+  }
+}
+
+export function loadNativeModule<T = any>(name: NativeModuleName): T | null {
+  if (cache.has(name)) return cache.get(name) as T;
+  if (states.get(name) === 'failed') return null;
+  breadcrumb('native', `load_start:${name}`);
+  const started = Date.now();
+  try {
+    // onnxruntime-react-native calls NativeModules.Onnxruntime.install() at
+    // import time and crashes the process if the package was not registered.
+    // Check first so a missing registration becomes a failed state, not a crash.
+    if (name === 'onnx' && typeof NativeModules.Onnxruntime?.install !== 'function') {
+      throw new Error('NativeModules.Onnxruntime is not registered (OnnxruntimePackage missing)');
+    }
+    const mod = requireModule(name);
+    cache.set(name, mod);
+    states.set(name, 'ok');
+    logDebug('info', 'native', `load_ok:${name}`, { ms: Date.now() - started });
+    return mod as T;
+  } catch (e) {
+    states.set(name, 'failed');
+    logDebug('error', 'native', `load_failed:${name}`, { ms: Date.now() - started, error: e });
+    return null;
+  }
+}
+
+// Check one module explicitly (settings screen). Never bulk-load at startup.
+export function checkNativeModule(name: NativeModuleName): NativeModuleState {
+  loadNativeModule(name);
+  return states.get(name) ?? 'unknown';
+}
+
+export function nativeModuleStates(): Record<NativeModuleName, NativeModuleState> {
+  const out = {} as Record<NativeModuleName, NativeModuleState>;
+  for (const name of NATIVE_MODULE_NAMES) out[name] = states.get(name) ?? 'unknown';
+  return out;
+}
+
+export async function inspectNative(unit: FlowUnit, frame: FrameRef): Promise<Record<string, Value> | null> {
+  const type = unit.inspectionType ?? '';
+  const started = Date.now();
+  try {
+    const result = await inspectNativeInner(unit, frame);
+    logDebug('info', 'native', `inspect_done:${type}`, { ms: Date.now() - started, handled: result !== null });
+    return result;
+  } catch (e) {
+    logDebug('error', 'native', `inspect_failed:${type}`, { ms: Date.now() - started, error: e });
+    throw e;
+  }
+}
+
+async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Record<string, Value> | null> {
+  const type = unit.inspectionType ?? '';
+  if (['ocr', 'barcode', 'object-mlkit', 'pose-mlkit', 'face'].includes(type)) {
+    const mlkit = loadNativeModule('mlkit');
+    if (!mlkit?.analyze || !frame.uri) return null;
+    return mlkit.analyze(type, frame.uri);
+  }
+  if (type.startsWith('onnx')) {
+    const ort = loadNativeModule('onnx');
+    const modelUri = String(unit.params?.modelUri ?? '');
+    if (!ort || !modelUri) return null;
+    const session = await ort.InferenceSession.create(modelUri);
+    return {
+      modelLoaded: true,
+      inputs: session.inputNames as unknown as Value,
+      outputs: session.outputNames as unknown as Value,
+      note: '前処理・後処理契約はモデル登録時に検証',
+    };
+  }
+  if (type === 'feature-matching' || type === 'shape-matching') {
+    const vision = loadNativeModule('hgp-vision');
+    const templateUri = String(unit.params?.templateUri ?? '');
+    if (!vision || !templateUri || !frame.uri) return null;
+    const result =
+      type === 'feature-matching'
+        ? await vision.orbMatch(templateUri, frame.uri, {
+            nfeatures: Number(unit.params?.maxFeatures ?? 1000),
+            ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
+            ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
+          })
+        : await vision.shapeMatch(templateUri, frame.uri, {
+            angleStartDeg: Number(unit.params?.angleStartDeg ?? -30),
+            angleEndDeg: Number(unit.params?.angleEndDeg ?? 30),
+            angleStepDeg: Number(unit.params?.angleStepDeg ?? 2),
+            scaleMin: Number(unit.params?.scaleMin ?? 0.9),
+            scaleMax: Number(unit.params?.scaleMax ?? 1.1),
+            scaleStep: Number(unit.params?.scaleStep ?? 0.1),
+            gradientThreshold: Number(unit.params?.gradientThreshold ?? 30),
+            maxFeatures: Number(unit.params?.maxFeatures ?? 300),
+          });
+    for (const st of result.stages ?? []) {
+      logDebug(result.ok ? 'info' : 'warn', 'native', `${type}:${st.stage}`, { ms: st.ms, detail: st.detail });
+    }
+    if (!result.ok) throw new Error(result.error ?? `${type} failed`);
+    return {
+      score: result.score ?? 0,
+      x: result.center?.x ?? result.x ?? 0,
+      y: result.center?.y ?? result.y ?? 0,
+      angle: result.angleDeg ?? 0,
+      scale: result.scale ?? 1,
+      matches: result.matches ?? 0,
+      inliers: result.inliers ?? 0,
+    };
+  }
+  const opencv = loadNativeModule('opencv');
+  if (opencv) {
+    const result = await inspectWithOpenCV(unit, frame, opencv);
+    if (result) return result;
+  }
+  return null;
+}
