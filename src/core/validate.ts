@@ -1,4 +1,5 @@
 import { ExpressionEvaluator } from './expression';
+import { parseSelector, AGGREGATES } from './arrayJudgement';
 import type { FlowUnit, Job, SystemDef } from './types';
 import { LEGACY_JUDGEMENT_PARAMS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
 
@@ -177,9 +178,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           unit.judgement.forEach((cond: any, j: number) => {
             const jp = `${p}.judgement[${j}]`;
             if (!cond || typeof cond.output !== 'string') c.error(jp, 'judgement条件にはoutputが必要です');
-            else if (def && outputKeys.size > 0 && !outputKeys.has(cond.output)) {
-              c.error(`${jp}.output`, `出力「${cond.output}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}）`, 'broken-reference');
+            else if (def && outputKeys.size > 0) {
+              const sel = parseSelector(cond.output);
+              if (!sel) c.error(`${jp}.output`, `出力指定「${cond.output}」が不正です（例: area、widths[0]、widths[*]、widths[1:5]、rois[*].width）`);
+              else if (!outputKeys.has(sel.base)) c.error(`${jp}.output`, `出力「${sel.base}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}）`, 'broken-reference');
             }
+            if (cond?.aggregate !== undefined && !AGGREGATES.includes(cond.aggregate)) c.error(`${jp}.aggregate`, `aggregateは${AGGREGATES.join(' / ')}のいずれかです`);
             if (cond?.min !== undefined && typeof cond.min !== 'number') c.error(`${jp}.min`, 'minは数値でなければなりません');
             if (cond?.max !== undefined && typeof cond.max !== 'number') c.error(`${jp}.max`, 'maxは数値でなければなりません');
             if (typeof cond?.min === 'number' && typeof cond?.max === 'number' && cond.min > cond.max) c.error(jp, 'minがmaxより大きくなっています');
@@ -189,6 +193,14 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
               c.error(jp, 'judgement条件にはmin / max / equalsのいずれかが必要です');
             }
           });
+        }
+      }
+      if (unit.roiBlockName !== undefined) {
+        if (unit.roiBlockName === unit.name || !unitNames.has(unit.roiBlockName)) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」がジョブ内にありません`, 'broken-reference');
+        else {
+          const idx = units.findIndex((u) => u.name === unit.name);
+          const targetIdx = units.findIndex((u) => u.name === unit.roiBlockName);
+          if (targetIdx >= idx) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」は先行ブロックでなければなりません`, 'broken-reference');
         }
       }
       if (unit.judgementExpression) checkExpressionSyntax(c, `${p}.judgementExpression`, String(unit.judgementExpression));

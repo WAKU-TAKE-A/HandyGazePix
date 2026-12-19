@@ -1,5 +1,5 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
-import { pointInRoi, roiBounds } from '../core/image';
+import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
 import { breadcrumb, logDebug } from './logger';
 
 // Image inspection runs in OpenCV (native), not in JS pixel loops.
@@ -261,7 +261,7 @@ export async function inspectWithOpenCV(
   mod: any,
 ): Promise<Record<string, Value> | null> {
   const type = unit.inspectionType ?? '';
-  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter'].includes(type)) return null;
+  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
   if (!frame.uri) return null;
   if ((unit.preprocess ?? []).some((s) => !SUPPORTED_PREPROCESS.has(s.type))) return null;
   const cv = mod?.OpenCV;
@@ -446,6 +446,83 @@ export async function inspectWithOpenCV(
       centroidY: blobs[0]?.centroidY ?? 0,
       blobs: blobs as unknown as Value,
     };
+  } else if (type === 'geometry') {
+    // Auto-binarization rule (判断待ち): auto=Otsu, fixed=threshold;
+    // edgeMode=laplacian: Laplacian -> abs -> Otsu. Foreground polarity
+    // is explicit. Image-scale work in OpenCV; contour point data only
+    // comes back to JS for geometry computation.
+    const shape = String(unit.params?.shape ?? 'bounding-rect');
+    const dark = String(unit.params?.foreground ?? 'dark') !== 'light';
+    let field = grayMat;
+    if (String(unit.params?.edgeMode ?? 'none') === 'laplacian') {
+      const lap = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('Laplacian', grayMat, lap, CV_8UC1, 3, 1, 0);
+      const absLap = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('convertScaleAbs', lap, absLap, 1, 0);
+      field = absLap;
+    }
+    const binary = cv.createObject('mat', 0, 0, CV_8UC1);
+    if (String(unit.params?.thresholdMode ?? 'auto') === 'fixed') {
+      cv.invoke('threshold', field, binary, Number(unit.params?.threshold ?? 128), 255, dark ? THRESH_BINARY_INV : THRESH_BINARY);
+    } else {
+      cv.invoke('threshold', field, binary, 0, 255, (dark ? THRESH_BINARY_INV : THRESH_BINARY) | 8); // THRESH_OTSU
+    }
+    if (mask) {
+      const masked = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('bitwise_and', binary, mask, masked);
+      cv.invoke('copyTo', masked, binary, mask);
+    }
+    const labels = cv.createObject('mat', 0, 0, CV_8UC1);
+    const stats = cv.createObject('mat', 0, 0, CV_8UC1);
+    const centroids = cv.createObject('mat', 0, 0, CV_8UC1);
+    const n = cv.invoke('connectedComponentsWithStats', binary, labels, stats, centroids).value;
+    const statsBuf = cv.matToBuffer(stats, 'int32');
+    const contours = cv.createObject('point_vector_vector');
+    const hierarchy = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_SIMPLE);
+    const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
+    const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
+    const outer = contourPoints.filter((_, ci) => hierBuf[ci * 4 + 3] === -1);
+    const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? 10)));
+    type Comp = { points: { x: number; y: number }[]; area: number; dist?: any };
+    const components: Comp[] = [];
+    // Distance transform once for inscribed circle (OpenCV), values are data.
+    let distBuf: Float32Array | null = null;
+    if (shape === 'inscribed-circle') {
+      const dist = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('distanceTransform', binary, dist, 2, 5); // DIST_L2=2, mask 5
+      distBuf = cv.matToBuffer(dist, 'float32').buffer as Float32Array;
+    }
+    for (let i = 1; i < n; i++) {
+      const area = statsBuf.buffer[i * 5 + 4];
+      if (area < minArea) continue;
+      const cx = statsBuf.buffer[i * 5] + statsBuf.buffer[i * 5 + 2] / 2;
+      const cy = statsBuf.buffer[i * 5 + 1] + statsBuf.buffer[i * 5 + 3] / 2;
+      // Nearest outer contour by centroid of its points.
+      let bestPts: { x: number; y: number }[] | null = null;
+      let bestDist = Infinity;
+      for (const pts of outer) {
+        if (!pts.length) continue;
+        const px = pts.reduce((a, q) => a + q.x, 0) / pts.length;
+        const py = pts.reduce((a, q) => a + q.y, 0) / pts.length;
+        const d = (px - cx) ** 2 + (py - cy) ** 2;
+        if (d < bestDist) { bestDist = d; bestPts = pts; }
+      }
+      if (!bestPts) continue;
+      const points = bestPts.map((q) => ({ x: q.x + b.x0, y: q.y + b.y0 }));
+      let dist: any;
+      if (distBuf) {
+        // Restrict distance values to this component via label buffer.
+        const labelBuf = cv.matToBuffer(labels, 'int32').buffer as Int32Array;
+        const masked = new Float32Array(distBuf.length);
+        for (let k = 0; k < distBuf.length; k++) if (labelBuf[k] === i) masked[k] = distBuf[k];
+        dist = { data: masked, width, height, offsetX: b.x0, offsetY: b.y0 };
+      }
+      components.push({ points, area, dist });
+    }
+    components.sort((a, c) => c.area - a.area);
+    const selected = String(unit.params?.target ?? 'largest') === 'all' ? components : components.slice(0, 1);
+    result = geometryFromComponents(selected, shape, unit.name) as Record<string, Value>;
   } else if (type === 'matching-ncc') {
     // NCC template matching (not shape matching). No template -> null.
     const templateUri = String(unit.params?.templateUri ?? '');

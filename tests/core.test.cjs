@@ -172,3 +172,179 @@ test('validate: logic reference and plaintext password rejected',()=>{
   const sr=validateSystem(sys);
   assert.ok(sr.errors.some(e=>/平文/.test(e.message)));
 });
+
+const {resolveOnnxParams,buildInputTensor,decodeDetection,decodeClassification,decodeSegmentation}=require('../.test-build/onnx.js');
+const sigmoid=x=>1/(1+Math.exp(-x));
+const approx=(actual,expected)=>actual.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<1e-4,`${v} != ${expected[i]}`));
+test('onnx rf-detr detection: synthetic tensor truth recovery + NMS',()=>{
+  const params=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx',labels:'cat,dog'});
+  assert.equal(params.contract,'rf-detr');
+  const outputs={
+    pred_logits:{dims:[1,4,2],data:new Float32Array([
+      2,-2,   // q0 cat, sigmoid(2)=0.8808
+      1.5,-2, // q1 cat duplicate box, NMS-suppressed
+      -2,3,   // q2 dog, sigmoid(3)=0.9526
+      -3,-3,  // q3 below threshold
+    ])},
+    pred_boxes:{dims:[1,4,4],data:new Float32Array([
+      0.5,0.5,0.2,0.4,
+      0.51,0.5,0.2,0.4,
+      0.1,0.1,0.1,0.1,
+      0.9,0.9,0.1,0.1,
+    ])},
+  };
+  const geo={sourceWidth:1000,sourceHeight:500,offsetX:100,offsetY:50,inputWidth:640,inputHeight:640};
+  const r=decodeDetection(outputs,params,geo);
+  assert.equal(r.count,2);
+  assert.equal(r.bestLabel,'dog');
+  assert.ok(Math.abs(r.bestScore-sigmoid(3))<1e-6);
+  const dog=r.detections[0],cat=r.detections[1];
+  approx([dog.x,dog.y,dog.width,dog.height],[150,75,100,50]);
+  approx([cat.x,cat.y,cat.width,cat.height],[500,200,200,200]);
+  assert.ok(Math.abs(cat.score-sigmoid(2))<1e-6);
+  // No labels -> class number display.
+  const noLabels=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx'});
+  assert.equal(decodeDetection(outputs,noLabels,geo).bestLabel,'1');
+});
+test('onnx yolox detection: objectness*class and input-pixel scaling',()=>{
+  const params=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx',contract:'yolox',labels:'a,b',meanR:0,meanG:0,meanB:0,stdR:1,stdG:1,stdB:1});
+  const outputs={output:{dims:[1,2,7],data:new Float32Array([
+    320,320,128,64,0.9,0.8,0.1, // score 0.72 class a
+    100,100,50,50,0.4,0.9,0.9,  // score 0.36 below threshold
+  ])}};
+  const geo={sourceWidth:1280,sourceHeight:720,offsetX:0,offsetY:0,inputWidth:640,inputHeight:640};
+  const r=decodeDetection(outputs,params,geo);
+  assert.equal(r.count,1);
+  assert.equal(r.bestLabel,'a');
+  assert.ok(Math.abs(r.bestScore-0.72)<1e-6);
+  approx([r.detections[0].x,r.detections[0].y,r.detections[0].width,r.detections[0].height],[512,324,256,72]);
+});
+test('onnx classification: softmax top1/topK',()=>{
+  const params=resolveOnnxParams('onnx-classification',{modelUri:'file:///m.onnx',labels:'x,y,z',topK:2});
+  assert.equal(params.inputWidth,224);
+  const r=decodeClassification({logits:{dims:[1,3],data:new Float32Array([1,2,3])}},params);
+  const expected=Math.exp(3)/(Math.exp(1)+Math.exp(2)+Math.exp(3));
+  assert.equal(r.label,'z'); assert.equal(r.index,2);
+  assert.ok(Math.abs(r.score-expected)<1e-6);
+  assert.equal(r.topK.length,2); assert.equal(r.topK[1].label,'y');
+  // [C] shape is also accepted.
+  const r2=decodeClassification({out:{dims:[3],data:new Float32Array([3,2,1])}},params);
+  assert.equal(r2.label,'x');
+});
+test('onnx segmentation: rf-detr-seg mask area/centroid and generic argmax',()=>{
+  const geo={sourceWidth:200,sourceHeight:100,offsetX:10,offsetY:20,inputWidth:640,inputHeight:640};
+  const params=resolveOnnxParams('onnx-segmentation',{modelUri:'file:///m.onnx',labels:'defect'});
+  const r=decodeSegmentation({
+    pred_logits:{dims:[1,1,1],data:new Float32Array([2])},
+    pred_boxes:{dims:[1,1,4],data:new Float32Array([0.5,0.5,0.5,0.5])},
+    pred_masks:{dims:[1,1,2,2],data:new Float32Array([2,-2,-2,2])},
+  },params,geo);
+  assert.equal(r.count,1);
+  assert.equal(r.bestLabel,'defect');
+  assert.equal(r.maskAreaRatio,0.5);
+  assert.deepEqual([r.centroidX,r.centroidY],[110,70]); // mask centre of the crop
+  const generic=resolveOnnxParams('onnx-segmentation',{modelUri:'file:///m.onnx',contract:'generic',labels:'bg,fg'});
+  const g=decodeSegmentation({
+    output:{dims:[1,2,2,2],data:new Float32Array([5,5,5,-5, -5,-5,-5,5])},
+  },generic,geo);
+  assert.equal(g.count,2);
+  assert.equal(g.bestLabel,'bg');
+  assert.equal(g.maskAreaRatio,0.75);
+  assert.equal(g.bestScore,0.75); // generic: bestScore is the largest area ratio
+  assert.equal(g.segments[1].label,'fg');
+  assert.equal(g.segments[1].maskAreaRatio,0.25);
+});
+test('onnx shape mismatch is a reasoned error with expected/actual shapes',()=>{
+  const geo={sourceWidth:100,sourceHeight:100,offsetX:0,offsetY:0,inputWidth:640,inputHeight:640};
+  const det=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx'});
+  assert.throws(
+    ()=>decodeDetection({pred_logits:{dims:[1,3,2],data:new Float32Array(6)},pred_boxes:{dims:[1,3,5],data:new Float32Array(15)}},det,geo),
+    /期待 pred_logits \[1,Q,C\] \+ pred_boxes \[1,Q,4\]、実際 pred_logits=\[1, 3, 2\], pred_boxes=\[1, 3, 5\]/);
+  const yolox=resolveOnnxParams('onnx-detection',{modelUri:'file:///m.onnx',contract:'yolox'});
+  assert.throws(
+    ()=>decodeDetection({output:{dims:[1,10,4],data:new Float32Array(40)}},yolox,geo),
+    /期待 \[1,N,5\+C\]/);
+  const cls=resolveOnnxParams('onnx-classification',{modelUri:'file:///m.onnx'});
+  assert.throws(
+    ()=>decodeClassification({logits:{dims:[2,3],data:new Float32Array(6)}},cls),
+    /期待 \[1,C\] または \[C\]、実際 logits=\[2, 3\]/);
+  const seg=resolveOnnxParams('onnx-segmentation',{modelUri:'file:///m.onnx'});
+  assert.throws(
+    ()=>decodeSegmentation({pred_logits:{dims:[1,1,1],data:new Float32Array([0])}},seg,geo),
+    /pred_masks \[1,Q,H,W\]/);
+});
+test('onnx params: defaults match catalog, invalid values error',()=>{
+  const {INSPECTION_TYPES}=require('../.test-build/unitCatalog.js');
+  for(const type of ['onnx-detection','onnx-classification','onnx-segmentation']){
+    const def=INSPECTION_TYPES.find(t=>t.inspectionType===type);
+    assert.equal(def.implemented,'native');
+    const params=resolveOnnxParams(type,{modelUri:'file:///m.onnx'});
+    for(const pd of def.params){
+      if(pd.default===undefined||pd.key==='modelUri')continue;
+      const resolved={contract:params.contract,inputWidth:params.inputWidth,inputHeight:params.inputHeight,
+        meanR:params.mean[0],meanG:params.mean[1],meanB:params.mean[2],
+        stdR:params.std[0],stdG:params.std[1],stdB:params.std[2],labels:params.labels.join(','),
+        scoreThreshold:params.scoreThreshold,nmsThreshold:params.nmsThreshold,
+        maxDetections:params.maxDetections,maskThreshold:params.maskThreshold,topK:params.topK}[pd.key];
+      assert.equal(resolved,pd.default,`${type}.${pd.key} default drift`);
+    }
+  }
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{}),/モデルURIが未指定/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',contract:'generic'}),/使えません/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',stdR:0}),/stdR は正の数/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',scoreThreshold:2}),/0〜1/);
+});
+test('onnx input tensor: NCHW normalization on model-size data',()=>{
+  // 2x1 RGBA: red pixel, green pixel.
+  const rgba=new Uint8ClampedArray([255,0,0,255, 0,255,0,255]);
+  const t=buildInputTensor(rgba,2,1,[0,0,0],[1,1,1]);
+  assert.deepEqual([...t],[1,0, 0,1, 0,0]); // R plane, G plane, B plane
+  const t2=buildInputTensor(rgba,2,1,[0.5,0.5,0.5],[0.5,0.5,0.5]);
+  assert.deepEqual([...t2],[1,-1, -1,1, -1,-1]);
+  assert.throws(()=>buildInputTensor(new Uint8ClampedArray(4),2,1,[0,0,0],[1,1,1]),/不足/);
+});
+const {judgeCondition,parseSelector}=require('../.test-build/arrayJudgement.js');
+const {boundingRect,minAreaRect,minEnclosingCircle,inscribedRect,inscribedRotatedRect}=require('../.test-build/geometry.js');
+const {geometrySim}=require('../.test-build/image.js');
+test('array judgement selectors and aggregates',()=>{
+  const o={widths:[10,20,30,40],rois:[{width:5},{width:15}],empty:[]};
+  assert.equal(judgeCondition(o,{output:'widths[0]',min:5,max:15}),null);
+  assert.ok(judgeCondition(o,{output:'widths[9]',min:0}));
+  assert.equal(judgeCondition(o,{output:'widths[*]',min:10,max:40}),null);
+  assert.ok(judgeCondition(o,{output:'widths[1:3]',max:25}));
+  assert.equal(judgeCondition(o,{output:'widths[:2]',max:20}),null);
+  assert.equal(judgeCondition(o,{output:'widths[2:]',min:30}),null);
+  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'any',min:35}),null);
+  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'mean',min:25,max:25}),null);
+  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'count',min:4,max:4}),null);
+  assert.equal(judgeCondition(o,{output:'empty[*]',aggregate:'count',max:0}),null);
+  assert.ok(judgeCondition(o,{output:'empty[*]',min:0}));
+  assert.equal(judgeCondition(o,{output:'rois[*].width',min:5,max:15}),null);
+  assert.equal(parseSelector('widths[1:5]').slice.end,5);
+});
+test('expression array slices and aggregates',()=>{
+  const e=new ExpressionEvaluator(n=>({'検査.widths':[10,20,30,40],'検査.rois':[{width:5},{width:15}]})[n]);
+  assert.equal(e.evaluate('検査.widths[0] = 10'),true);
+  assert.equal(e.evaluate('検査.widths[*] >= 10'),true);
+  assert.equal(e.evaluate('検査.widths[1:3] <= 30'),true);
+  assert.equal(e.evaluate('count(検査.widths[:2]) = 2'),true);
+  assert.equal(e.evaluate('mean(検査.widths[2:]) = 35'),true);
+  assert.equal(e.evaluate('max(検査.rois[*].width) = 15'),true);
+  assert.throws(()=>e.evaluate('検査.widths[9] = 1'));
+});
+test('geometry shapes',()=>{
+  const square=[{x:0,y:0},{x:10,y:0},{x:10,y:10},{x:0,y:10}];
+  assert.equal(boundingRect(square).width,11);
+  assert.ok(Math.abs(minEnclosingCircle(square).radius-Math.hypot(5,5))<0.01);
+  assert.ok(inscribedRect(square).area>=99);
+  assert.ok(inscribedRotatedRect(square).area>=99);
+  const tri=[{x:0,y:0},{x:20,y:0},{x:0,y:20}];
+  assert.ok(inscribedRect(tri).area>90&&inscribedRect(tri).area<=110);
+  assert.ok(minAreaRect(square).area<=130);
+});
+test('geometry simulation produces rois',()=>{
+  const r=geometrySim({name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'auto',foreground:'dark',minArea:10}},demoRaster());
+  assert.ok(r.count>=1);assert.ok(Array.isArray(r.rois));assert.ok(r.rois[0].width>0);
+  const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:100,foreground:'dark',minArea:10}},demoRaster());
+  assert.ok(c.radius>0);
+});
