@@ -413,3 +413,25 @@ test('system preprocess definition reference',async()=>{
   const gray=r.units.find(u=>u.unitName==='濃淡検査001');
   assert.ok(gray.outputs.mean<110,'inverted mean should be high: '+gray.outputs.mean);
 });
+
+test('preprocess tab integrity: unselected/inline are errors, nested migration',()=>{
+  const {migrateInlinePreprocess}=require('../.test-build/defaults.js');
+  const system=defaultSystem(); const job=defaultJob();
+  job.units[1].preprocessRefName=undefined;
+  assert.ok(validateJob(job,{system,jobs:[job]}).errors.some(e=>e.message.includes('未選択')));
+  job.units[1].preprocessRefName='前処理定義001';
+  job.units[1].preprocess=[{id:'s',type:'invert',params:{}}];
+  assert.ok(validateJob(job,{system,jobs:[job]}).errors.some(e=>e.message.includes('廃止')));
+  // nested inline steps (switch case + repeat body) migrate to system defs
+  const nested=defaultJob();
+  nested.units.push({id:'sw',name:'分岐001',kind:'switch',cases:[{id:'c1',label:'A',units:[{id:'np',name:'前処理002',kind:'preprocess',captureBlockName:'撮像001',preprocess:[{id:'s1',type:'invert',params:{}}]}]}]});
+  nested.units.push({id:'rp',name:'繰り返し001',kind:'repeat',body:[{id:'ni',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',preprocess:[{id:'s2',type:'invert',params:{}}],params:{},judgement:[]}]});
+  const m=migrateInlinePreprocess(defaultSystem(),[nested]);
+  const sw=m.jobs[0].units.find(u=>u.id==='sw'); const rp=m.jobs[0].units.find(u=>u.id==='rp');
+  assert.equal(sw.cases[0].units[0].preprocess,undefined);
+  assert.ok(sw.cases[0].units[0].preprocessRefName);
+  assert.equal(rp.body.length,2);
+  assert.equal(rp.body[1].preprocess,undefined);
+  assert.equal(rp.body[1].captureBlockName,rp.body[0].name);
+  assert.ok(m.system.preprocessDefs.length>=3);
+});

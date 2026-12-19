@@ -2,7 +2,7 @@ import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode 
 import { Alert, Button, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
-import { defaultJob, defaultSystem, migrateLegacyNames, uid } from './src/core/defaults';
+import { defaultJob, defaultSystem, migrateInlinePreprocess, migrateLegacyNames, uid } from './src/core/defaults';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -61,7 +61,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-19.16';
+const JS_BUILD='2026-12-19.17';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -85,8 +85,9 @@ function AppInner(){
   const [runFilter,setRunFilter]=useState<'ALL'|'OK'|'NG'>('ALL');
   const [logFrom,setLogFrom]=useState('');
   const [previewUri,setPreviewUri]=useState<string|null>(null);
+  const [focusPreprocessId,setFocusPreprocessId]=useState<string|null>(null);
   const [logTo,setLogTo]=useState('');
-  const toggleOpen=(id:string)=>setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n});
+  const toggleOpen=(id:string)=>{if(id===focusPreprocessId&&openIds.has(id))setFocusPreprocessId(null);setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n})};
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
   const cameraRef=useRef<CameraPanelHandle>(null);
   const logListRef=useRef<FlatList<string>>(null);
@@ -101,7 +102,7 @@ function AppInner(){
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
   const openSystemCard=(id:string|undefined)=>{setTab('roi');if(id)setOpenIds(prev=>new Set(prev).add(id))};
   const editRoi=(name:string)=>openSystemCard(system.rois.find(r=>r.name===name)?.id);
-  const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id)setOpenIds(prev=>new Set(prev).add(id))};
+  const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id){setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id))}};
 
   useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
   useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
@@ -201,7 +202,9 @@ function AppInner(){
           // Missing capture references are reassigned to the first capture unit.
           const fix=(units:FlowUnit[])=>units.forEach(u=>{if(u.kind==='capture'&&!system.captureUnits.some(c=>c.name===u.captureUnitName||c.id===u.captureUnitId)){u.captureUnitName=system.captureUnits[0]?.name;u.captureUnitId=system.captureUnits[0]?.id}fix(u.body??[]);(u.cases??[]).forEach(c=>fix(c.units))});
           fix(imported.units);
-          setJobs([...jobs,imported]);setJobId(imported.id);
+          const migrated=migrateInlinePreprocess(system,[imported]);
+          setSystem(migrated.system);
+          setJobs([...jobs,migrated.jobs[0]]);setJobId(imported.id);
           Alert.alert('インポート完了',`ジョブ「${imported.name}」を追加しました`);
         }else if(pkg.kind==='system'){
           setSystem(reassignIds(pkg.payload) as SystemDef);
@@ -218,7 +221,7 @@ function AppInner(){
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',preprocess:'前処理',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',preprocess:'前処理',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
@@ -341,14 +344,15 @@ function AppInner(){
       </>}
       {tab==='preprocess'&&<>
         <Text style={styles.section}>前処理</Text>
-        <Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>
-        {(system.preprocessDefs??[]).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
+        {!focusPreprocessId&&<Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>}
+        {(system.preprocessDefs??[]).filter(d=>!focusPreprocessId||d.id===focusPreprocessId).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
-          <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,name}:x)});setJobs(prev=>prev.map(j=>({...j,units:j.units.map(u=>u.preprocessRefName===d.name?{...u,preprocessRefName:name}:u)})))}}/>
+          <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,name}:x)});setJobs(prev=>{const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,preprocessRefName:u.preprocessRefName===d.name?name:u.preprocessRefName,body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));return prev.map(j=>({...j,units:fix(j.units)}))})}}/>
           <PreprocessStepsEditor steps={d.steps} onChange={steps=>setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,steps}:x)})}/>
-          <Button title="処理後画像を確認" onPress={()=>{const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>m.name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
+          <Button title="処理後画像を確認" onPress={async()=>{if(focusPreprocessId){const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{setPreviewUri(await preprocessPreview(uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}return}const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>m.name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"preprocessRefName":"${d.name}"`));if(used){Alert.alert('前処理','ジョブで参照中のため削除できません');return}setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).filter(x=>x.id!==d.id)})}}/></>}
         </View>)}
+        {focusPreprocessId&&<Button title="ジョブに戻る" onPress={()=>{setFocusPreprocessId(null);setTab('jobs')}}/>}
       </>}
       {tab==='run'&&<>
         <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>

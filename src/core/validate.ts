@@ -257,6 +257,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (!found) c.reassign(p, `マスター画像「${String(unit.masterImageName ?? unit.masterImageId)}」がシステムにありません。再割り当てが必要です`);
         }
       }
+      if ((unit as any).preprocess?.length) c.error(p, 'ブロック内の前処理ステップ（preprocess）は廃止されました。システム前処理として定義し、preprocessRefNameで参照してください');
+      if (unit.kind === 'preprocess' && !unit.preprocessRefName) c.error(p, 'システム前処理（preprocessRefName）が未選択です。前処理タブで定義して選択してください');
       if (unit.preprocessRefName !== undefined) {
         if (unit.kind !== 'preprocess') c.error(p, 'preprocessRefNameは前処理ブロックでのみ使えます');
         else if (ctx.system && !(ctx.system.preprocessDefs ?? []).some((d: any) => d.name === unit.preprocessRefName)) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
