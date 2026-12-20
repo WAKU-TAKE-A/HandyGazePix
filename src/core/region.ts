@@ -8,29 +8,42 @@
 //
 // Internal form (delegated decision, 判断待ち): flat Int32Array of run
 // triples [y, x0, x1) with x1 exclusive, sorted by (y, x0), overlapping
-// or adjacent runs merged, plus a row index (rowStarts[y] = first run
-// index of row y, rowStarts[height] = run count). All operations are
-// linear merge scans over runs; pixels are never expanded except when a
-// mask is explicitly requested for OpenCV / display.
+// or adjacent runs merged, plus a sparse row index (rowYs[k] = y of the
+// k-th occupied row, rowStarts[k] = first run index of that row,
+// rowStarts[rowYs.length] = run count). Operations scan occupied rows
+// only, never the full frame height, so many small components stay
+// cheap. Pixels are never expanded except when a mask is explicitly
+// requested for OpenCV / display.
 import type { RegionDescriptor, RunLengthRegion } from './types';
 
 export type { RunLengthRegion };
 
-function buildRowStarts(height: number, runs: Int32Array): Int32Array {
-  const rowStarts = new Int32Array(height + 1);
-  let r = 0;
-  const n = runs.length / 3;
-  for (let y = 0; y < height; y++) {
-    while (r < n && runs[r * 3] < y) r++;
-    rowStarts[y] = r;
-  }
-  rowStarts[height] = n;
-  return rowStarts;
-}
-
 function finish(width: number, height: number, triples: number[]): RunLengthRegion {
   const runs = Int32Array.from(triples);
-  return { width, height, runs, rowStarts: buildRowStarts(height, runs) };
+  const n = runs.length / 3;
+  const rowYs: number[] = [];
+  const rowStarts: number[] = [];
+  for (let r = 0; r < n; r++) {
+    if (r === 0 || runs[r * 3] !== runs[(r - 1) * 3]) {
+      rowYs.push(runs[r * 3]);
+      rowStarts.push(r);
+    }
+  }
+  rowStarts.push(n);
+  return { width, height, runs, rowYs: Int32Array.from(rowYs), rowStarts: Int32Array.from(rowStarts) };
+}
+
+/** Index k into rowYs for row y, or -1 when the row has no runs. */
+function rowIndex(region: RunLengthRegion, y: number): number {
+  let lo = 0;
+  let hi = region.rowYs.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (region.rowYs[mid] < y) lo = mid + 1;
+    else if (region.rowYs[mid] > y) hi = mid - 1;
+    else return mid;
+  }
+  return -1;
 }
 
 /** Normalize arbitrary [y,x0,x1) triples: clip to the frame, drop empty
@@ -102,8 +115,10 @@ export function regionToMask(region: RunLengthRegion): Uint8Array {
 
 export function regionContains(region: RunLengthRegion, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= region.width || y >= region.height) return false;
-  const start = region.rowStarts[y];
-  const end = region.rowStarts[y + 1];
+  const k = rowIndex(region, y);
+  if (k < 0) return false;
+  const start = region.rowStarts[k];
+  const end = region.rowStarts[k + 1];
   let lo = start;
   let hi = end - 1;
   while (lo <= hi) {
@@ -156,18 +171,21 @@ export function regionStats(region: RunLengthRegion): RegionStats {
  * top/bottom exposure by overlap with the neighbouring rows, plus the
  * two vertical sides of every run. */
 export function regionPerimeter(region: RunLengthRegion): number {
-  const { runs, rowStarts, height } = region;
+  const { runs, rowYs, rowStarts } = region;
   let perimeter = 0;
   const overlap = (a0: number, a1: number, b0: number, b1: number) =>
     Math.max(0, Math.min(a1, b1) - Math.max(a0, b0));
-  for (let y = 0; y < height; y++) {
-    for (let r = rowStarts[y]; r < rowStarts[y + 1]; r++) {
+  for (let k = 0; k < rowYs.length; k++) {
+    const y = rowYs[k];
+    const topK = k > 0 && rowYs[k - 1] === y - 1 ? k - 1 : -1;
+    const bottomK = k + 1 < rowYs.length && rowYs[k + 1] === y + 1 ? k + 1 : -1;
+    for (let r = rowStarts[k]; r < rowStarts[k + 1]; r++) {
       const x0 = runs[r * 3 + 1], x1 = runs[r * 3 + 2];
       perimeter += 2; // left + right sides
       let topCovered = 0;
       let bottomCovered = 0;
-      if (y > 0) for (let q = rowStarts[y - 1]; q < rowStarts[y]; q++) topCovered += overlap(x0, x1, runs[q * 3 + 1], runs[q * 3 + 2]);
-      if (y + 1 < height) for (let q = rowStarts[y + 1]; q < rowStarts[y + 2]; q++) bottomCovered += overlap(x0, x1, runs[q * 3 + 1], runs[q * 3 + 2]);
+      if (topK >= 0) for (let q = rowStarts[topK]; q < rowStarts[topK + 1]; q++) topCovered += overlap(x0, x1, runs[q * 3 + 1], runs[q * 3 + 2]);
+      if (bottomK >= 0) for (let q = rowStarts[bottomK]; q < rowStarts[bottomK + 1]; q++) bottomCovered += overlap(x0, x1, runs[q * 3 + 1], runs[q * 3 + 2]);
       perimeter += (x1 - x0 - topCovered) + (x1 - x0 - bottomCovered);
     }
   }
@@ -204,7 +222,8 @@ function assertSameFrame(a: RunLengthRegion, b: RunLengthRegion, op: string): vo
   }
 }
 
-/** Row-wise merge scan shared by union / intersection / difference. */
+/** Merge scan over occupied rows only, shared by union / intersection /
+ * difference. Rows present in neither region are never visited. */
 function combine(
   a: RunLengthRegion,
   b: RunLengthRegion,
@@ -212,11 +231,18 @@ function combine(
 ): RunLengthRegion {
   assertSameFrame(a, b, op);
   const out: number[] = [];
-  for (let y = 0; y < a.height; y++) {
-    let i = a.rowStarts[y];
-    let j = b.rowStarts[y];
-    const iEnd = a.rowStarts[y + 1];
-    const jEnd = b.rowStarts[y + 1];
+  let ka = 0;
+  let kb = 0;
+  while (ka < a.rowYs.length || kb < b.rowYs.length) {
+    const ya = ka < a.rowYs.length ? a.rowYs[ka] : Infinity;
+    const yb = kb < b.rowYs.length ? b.rowYs[kb] : Infinity;
+    const y = Math.min(ya, yb);
+    const hasA = ya === y;
+    const hasB = yb === y;
+    let i = hasA ? a.rowStarts[ka] : 0;
+    let j = hasB ? b.rowStarts[kb] : 0;
+    const iEnd = hasA ? a.rowStarts[ka + 1] : 0;
+    const jEnd = hasB ? b.rowStarts[kb + 1] : 0;
     const emit = (x0: number, x1: number) => {
       if (x1 <= x0) return;
       const last = out.length - 3;
@@ -254,6 +280,8 @@ function combine(
         i++;
       }
     }
+    if (hasA) ka++;
+    if (hasB) kb++;
   }
   return finish(a.width, a.height, out);
 }
@@ -262,15 +290,41 @@ export const regionUnion = (a: RunLengthRegion, b: RunLengthRegion) => combine(a
 export const regionIntersection = (a: RunLengthRegion, b: RunLengthRegion) => combine(a, b, 'intersection');
 export const regionDifference = (a: RunLengthRegion, b: RunLengthRegion) => combine(a, b, 'difference');
 
+/** Union of many regions in one pass: collect every run once, then
+ * sort/merge (makeRegion). Repeated pairwise union copies the
+ * accumulated runs per component and goes quadratic in component count;
+ * area extraction over thousands of components must use this instead.
+ * Result is identical to folding regionUnion. */
+export function regionUnionAll(
+  regions: RunLengthRegion[],
+  width: number,
+  height: number,
+): RunLengthRegion {
+  let total = 0;
+  for (const r of regions) {
+    if (r.width !== width || r.height !== height) {
+      throw new Error(`region演算 unionAll: 画像サイズが違います（${width}x${height} と ${r.width}x${r.height}）`);
+    }
+    total += r.runs.length;
+  }
+  const triples = new Int32Array(total);
+  let pos = 0;
+  for (const r of regions) { triples.set(r.runs, pos); pos += r.runs.length; }
+  return makeRegion(width, height, triples);
+}
+
 export function regionComplement(a: RunLengthRegion): RunLengthRegion {
   const out: number[] = [];
+  let k = 0;
   for (let y = 0; y < a.height; y++) {
     let x = 0;
-    for (let r = a.rowStarts[y]; r < a.rowStarts[y + 1]; r++) {
+    const has = k < a.rowYs.length && a.rowYs[k] === y;
+    for (let r = has ? a.rowStarts[k] : 0; has && r < a.rowStarts[k + 1]; r++) {
       if (a.runs[r * 3 + 1] > x) out.push(y, x, a.runs[r * 3 + 1]);
       x = Math.max(x, a.runs[r * 3 + 2]);
     }
     if (x < a.width) out.push(y, x, a.width);
+    if (has) k++;
   }
   return finish(a.width, a.height, out);
 }
@@ -294,10 +348,11 @@ export function regionConnection(
     return root;
   };
   const slack = connectivity === 8 ? 1 : 0;
-  for (let y = 1; y < region.height; y++) {
-    let j = region.rowStarts[y - 1];
-    const jEnd = region.rowStarts[y];
-    for (let i = region.rowStarts[y]; i < region.rowStarts[y + 1]; i++) {
+  for (let k = 1; k < region.rowYs.length; k++) {
+    if (region.rowYs[k] !== region.rowYs[k - 1] + 1) continue;
+    let j = region.rowStarts[k - 1];
+    const jEnd = region.rowStarts[k];
+    for (let i = region.rowStarts[k]; i < region.rowStarts[k + 1]; i++) {
       const x0 = region.runs[i * 3 + 1] - slack;
       const x1 = region.runs[i * 3 + 2] + slack;
       while (j < jEnd && region.runs[j * 3 + 2] <= x0) j++;

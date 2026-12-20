@@ -1,5 +1,5 @@
 import type { PreprocessGroup, PreprocessStep, RasterImage, Roi, RunLengthRegion } from './types';
-import { regionConnection, regionContains, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnion } from './region';
+import { makeRegion, regionConnection, regionContains, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnionAll } from './region';
 export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data)});
 export const grayAt=(im:RasterImage,x:number,y:number)=>{const i=(y*im.width+x)*4;return (im.data[i]+im.data[i+1]+im.data[i+2])/3};
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
@@ -114,15 +114,25 @@ export interface ExtractedRegion { region:RunLengthRegion; area:number; perimete
 export function extractRegions(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number;maxArea?:number}={},roi?:Roi):ExtractedRegion[]{
   const threshold=opts.threshold??128; const invert=opts.invert!==false;
   const minArea=Math.max(1,opts.minArea??1); const maxArea=opts.maxArea??0;
-  const mask=new Uint8Array(im.width*im.height); const b=roiBounds(im,roi);
-  for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const g=grayAt(im,x,y);if(invert?g<=threshold:g>threshold)mask[y*im.width+x]=1}
-  const whole=regionFromMask(mask,im.width,im.height);
+  const b=roiBounds(im,roi);
+  // Accumulate each foreground run's gray sum during the threshold scan
+  // itself, so meanGray later is O(runs), not a second foreground-pixel
+  // loop. Segment triples are maximal per row, so makeRegion does not
+  // merge them and each component run maps back to its segment sum.
+  const triples:number[]=[]; const runSums=new Map<string,number>();
+  for(let y=b.y0;y<b.y1;y++){let x0=-1;let segSum=0;
+    for(let x=b.x0;x<=b.x1;x++){
+      const fg=x<b.x1&&(!roi||pointInRoi(x,y,roi))&&(invert?grayAt(im,x,y)<=threshold:grayAt(im,x,y)>threshold);
+      if(fg){if(x0<0){x0=x;segSum=0}segSum+=grayAt(im,x,y)}
+      else if(x0>=0){triples.push(y,x0,x);runSums.set(`${y},${x0}`,segSum);x0=-1}
+    }}
+  const whole=makeRegion(im.width,im.height,triples);
   const out:ExtractedRegion[]=[];
   for(const region of regionConnection(whole,8)){
     const st=regionStats(region);
     if(st.area<minArea||(maxArea>0&&st.area>maxArea))continue;
     let sum=0; const runs=region.runs;
-    for(let i=0;i<runs.length;i+=3)for(let x=runs[i+1];x<runs[i+2];x++)sum+=grayAt(im,x,runs[i]);
+    for(let i=0;i<runs.length;i+=3){const seg=runSums.get(`${runs[i]},${runs[i+1]}`);if(seg!==undefined)sum+=seg;else for(let x=runs[i+1];x<runs[i+2];x++)sum+=grayAt(im,x,runs[i])}
     const perimeter=regionPerimeter(region); const m=regionMoments(region);
     out.push({region,area:st.area,perimeter,centroidX:st.centroidX,centroidY:st.centroidY,x:st.x,y:st.y,width:st.width,height:st.height,circularity:perimeter?4*Math.PI*st.area/(perimeter*perimeter):0,aspectRatio:st.width/Math.max(1,st.height),angle:(0.5*Math.atan2(2*m.mu11,m.mu20-m.mu02)*180)/Math.PI,holes:regionHoles(region),meanGray:st.area?sum/st.area:0});
   }
@@ -133,8 +143,7 @@ export function extractRegions(im:RasterImage,opts:{threshold?:number;invert?:bo
  * empty. Components below minArea are dropped before the union. */
 export function extractAreaRegion(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number}={},roi?:Roi):{region:RunLengthRegion;components:ExtractedRegion[]}{
   const components=extractRegions(im,{...opts,minArea:opts.minArea??1},roi);
-  let region:RunLengthRegion={width:im.width,height:im.height,runs:new Int32Array(0),rowStarts:new Int32Array(im.height+1)};
-  for(const c of components)region=regionUnion(region,c.region);
+  const region=regionUnionAll(components.map(c=>c.region),im.width,im.height);
   return{region,components};
 }
 export function blobs(im:RasterImage,threshold=128,roi?:Roi){return extractRegions(im,{threshold,invert:true,minArea:3},roi).map(({region,...rest})=>rest)}
