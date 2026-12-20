@@ -1,4 +1,5 @@
-import type { PreprocessGroup, PreprocessStep, RasterImage, Roi } from './types';
+import type { PreprocessGroup, PreprocessStep, RasterImage, Roi, RunLengthRegion } from './types';
+import { regionConnection, regionContains, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnion } from './region';
 export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data)});
 export const grayAt=(im:RasterImage,x:number,y:number)=>{const i=(y*im.width+x)*4;return (im.data[i]+im.data[i+1]+im.data[i+2])/3};
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
@@ -86,7 +87,8 @@ export function applyPreprocessGroups(input:RasterImage,groups:PreprocessGroup[]
 }
 export function pointInRoi(x:number,y:number,roi:Roi):boolean{
   let inside=false;
-  if(roi.shape==='rect'){inside=x>=roi.x&&x<roi.x+roi.width&&y>=roi.y&&y<roi.y+roi.height}
+  if(roi.shape==='region'){inside=roi.region?regionContains(roi.region,Math.floor(x),Math.floor(y)):false}
+  else if(roi.shape==='rect'){inside=x>=roi.x&&x<roi.x+roi.width&&y>=roi.y&&y<roi.y+roi.height}
   else if(roi.shape==='rotated-rect'){const cx=roi.x+roi.width/2,cy=roi.y+roi.height/2;const rad=-(roi.angle??0)*Math.PI/180;const dx=x-cx,dy=y-cy;const lx=dx*Math.cos(rad)-dy*Math.sin(rad),ly=dx*Math.sin(rad)+dy*Math.cos(rad);inside=Math.abs(lx)<=roi.width/2&&Math.abs(ly)<=roi.height/2}
   else if(roi.shape==='circle'||roi.shape==='annulus'){const cx=roi.x+roi.width/2,cy=roi.y+roi.height/2;const d=Math.hypot((x-cx)/(roi.width/2),(y-cy)/(roi.height/2));inside=d<=1&&(roi.shape!=='annulus'||d>=(roi.innerRadius??0.5))}
   else if(roi.shape==='polygon'||roi.shape==='free'){const pts=roi.points??[];if(pts.length>=3){let c=false;for(let i=0,j=pts.length-1;i<pts.length;j=i++){const xi=pts[i].x,yi=pts[i].y,xj=pts[j].x,yj=pts[j].y;if(((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi)+xi))c=!c}inside=c}}
@@ -103,7 +105,39 @@ export function roiPixels(im:RasterImage,roi?:Roi){const pts:{x:number;y:number}
   return pts}
 export function roiBounds(im:{width:number;height:number},roi?:Roi){if(!roi||roi.maskMode==='outside')return{x0:0,y0:0,x1:im.width,y1:im.height};const expand=roi.shape==='rotated-rect'?Math.hypot(roi.width,roi.height)/2:roi.shape==='line'?(roi.lineWidth??3):0;return{x0:Math.max(0,Math.floor(roi.x-expand)),y0:Math.max(0,Math.floor(roi.y-expand)),x1:Math.min(im.width,Math.ceil(roi.x+roi.width+expand)),y1:Math.min(im.height,Math.ceil(roi.y+roi.height+expand))}}
 export function measureBasic(im:RasterImage,roi?:Roi){const b=roiBounds(im,roi);let sum=0,r=0,g=0,bl=0,min=255,max=0,n=0;for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const i=(y*im.width+x)*4;const v=(im.data[i]+im.data[i+1]+im.data[i+2])/3;sum+=v;if(v<min)min=v;if(v>max)max=v;r+=im.data[i];g+=im.data[i+1];bl+=im.data[i+2];n++}const d=Math.max(1,n);return{count:n,mean:sum/d,min:n?min:0,max,meanR:r/d,meanG:g/d,meanB:bl/d}}
-export function blobs(im:RasterImage,threshold=128,roi?:Roi){const allowed=new Uint8Array(im.width*im.height);{const b=roiBounds(im,roi);for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++)if(!roi||pointInRoi(x,y,roi))allowed[y*im.width+x]=1}const seen=new Uint8Array(im.width*im.height);const out:any[]=[];for(let start=0;start<allowed.length;start++){if(!allowed[start]||seen[start]||grayAt(im,start%im.width,Math.floor(start/im.width))>threshold)continue;const q=[start];seen[start]=1;const pts:number[]=[];while(q.length){const cur=q.pop()!;pts.push(cur);const x=cur%im.width,y=Math.floor(cur/im.width);for(const [xx,yy] of [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]){if(xx<0||yy<0||xx>=im.width||yy>=im.height)continue;const id=yy*im.width+xx;if(!seen[id]&&allowed[id]&&grayAt(im,xx,yy)<=threshold){seen[id]=1;q.push(id)}}}if(pts.length<3)continue;let sx=0,sy=0,minX=1e9,minY=1e9,maxX=0,maxY=0,sum=0;for(const id of pts){const x=id%im.width,y=Math.floor(id/im.width);sx+=x;sy+=y;minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);sum+=grayAt(im,x,y)}const w=maxX-minX+1,h=maxY-minY+1;const per=2*(w+h);out.push({area:pts.length,perimeter:per,centroidX:sx/pts.length,centroidY:sy/pts.length,x:minX,y:minY,width:w,height:h,circularity:per?4*Math.PI*pts.length/(per*per):0,aspectRatio:w/Math.max(1,h),angle:0,holes:0,meanGray:sum/pts.length})}return out.sort((a,b)=>b.area-a.area)}
+export interface ExtractedRegion { region:RunLengthRegion; area:number; perimeter:number; centroidX:number; centroidY:number; x:number; y:number; width:number; height:number; circularity:number; aspectRatio:number; angle:number; holes:number; meanGray:number }
+/** Threshold extraction shared by area / blob (simulation path; native path
+ * thresholds in OpenCV and run-length encodes the binary mask the same
+ * way). Foreground: invert=true -> gray <= threshold (dark), else
+ * gray > threshold. Components are 8-connected run-length regions,
+ * filtered by area, sorted by area descending. */
+export function extractRegions(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number;maxArea?:number}={},roi?:Roi):ExtractedRegion[]{
+  const threshold=opts.threshold??128; const invert=opts.invert!==false;
+  const minArea=Math.max(1,opts.minArea??1); const maxArea=opts.maxArea??0;
+  const mask=new Uint8Array(im.width*im.height); const b=roiBounds(im,roi);
+  for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const g=grayAt(im,x,y);if(invert?g<=threshold:g>threshold)mask[y*im.width+x]=1}
+  const whole=regionFromMask(mask,im.width,im.height);
+  const out:ExtractedRegion[]=[];
+  for(const region of regionConnection(whole,8)){
+    const st=regionStats(region);
+    if(st.area<minArea||(maxArea>0&&st.area>maxArea))continue;
+    let sum=0; const runs=region.runs;
+    for(let i=0;i<runs.length;i+=3)for(let x=runs[i+1];x<runs[i+2];x++)sum+=grayAt(im,x,runs[i]);
+    const perimeter=regionPerimeter(region); const m=regionMoments(region);
+    out.push({region,area:st.area,perimeter,centroidX:st.centroidX,centroidY:st.centroidY,x:st.x,y:st.y,width:st.width,height:st.height,circularity:perimeter?4*Math.PI*st.area/(perimeter*perimeter):0,aspectRatio:st.width/Math.max(1,st.height),angle:(0.5*Math.atan2(2*m.mu11,m.mu20-m.mu02)*180)/Math.PI,holes:regionHoles(region),meanGray:st.area?sum/st.area:0});
+  }
+  return out.sort((a,c)=>c.area-a.area);
+}
+/** Area extraction: all extracted components unioned into ONE region
+ * (disconnected parts stay one region, HALCON union state), even when
+ * empty. Components below minArea are dropped before the union. */
+export function extractAreaRegion(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number}={},roi?:Roi):{region:RunLengthRegion;components:ExtractedRegion[]}{
+  const components=extractRegions(im,{...opts,minArea:opts.minArea??1},roi);
+  let region:RunLengthRegion={width:im.width,height:im.height,runs:new Int32Array(0),rowStarts:new Int32Array(im.height+1)};
+  for(const c of components)region=regionUnion(region,c.region);
+  return{region,components};
+}
+export function blobs(im:RasterImage,threshold=128,roi?:Roi){return extractRegions(im,{threshold,invert:true,minArea:3},roi).map(({region,...rest})=>rest)}
 export function profile(im:RasterImage,roi?:Roi,direction:'x'|'y'='x'){const b=roiBounds(im,roi);const size=direction==='x'?im.width:im.height;const sums=new Float64Array(size),counts=new Float64Array(size);for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const k=direction==='x'?x:y;sums[k]+=grayAt(im,x,y);counts[k]++}const arr:{pos:number;value:number}[]=[];for(let k=0;k<size;k++)if(counts[k])arr.push({pos:k,value:sums[k]/counts[k]});let edge=arr[0],maxDiff=0;for(let i=1;i<arr.length;i++){const d=Math.abs(arr[i].value-arr[i-1].value);if(d>maxDiff){maxDiff=d;edge=arr[i]}}const vals=arr.map(a=>a.value);return{points:arr,edgePosition:edge?.pos??0,edgeWidth:maxDiff?Math.abs((Math.max(...vals)-Math.min(...vals))/maxDiff):0,peak:arr.reduce((a,b)=>b.value>a.value?b:a,arr[0]),valley:arr.reduce((a,b)=>b.value<a.value?b:a,arr[0]),mean:vals.reduce((a,b)=>a+b,0)/Math.max(1,vals.length),min:Math.min(...vals),max:Math.max(...vals)}}
 export function ncc(im:RasterImage,template:RasterImage){let best={score:-1,x:0,y:0};const tw=Math.min(template.width,im.width),th=Math.min(template.height,im.height);for(let y=0;y<=im.height-th;y+=4)for(let x=0;x<=im.width-tw;x+=4){let a=0,b=0,c=0;for(let yy=0;yy<th;yy+=4)for(let xx=0;xx<tw;xx+=4){const u=grayAt(im,x+xx,y+yy)-128,v=grayAt(template,xx,yy)-128;a+=u*v;b+=u*u;c+=v*v}const score=a/Math.max(1,Math.sqrt(b*c));if(score>best.score)best={score,x,y}}return best}
 

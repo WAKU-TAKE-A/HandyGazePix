@@ -736,10 +736,110 @@
     },
     {
       "kind": "inspection",
+      "inspectionType": "area",
+      "label": "エリア抽出",
+      "implemented": "native",
+      "note": "しきい値で抽出した領域全体を、離れていても1つのregion（union状態、RetRoi[0]）として出力し、面積も出す。regionはランレングスでファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。minArea未満の成分はunion前に除く。抽出なしでも面積0のregionを1つ出す。エリア＋色（area-color）は抽出ではなく濃淡・色の平均測定で別物。",
+      "params": [
+        {
+          "key": "threshold",
+          "label": "2値化しきい値",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "invert",
+          "label": "暗部抽出",
+          "type": "boolean",
+          "effect": "processing",
+          "default": true,
+          "description": "true: しきい値以下を抽出、false: しきい値超を抽出"
+        },
+        {
+          "key": "minArea",
+          "label": "最小成分面積",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "default": 1,
+          "unit": "px",
+          "description": "この面積未満の連結成分はunion前に除く"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "area",
+          "label": "抽出面積",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "count",
+          "label": "連結成分の数",
+          "type": "integer"
+        },
+        {
+          "key": "centroidX",
+          "label": "重心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centroidY",
+          "label": "重心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "x",
+          "label": "外接矩形左上X",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "外接矩形左上Y",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "width",
+          "label": "外接矩形幅",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "外接矩形高さ",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "meanGray",
+          "label": "抽出領域の平均濃淡",
+          "type": "number"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region RetRoi[0]（ファイル参照＋要約）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
       "inspectionType": "blob",
       "label": "ブロブ",
       "implemented": "native",
-      "note": "connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。",
+      "note": "2値化（OpenCV）したマスクをランレングス化し、8連結の連結成分（connection）を各ブロブのregionとして出力する（RetRoi[0]…、面積順）。regionはファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。perimeterは露出辺長、angleは2次モーメント、holesは背景成分、meanGrayはregion内平均。面積は画素数。",
       "params": [
         {
           "key": "threshold",
@@ -790,6 +890,11 @@
           "unit": "px"
         },
         {
+          "key": "areas",
+          "label": "ブロブ面積一覧（面積順）",
+          "type": "array"
+        },
+        {
           "key": "centroidX",
           "label": "重心X",
           "type": "number",
@@ -804,6 +909,16 @@
         {
           "key": "blobs",
           "label": "ブロブ一覧",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧 RetRoi[i]（ファイル参照＋要約）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
           "type": "array"
         }
       ]
@@ -2670,8 +2785,14 @@
             "polygon",
             "annulus",
             "free",
-            "line"
-          ]
+            "line",
+            "region"
+          ],
+          "description": "region=ランレングスregion（HALCON region的ROI）。実体はファイルに保存し、regionFileで参照する。円・矩形等のシステムROIはJSON管理。"
+        },
+        "regionFile": {
+          "type": "string",
+          "description": "shape=regionのとき必須。保存済みランレングスregionファイル（hgp-region-v1）への参照。ラン実体はJSONに書かない。"
         },
         "x": {
           "type": "number"
@@ -2798,8 +2919,8 @@
       "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。",
       "properties": {
         "roi": {
-          "$ref": "#/$defs/name",
-          "description": "対象ROI名（roiRefsで参照したシステムROI名）。複数ROIではROIごとに別々の判定を持つ。"
+          "type": "string",
+          "description": "対象ROI名（roiRefsで参照したシステムROI名、またはroiBlockName経由のRetRoi[i]）。複数ROIではROIごとに別々の判定を持つ。"
         },
         "output": {
           "type": "string"
@@ -3031,6 +3152,7 @@
           "enum": [
             "gray",
             "area-color",
+            "area",
             "blob",
             "geometry",
             "profile",
@@ -3084,7 +3206,7 @@
         },
         "roiBlockName": {
           "$ref": "#/$defs/name",
-          "description": "ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う（検査・前処理・位置補正ブロック）。"
+          "description": "ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円のみ）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正ブロック）。全regionが対象で、個別選択は未対応。"
         },
         "roiRefs": {
           "type": "array",

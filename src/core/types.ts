@@ -5,7 +5,16 @@ export type SourceKind = 'phone-front' | 'phone-back' | 'usb-uvc' | 'axis-vapix'
 export type FocusMode = 'tap' | 'center' | 'continuous' | 'manual-distance';
 export interface ImageSource { id:string; name:string; kind:SourceKind; uri?:string; deviceId?:string; usernameRef?:string; capabilities:string[]; snapshotUrl?:string; authMode?:'none'|'basic'|'digest'; username?:string; credentialRef?:string; timeoutMs?:number; folderOrder?:'name'|'modified'; fileExtensions?:string[]; moveAfterReadUri?:string; }
 export interface CaptureUnit { id:string; name:string; sourceId:string; sourceName?:string; focusMode:FocusMode; manualFocusDistanceCm?:number; }
-export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; captureConditionName?:string; anchor?:'full'|'center'|'top-left'|'top-right'|'bottom-right'|'bottom-left'|'arbitrary'; }
+/** System ROI (JSON-managed shapes) or a produced region ROI
+ * (shape 'region': regionFile references the saved run-length file;
+ * `region` is the in-memory runtime form, never written to JSON). */
+export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'|'region'; regionFile?:string; region?:RunLengthRegion; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; captureConditionName?:string; anchor?:'full'|'center'|'top-left'|'top-right'|'bottom-right'|'bottom-left'|'arbitrary'; }
+/** Run-length region: flat Int32Array of [y,x0,x1) run triples sorted by
+ * (y,x0) plus rowStarts index. Runtime form only; in JSON a region is a
+ * file reference (RegionDescriptor.file / Roi.regionFile). */
+export interface RunLengthRegion { width:number; height:number; runs:Int32Array; rowStarts:Int32Array; }
+/** JSON descriptor of a region produced by a block (RetRoi[index]). */
+export interface RegionDescriptor { name:string; kind:'runlength'; format:string; file:string; area:number; x:number; y:number; width:number; height:number; centroidX:number; centroidY:number; runCount:number; frameWidth:number; frameHeight:number; }
 export interface PreprocessStep { id:string; type:string; enabled?:boolean; params:Record<string,number|string|boolean>; }
 /** System-level preprocess definition (system block, like ROI). Job preprocess blocks reference it by name. */
 export interface PreprocessDef { id:string; name:string; steps:PreprocessStep[]; }

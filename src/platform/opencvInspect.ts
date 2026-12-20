@@ -1,5 +1,7 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
+import { regionConnection, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnion } from '../core/region';
+import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
 
 // Image inspection runs in OpenCV (native), not in JS pixel loops.
@@ -50,6 +52,30 @@ async function frameBase64(uri: string): Promise<string> {
 }
 
 function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: number, offsetY: number): any {
+  if (roi.shape === 'region' && roi.region) {
+    // Produced region ROI: fill its runs directly (data, not pixel tests).
+    const buf = new Uint8Array(width * height);
+    const runs = roi.region.runs;
+    for (let i = 0; i < runs.length; i += 3) {
+      const y = runs[i] - offsetY;
+      if (y < 0 || y >= height) continue;
+      const x0 = Math.max(0, runs[i + 1] - offsetX);
+      const x1 = Math.min(width, runs[i + 2] - offsetX);
+      if (x1 > x0) buf.fill(roi.maskMode === 'outside' ? 0 : 255, y * width + x0, y * width + x1);
+    }
+    if (roi.maskMode === 'outside') {
+      // Start from all-255: redo as complement.
+      buf.fill(255);
+      for (let i = 0; i < runs.length; i += 3) {
+        const y = runs[i] - offsetY;
+        if (y < 0 || y >= height) continue;
+        const x0 = Math.max(0, runs[i + 1] - offsetX);
+        const x1 = Math.min(width, runs[i + 2] - offsetX);
+        if (x1 > x0) buf.fill(0, y * width + x0, y * width + x1);
+      }
+    }
+    return cv.bufferToMat('uint8', height, width, 1, buf);
+  }
   const buf = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -366,7 +392,7 @@ export async function inspectWithOpenCV(
   mod: any,
 ): Promise<Record<string, Value> | null> {
   const type = unit.inspectionType ?? '';
-  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
+  if (!['gray', 'area-color', 'area', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
   if (!frame.uri) return null;
   if ((unit.preprocess ?? []).some((s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type))) return null;
   const cv = mod?.OpenCV;
@@ -423,136 +449,86 @@ export async function inspectWithOpenCV(
       meanG: meanColor.b ?? meanColor.a,
       meanR: meanColor.c ?? meanColor.a,
     };
-  } else if (type === 'blob') {
+  } else if (type === 'blob' || type === 'area') {
+    // Extraction: threshold in OpenCV, then run-length encode the binary
+    // mask and take 8-connected components as regions (RetRoi[i]).
+    // Image-scale work stays in OpenCV; JS handles runs (data) only.
+    // The binary/gray buffers come back once; region extraction from
+    // runs replaces the old connectedComponents + contour matching.
     const thresholdValue = Number(unit.params?.threshold ?? 128);
-    const invert = unit.params?.invert !== false; // default: dark blobs
-    const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? 3)));
-    const maxArea = Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))); // 0 = unlimited
-    breadcrumb('native','blob:threshold');
-    const binary = cv.createObject('mat', 0, 0, CV_8UC1);
+    const invert = unit.params?.invert !== false; // default: dark foreground
+    const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? (type === 'blob' ? 3 : 1))));
+    const maxArea = type === 'blob' ? Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))) : 0;
+    breadcrumb('native', `${type}:threshold`);
+    let binary = cv.createObject('mat', 0, 0, CV_8UC1);
     cv.invoke('threshold', grayMat, binary, thresholdValue, 255, invert ? THRESH_BINARY_INV : THRESH_BINARY);
     if (mask) {
       const masked = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('bitwise_and', binary, mask, masked);
-      cv.invoke('copyTo', masked, binary, mask);
+      binary = masked; // ROI outside must be background, not left as-is
     }
-    breadcrumb('native','blob:connectedComponents');
-    const labels = cv.createObject('mat', 0, 0, CV_8UC1);
-    const stats = cv.createObject('mat', 0, 0, CV_8UC1);
-    const centroids = cv.createObject('mat', 0, 0, CV_8UC1);
-    const n = cv.invoke('connectedComponentsWithStats', binary, labels, stats, centroids).value;
-    breadcrumb('native','blob:components_done',{n});
-    const statsBuf = cv.matToBuffer(stats, 'int32');
-    const centBuf = cv.matToBuffer(centroids, 'float64');
-    // Real contour measures from findContoursWithHierarchy (RETR_CCOMP):
-    // outer contours with their hole children. Contour points are data;
-    // perimeter / angle (second moments) / holes are computed from them.
-    type ContourInfo = { points: { x: number; y: number }[]; holes: number; cx: number; cy: number };
-    const outerContours: ContourInfo[] = [];
-    try {
-      breadcrumb('native','blob:findContours');
-    const contours = cv.createObject('point_vector_vector');
-      const hierarchy = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_SIMPLE);
-      breadcrumb('native','blob:contoursToJS');
-    const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
-      const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
-      // hierarchy rows: [next, prev, firstChild, parent]
-      for (let ci = 0; ci < contourPoints.length; ci++) {
-        const parent = hierBuf[ci * 4 + 3];
-        if (parent !== -1) continue;
-        let holes = 0;
-        let child = hierBuf[ci * 4 + 2];
-        while (child !== -1 && child !== undefined) {
-          holes++;
-          child = hierBuf[child * 4];
-        }
-        const pts = contourPoints[ci] ?? [];
-        const cx = pts.reduce((a, q) => a + q.x, 0) / Math.max(1, pts.length);
-        const cy = pts.reduce((a, q) => a + q.y, 0) / Math.max(1, pts.length);
-        outerContours.push({ points: pts, holes, cx, cy });
+    breadcrumb('native', `${type}:runlength`);
+    const binaryBuf = cv.matToBuffer(binary, 'uint8').buffer as Uint8Array;
+    const grayBuf = cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array;
+    const whole = regionFromMask(binaryBuf, width, height, b.x0, b.y0, frame.width, frame.height);
+    type Comp = { region: RunLengthRegion; area: number; meanGray: number };
+    const comps: Comp[] = [];
+    for (const region of regionConnection(whole, 8)) {
+      const st = regionStats(region);
+      if (st.area < minArea || (maxArea > 0 && st.area > maxArea)) continue;
+      let sum = 0;
+      const runs = region.runs;
+      for (let i = 0; i < runs.length; i += 3) {
+        const rowBase = (runs[i] - b.y0) * width - b.x0;
+        for (let x = runs[i + 1]; x < runs[i + 2]; x++) sum += grayBuf[rowBase + x];
       }
-    } catch (e) {
-      logDebug('warn', 'native', 'blob_contours_failed', { error: e });
+      comps.push({ region, area: st.area, meanGray: st.area ? sum / st.area : 0 });
     }
-    breadcrumb('native','blob:measure');
-    const blobs: Record<string, Value>[] = [];
-    const candidates: number[] = [];
-    for (let i = 1; i < n; i++) {
-      const a = statsBuf.buffer[i * 5 + 4];
-      if (a >= minArea && (maxArea === 0 || a <= maxArea)) candidates.push(i);
-    }
-    candidates.sort((x, y) => statsBuf.buffer[y * 5 + 4] - statsBuf.buffer[x * 5 + 4]);
-    const totalCount = candidates.length;
-    let measured = 0;
-    for (const i of candidates.slice(0, 200)) {
-      measured++;
-      const area = statsBuf.buffer[i * 5 + 4];
-      if (area < minArea || (maxArea > 0 && area > maxArea)) continue;
-      const x = statsBuf.buffer[i * 5];
-      const y = statsBuf.buffer[i * 5 + 1];
-      const w = statsBuf.buffer[i * 5 + 2];
-      const h = statsBuf.buffer[i * 5 + 3];
-      const centroidX = centBuf.buffer[i * 2];
-      const centroidY = centBuf.buffer[i * 2 + 1];
-      // Match the outer contour whose point-average is nearest the centroid.
-      let best: ContourInfo | null = null;
-      let bestDist = Infinity;
-      for (const c of outerContours) {
-        const d = (c.cx - centroidX) ** 2 + (c.cy - centroidY) ** 2;
-        if (d < bestDist) { bestDist = d; best = c; }
-      }
-      let perimeter = 0;
-      let angle = 0;
-      let holes = 0;
-      if (best && best.points.length > 1) {
-        const pts = best.points;
-        holes = best.holes;
-        let mu20 = 0; let mu02 = 0; let mu11 = 0;
-        for (let k = 0; k < pts.length; k++) {
-          const q = pts[k];
-          const r = pts[(k + 1) % pts.length];
-          perimeter += Math.hypot(r.x - q.x, r.y - q.y);
-          const dx = q.x - centroidX;
-          const dy = q.y - centroidY;
-          mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
-        }
-        angle = (0.5 * Math.atan2(2 * mu11, mu20 - mu02) * 180) / Math.PI;
-      }
-      // meanGray over the blob pixels via label mask (OpenCV mean).
-      let meanGray = 0;
-      try {
-        if (measured > 50) throw new Error('meanGray skipped beyond 50 blobs');
-        const labelMask = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('inRange', labels, cv.createObject('scalar', i), cv.createObject('scalar', i), labelMask);
-        meanGray = cv.toJSValue(cv.invoke('mean', grayMat, labelMask)).a;
-      } catch (e) {
-        logDebug('warn', 'native', 'blob_mean_failed', { label: i, error: e });
-      }
-      blobs.push({
-        area,
-        perimeter,
-        centroidX: centroidX + b.x0,
-        centroidY: centroidY + b.y0,
-        x: x + b.x0,
-        y: y + b.y0,
-        width: w,
-        height: h,
-        circularity: perimeter ? (4 * Math.PI * area) / (perimeter * perimeter) : 0,
-        aspectRatio: w / Math.max(1, h),
-        angle,
-        holes,
+    comps.sort((a, c) => c.area - a.area);
+    breadcrumb('native', `${type}:components_done`, { n: comps.length });
+    if (type === 'area') {
+      // Union state: disconnected parts stay ONE region, even when empty.
+      let union: RunLengthRegion = { width: frame.width, height: frame.height, runs: new Int32Array(0), rowStarts: new Int32Array(frame.height + 1) };
+      for (const c of comps) union = regionUnion(union, c.region);
+      const st = regionStats(union);
+      const meanGray = st.area ? comps.reduce((a, c) => a + c.meanGray * c.area, 0) / st.area : 0;
+      result = {
+        area: st.area,
+        count: comps.length,
+        centroidX: st.centroidX,
+        centroidY: st.centroidY,
+        x: st.x, y: st.y, width: st.width, height: st.height,
         meanGray,
+        __regions: [union],
+      } as unknown as Record<string, Value>;
+    } else {
+      const blobRows = comps.map((c) => {
+        const st = regionStats(c.region);
+        const perimeter = regionPerimeter(c.region);
+        const m = regionMoments(c.region);
+        return {
+          area: st.area,
+          perimeter,
+          centroidX: st.centroidX,
+          centroidY: st.centroidY,
+          x: st.x, y: st.y, width: st.width, height: st.height,
+          circularity: perimeter ? (4 * Math.PI * st.area) / (perimeter * perimeter) : 0,
+          aspectRatio: st.width / Math.max(1, st.height),
+          angle: (0.5 * Math.atan2(2 * m.mu11, m.mu20 - m.mu02) * 180) / Math.PI,
+          holes: regionHoles(c.region),
+          meanGray: c.meanGray,
+        };
       });
+      result = {
+        count: comps.length,
+        area: blobRows[0]?.area ?? 0,
+        areas: blobRows.map((r) => r.area),
+        centroidX: blobRows[0]?.centroidX ?? 0,
+        centroidY: blobRows[0]?.centroidY ?? 0,
+        blobs: blobRows,
+        __regions: comps.map((c) => c.region),
+      } as unknown as Record<string, Value>;
     }
-    blobs.sort((a, c) => Number(c.area) - Number(a.area));
-    result = {
-      count: totalCount,
-      area: blobs[0]?.area ?? 0,
-      centroidX: blobs[0]?.centroidX ?? 0,
-      centroidY: blobs[0]?.centroidY ?? 0,
-      blobs: blobs as unknown as Value,
-    };
   } else if (type === 'geometry') {
     // Auto-binarization rule (判断待ち): auto=Otsu, fixed=threshold;
     // edgeMode=laplacian: Laplacian -> abs -> Otsu. Foreground polarity
@@ -568,7 +544,7 @@ export async function inspectWithOpenCV(
       cv.invoke('convertScaleAbs', lap, absLap, 1, 0);
       field = absLap;
     }
-    const binary = cv.createObject('mat', 0, 0, CV_8UC1);
+    let binary = cv.createObject('mat', 0, 0, CV_8UC1);
     if (String(unit.params?.thresholdMode ?? 'auto') === 'fixed') {
       cv.invoke('threshold', field, binary, Number(unit.params?.threshold ?? 128), 255, dark ? THRESH_BINARY_INV : THRESH_BINARY);
     } else {
@@ -577,7 +553,7 @@ export async function inspectWithOpenCV(
     if (mask) {
       const masked = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('bitwise_and', binary, mask, masked);
-      cv.invoke('copyTo', masked, binary, mask);
+      binary = masked; // ROI outside must be background, not left as-is
     }
     const labels = cv.createObject('mat', 0, 0, CV_8UC1);
     const stats = cv.createObject('mat', 0, 0, CV_8UC1);

@@ -197,6 +197,11 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           const idx = units.findIndex((u) => u.name === unit.name);
           const targetIdx = units.findIndex((u) => u.name === unit.roiBlockName);
           if (targetIdx >= idx) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」は先行ブロックでなければなりません`, 'broken-reference');
+          const target = units[targetIdx];
+          const roiProducers = ['area', 'blob', 'geometry'];
+          if (target && !(target.kind === 'inspection' && roiProducers.includes(String(target.inspectionType)))) {
+            c.error(p, `ROI出力ブロック「${unit.roiBlockName}」はROIを出力しません（エリア抽出・ブロブ・最小矩形/円のみ）`, 'broken-reference');
+          }
         }
       }
       if (unit.judgementExpression) checkExpressionSyntax(c, `${p}.judgementExpression`, String(unit.judgementExpression));
@@ -364,11 +369,14 @@ export function validateSystem(system: any): ValidationResult {
     if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, 'システムROI名は半角英数・日本語・アンダースコアのみ使えます');
     if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `システムROI名「${r.name}」が重複しています`, 'duplicate-name');
     roiNames.add(r.name);
-    if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line'].includes(r.shape)) c.error(`system.rois[${i}].shape`, `未知のROI形状です: ${String(r.shape)}`);
+    if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line', 'region'].includes(r.shape)) c.error(`system.rois[${i}].shape`, `未知のROI形状です: ${String(r.shape)}`);
     if (!['inside', 'outside'].includes(r.maskMode)) c.error(`system.rois[${i}].maskMode`, 'maskModeはinside / outsideです');
     if (!(r.width > 0) || !(r.height > 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは正の数でなければなりません');
     if (r.anchor && !['full','center','top-left','top-right','bottom-right','bottom-left','arbitrary'].includes(r.anchor)) c.error(`system.rois[${i}].anchor`, `未知の決め方です: ${String(r.anchor)}`);
     if (r.captureConditionName && !(system.captureUnits ?? []).some((cu: any) => cu.name === r.captureConditionName)) c.error(`system.rois[${i}]`, `撮像条件「${r.captureConditionName}」がありません`, 'broken-reference');
+    if (r.shape === 'region' && !r.regionFile) c.error(`system.rois[${i}].regionFile`, 'region形状のシステムROIにはregionFile（保存済みランレングスファイルへの参照）が必要です');
+    if (r.shape !== 'region' && r.regionFile) c.error(`system.rois[${i}].regionFile`, 'regionFileはregion形状でのみ使えます');
+    if ((r as any).region !== undefined) c.error(`system.rois[${i}].region`, 'regionの実体は設定JSONに書きません。ファイル保存してregionFileで参照してください');
   }
   const masterNames = new Set<string>();
   for (const [i, m] of (system.masterImages ?? []).entries()) {
