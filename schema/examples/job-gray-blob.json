@@ -39,17 +39,8 @@
         "kind": "inspection",
         "inspectionType": "gray",
         "captureBlockName": "前処理001",
-        "rois": [
-          {
-            "id": "roi-gray",
-            "name": "gROI001",
-            "shape": "rect",
-            "x": 40,
-            "y": 30,
-            "width": 240,
-            "height": 180,
-            "maskMode": "inside"
-          }
+        "roiRefs": [
+          "ROI001"
         ],
         "params": {},
         "judgement": [
@@ -66,17 +57,8 @@
         "kind": "inspection",
         "inspectionType": "blob",
         "captureBlockName": "前処理001",
-        "rois": [
-          {
-            "id": "roi-blob",
-            "name": "gROI001",
-            "shape": "rect",
-            "x": 40,
-            "y": 30,
-            "width": 240,
-            "height": 180,
-            "maskMode": "inside"
-          }
+        "roiRefs": [
+          "ROI001"
         ],
         "params": {
           "threshold": 100

@@ -247,10 +247,10 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     params: [],
     outputs: [out('frameId', 'フレームID', 'string'), out('sourceId', 'ソースID', 'string'), out('width', '幅', 'integer', 'px'), out('height', '高さ', 'integer', 'px'), out('uri', '画像URI', 'string')],
   },
-  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px')] },
+  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px'),out('roiCount','ROI数','integer'),out('roiNames','ROI名一覧','array')] },
   {
     kind: 'position-correction', label: '位置補正', implemented: 'native',
-    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。',
+    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。',
     params: [
       en('method', '方式', ['orb', 'ncc', 'shape'], { default: 'orb', description: 'orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング' }),
       str('templateUri', 'マスター画像URI（空ならマスター画像名で解決）', { default: '' }),
@@ -262,7 +262,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       num('maxScale', '許容スケール上限', { min: 0.1, max: 4, default: 2 }),
       bool('allowFailure', '失敗時も補正なしで継続しOK判定可', { default: false }),
     ],
-    outputs: [out('dx', '平行移動X', 'number', 'px'), out('dy', '平行移動Y', 'number', 'px'), out('angle', '回転角', 'number', 'deg'), out('scale', 'スケール'), out('score', 'スコア'), out('centerX', '基準点X（実画像）', 'number', 'px'), out('centerY', '基準点Y（実画像）', 'number', 'px')],
+    outputs: [out('dx', '平行移動X', 'number', 'px'), out('dy', '平行移動Y', 'number', 'px'), out('angle', '回転角', 'number', 'deg'), out('scale', 'スケール'), out('score', 'スコア'), out('centerX', '基準点X（実画像）', 'number', 'px'), out('centerY', '基準点Y（実画像）', 'number', 'px'), out('roiCount', 'ROI数', 'integer'), out('roiNames', 'ROI名一覧', 'array')],
   },
   {
     kind: 'logic', label: 'AND/OR判定', implemented: 'js',
@@ -359,7 +359,6 @@ const BORDER_TYPES = ['BORDER_CONSTANT', 'BORDER_REPLICATE', 'BORDER_REFLECT', '
 export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[] }[] = [
   { type: 'grayscale', label: 'グレースケール化', params: [en('method', 'method', ['mean', 'weighted', 'R', 'G', 'B', 'H', 'S', 'V', 'R-G', 'G-B', 'B-R'], { default: 'mean', description: 'mean=単純平均, weighted=加重平均, R/G/B/H/S/V=チャンネル抽出, R-G等=チャンネル差分' }), num('offset', 'offset（差分用）', { min: -255, max: 255, default: 128 })] },
   { type: 'channel-extract', label: 'チャンネル抽出（RGB/HSV）', params: [en('channel', 'channel', ['R', 'G', 'B', 'H', 'S', 'V'], { default: 'R' })] },
-  { type: 'mean', label: '平均化フィルター（mean）', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'blur', label: 'ぼかし', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3, description: '奇数化する' }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3, description: '奇数化する' }), num('sigma_x', 'sigma_x', { min: 0, default: 0 }), num('sigma_y', 'sigma_y', { min: 0, default: 0 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'smoothed-difference', label: '平滑化差分', params: [int('small_ksize_x', 'small_ksize_x', { min: 1, max: 201, default: 3 }), int('small_ksize_y', 'small_ksize_y', { min: 1, max: 201, default: 3 }), int('large_ksize_x', 'large_ksize_x', { min: 1, max: 401, default: 31 }), int('large_ksize_y', 'large_ksize_y', { min: 1, max: 401, default: 31 }), num('offset', 'offset', { default: 128 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'threshold', label: '2値化', params: [num('thresh', 'thresh', { min: 0, max: 255, default: 125 }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV', 'THRESH_TRUNC', 'THRESH_TOZERO', 'THRESH_TOZERO_INV', 'THRESH_OTSU', 'THRESH_OTSU_INV', 'THRESH_TRIANGLE'], { default: 'THRESH_BINARY', description: 'otsu/triangleではthreshは自動決定' })] },
