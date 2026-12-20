@@ -64,7 +64,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-20.3';
+const JS_BUILD='2026-12-20.4';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -260,7 +260,7 @@ function AppInner(){
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=><Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text>{({jobs:'ジョブ',sources:'画像ソース',roi:'ROI',preprocess:'前処理',run:'実行',logs:'ログ',settings:'設定'} as any)[t]}</Text></Pressable>)}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><Text style={[styles.tabIcon,tab===t&&styles.tabTextActive]}>{meta[0]}</Text><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
@@ -459,7 +459,7 @@ function AppInner(){
 }
 const styles=StyleSheet.create({
  root:{flex:1,backgroundColor:'#f4f6f8'},header:{padding:16,paddingTop:48,backgroundColor:'#123c5a'},title:{color:'white',fontSize:24,fontWeight:'700'},
- tabs:{flexDirection:'row',backgroundColor:'white'},tab:{flex:1,padding:12,alignItems:'center'},tabActive:{borderBottomWidth:3,borderBottomColor:'#1976d2'},
+ tabs:{flexDirection:'row',backgroundColor:'white'},tab:{flex:1,paddingVertical:8,alignItems:'center',gap:2},tabActive:{borderBottomWidth:3,borderBottomColor:'#1976d2'},tabIcon:{fontSize:22,color:'#555',lineHeight:24},tabLabel:{fontSize:11,color:'#555'},tabTextActive:{color:'#1976d2',fontWeight:'700'},
  body:{padding:16,gap:12},label:{fontWeight:'600',marginTop:8},input:{backgroundColor:'white',borderWidth:1,borderColor:'#bbb',borderRadius:8,padding:10},multiline:{minHeight:110,textAlignVertical:'top'},
  card:{backgroundColor:'white',borderRadius:12,padding:14,gap:8,elevation:2},cardActive:{borderWidth:2,borderColor:'#1976d2'},cardTitle:{fontSize:17,fontWeight:'700'},
  plus:{alignItems:'center',padding:8},chip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:8,marginRight:8},chipActive:{backgroundColor:'#90caf9'},
