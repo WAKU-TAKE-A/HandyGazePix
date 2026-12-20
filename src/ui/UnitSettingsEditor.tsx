@@ -23,6 +23,7 @@ export interface UnitSettingsEditorProps {
   onPreviewPreprocess?: (unit: FlowUnit) => void;
   /** Earlier block names in the job, for AND/OR target selection. */
   blockNames?: string[];
+  roiBlockNames?: string[];
   masterNames?: string[];
   /** System preprocess definition names, for preprocess blocks. */
   preprocessDefNames?: string[];
@@ -44,7 +45,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'captureCondition'>(null);
   const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
   const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'roi' | 'output' | 'aggregate'; title: string; items: SelectionItem[]; current?: string }>(null);
@@ -349,7 +350,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           <SelectionPicker
             visible={pickerKind !== null}
             title={pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
-            items={pickerKind === 'roi' ? roiNames : pickerKind === 'preprocessRef' ? preprocessDefNames : pickerKind === 'logic' ? blockNames : pickerKind === 'master' ? masterNames : pickerKind === 'roiBlock' ? blockNames : pickerKind === 'captureCondition' ? captureConditionNames : imageBlockNames}
+            items={pickerKind === 'roi' ? roiNames : pickerKind === 'preprocessRef' ? preprocessDefNames : pickerKind === 'logic' ? blockNames : pickerKind === 'master' ? masterNames : pickerKind === 'roiBlock' ? (roiBlockNames ?? blockNames) : pickerKind === 'captureCondition' ? captureConditionNames : imageBlockNames}
             selectedValue={pickerKind === 'captureCondition' ? unit.captureUnitName : pickerKind === 'preprocessRef' ? unit.preprocessRefName : pickerKind === 'master' ? unit.masterImageName : pickerKind === 'roiBlock' ? unit.roiBlockName : pickerKind === 'image' ? unit.captureBlockName : undefined}
             onPick={(item) => {
               if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });

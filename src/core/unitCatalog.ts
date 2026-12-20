@@ -89,15 +89,25 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
+    kind: 'inspection', inspectionType: 'area', label: 'エリア抽出', implemented: 'native',
+    note: 'しきい値で抽出した領域全体を、離れていても1つのregion（union状態、RetRoi[0]）として出力し、面積も出す。regionはランレングスでファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。minArea未満の成分はunion前に除く。抽出なしでも面積0のregionを1つ出す。エリア＋色（area-color）は抽出ではなく濃淡・色の平均測定で別物。',
+    params: [
+      int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
+      bool('invert', '暗部抽出', { default: true, description: 'true: しきい値以下を抽出、false: しきい値超を抽出' }),
+      int('minArea', '最小成分面積', { min: 1, default: 1, unit: 'px', description: 'この面積未満の連結成分はunion前に除く' }),
+    ],
+    outputs: [out('area', '抽出面積', 'integer', 'px'), out('count', '連結成分の数', 'integer'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('x', '外接矩形左上X', 'integer', 'px'), out('y', '外接矩形左上Y', 'integer', 'px'), out('width', '外接矩形幅', 'integer', 'px'), out('height', '外接矩形高さ', 'integer', 'px'), out('meanGray', '抽出領域の平均濃淡'), out('RetRoi', 'region RetRoi[0]（ファイル参照＋要約）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
+  },
+  {
     kind: 'inspection', inspectionType: 'blob', label: 'ブロブ', implemented: 'native',
-    note: 'connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。',
+    note: '2値化（OpenCV）したマスクをランレングス化し、8連結の連結成分（connection）を各ブロブのregionとして出力する（RetRoi[0]…、面積順）。regionはファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。perimeterは露出辺長、angleは2次モーメント、holesは背景成分、meanGrayはregion内平均。面積は画素数。',
     params: [
       int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
       bool('invert', '暗ブロブ検出', { default: true, description: 'true: しきい値以下をブロブ、false: しきい値超をブロブ' }),
       int('minArea', '最小面積', { min: 1, default: 3, unit: 'px' }),
       int('maxArea', '最大面積（0で無制限）', { min: 0, default: 0, unit: 'px' }),
     ],
-    outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array')],
+    outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('areas', 'ブロブ面積一覧（面積順）', 'array'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array'), out('RetRoi', 'region一覧 RetRoi[i]（ファイル参照＋要約）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'geometry', label: '最小矩形・円（内接/外接）', implemented: 'native',

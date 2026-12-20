@@ -608,3 +608,84 @@ test('mean filter removed: steps migrate to blur, validator errors',()=>{
   assert.equal(validateSystem(m.system).errors.length,0);
   assert.ok(validateSystem(system).errors.some(e=>e.message.includes('平均化フィルター（mean）は廃止')));
 });
+
+const {makeRegion,regionFromMask,regionToMask,regionUnion,regionIntersection,regionDifference,regionComplement,regionConnection,regionStats,regionPerimeter,regionHoles,regionContains,serializeRegion,deserializeRegion,regionDescriptor}=require('../.test-build/region.js');
+const {extractRegions,extractAreaRegion}=require('../.test-build/image.js');
+test('region run-length ops',()=>{
+  // two separated rects + overlap checks
+  const a=makeRegion(10,6,[1,1,4, 2,1,4, 4,6,9]);
+  const b=makeRegion(10,6,[1,3,6, 2,3,6]);
+  assert.equal(regionStats(a).area,9);
+  assert.equal(regionStats(regionUnion(a,b)).area,13);
+  assert.equal(regionStats(regionIntersection(a,b)).area,2);
+  assert.equal(regionStats(regionDifference(a,b)).area,7);
+  assert.equal(regionStats(regionComplement(a)).area,60-9);
+  assert.equal(regionContains(a,3,1),true);
+  assert.equal(regionContains(a,4,1),false);
+  assert.equal(regionPerimeter(makeRegion(10,10,[2,2,5, 3,2,5, 4,2,5])),12);
+  // mask round trip
+  const mask=regionToMask(a);
+  assert.deepEqual([...regionFromMask(mask,10,6).runs],[...a.runs]);
+  // serialize round trip
+  const back=deserializeRegion(serializeRegion(a));
+  assert.deepEqual([...back.runs],[...a.runs]);
+  assert.equal(back.width,10);
+  assert.throws(()=>deserializeRegion(new Uint8Array([1,2,3])),/HGR1/);
+  const d=regionDescriptor(a,0,'file:///x.hgr');
+  assert.equal(d.name,'RetRoi[0]');
+  assert.equal(d.file,'file:///x.hgr');
+  assert.equal(d.area,9);
+});
+test('region connection and holes',()=>{
+  // ring (hole) + separate blob; diagonal touch connects only at 8
+  const ring=makeRegion(12,12,[2,2,7, 3,2,3, 3,6,7, 4,2,3, 4,6,7, 5,2,3, 5,6,7, 6,2,7, 9,9,10, 10,10,11]);
+  const comps8=regionConnection(ring,8);
+  assert.equal(comps8.length,2); // diagonal pixels connect at 8
+  const comps4=regionConnection(ring,4);
+  assert.equal(comps4.length,3);
+  assert.equal(regionHoles(comps8[0]),1);
+});
+test('area and blob extraction produce regions (simulation)',()=>{
+  const im=demoRaster(); // dark circle + bright bar on mid gray
+  const blobsFound=extractRegions(im,{threshold:120,invert:true,minArea:10});
+  assert.ok(blobsFound.length>=1);
+  assert.ok(blobsFound[0].area>1000);
+  assert.ok(blobsFound[0].region.runs.length>0);
+  const {region,components}=extractAreaRegion(im,{threshold:120,invert:true,minArea:10});
+  assert.equal(regionStats(region).area,components.reduce((a,c)=>a+c.area,0));
+});
+test('engine: blob RetRoi feeds downstream inspection ROI',async()=>{
+  const system=defSys(); const job=defJob();
+  const saved=[];
+  job.units=[
+    {id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'count',min:1},{output:'RetRoi[0].area',min:100}]},
+    {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiBlockName:'ブロブ検査001',judgement:[{output:'mean',max:120}]},
+    {id:'u-area',name:'エリア抽出001',kind:'inspection',inspectionType:'area',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'area',min:100}]},
+  ];
+  job.finalJudgementExpression='ブロブ検査001.ok && 濃淡検査001.ok && エリア抽出001.RetRoi[0].area > 100';
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
+    saveRegion:async(info)=>{saved.push(info);return `file:///regions/${info.blockName}-RetRoi${info.index}.hgr`},
+  });
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>[u.unitName,u.judgement,u.error,u.outputs.judgementReasons])));
+  const blobOut=r.units.find(u=>u.unitName==='ブロブ検査001').outputs;
+  assert.equal(blobOut.RetRoi[0].name,'RetRoi[0]');
+  assert.match(blobOut.RetRoi[0].file,/RetRoi0\.hgr$/);
+  assert.ok(saved.length>=2); // blob regions + area region
+  // outputs stay JSON-serializable (no Int32Array runs in the log)
+  assert.doesNotThrow(()=>JSON.stringify(r));
+  assert.ok(!JSON.stringify(r).includes('__regions'));
+});
+test('validator: roiBlockName target and region system ROI',()=>{
+  const system=defSys(); const job=defJob();
+  job.units.push({id:'u-x',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiBlockName:'濃淡検査001'});
+  const r=validateJob(job,{system,jobs:[job]});
+  assert.ok(r.errors.some(e=>/ROIを出力しません/.test(e.message)));
+  const sys2=defSys();
+  sys2.rois.push({id:'roi-reg',name:'ROI900',shape:'region',x:0,y:0,width:10,height:10,maskMode:'inside'});
+  const {validateSystem}=require('../.test-build/validate.js');
+  const r2=validateSystem(sys2);
+  assert.ok(r2.errors.some(e=>/regionFile/.test(e.message)));
+});
