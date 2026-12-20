@@ -609,7 +609,7 @@ test('mean filter removed: steps migrate to blur, validator errors',()=>{
   assert.ok(validateSystem(system).errors.some(e=>e.message.includes('平均化フィルター（mean）は廃止')));
 });
 
-const {makeRegion,regionFromMask,regionToMask,regionUnion,regionIntersection,regionDifference,regionComplement,regionConnection,regionStats,regionPerimeter,regionHoles,regionContains,serializeRegion,deserializeRegion,regionDescriptor}=require('../.test-build/region.js');
+const {makeRegion,regionFromMask,regionToMask,regionUnion,regionUnionAll,regionIntersection,regionDifference,regionComplement,regionConnection,regionStats,regionPerimeter,regionHoles,regionContains,serializeRegion,deserializeRegion,regionDescriptor}=require('../.test-build/region.js');
 const {extractRegions,extractAreaRegion}=require('../.test-build/image.js');
 test('region run-length ops',()=>{
   // two separated rects + overlap checks
@@ -688,4 +688,63 @@ test('validator: roiBlockName target and region system ROI',()=>{
   const {validateSystem}=require('../.test-build/validate.js');
   const r2=validateSystem(sys2);
   assert.ok(r2.errors.some(e=>/regionFile/.test(e.message)));
+});
+
+test('region scale: many components, sparse rows, unionAll equals folded union',()=>{
+  // 7856-component class mask on a full frame (past device freeze size),
+  // small circles on a grid; results must match the pre-fix semantics.
+  const W=4032,H=3024,mask=new Uint8Array(W*H);let n=0;
+  outer:for(let gy=0;gy<90;gy++)for(let gx=0;gx<90;gx++){
+    if(n>=7856)break outer;
+    const cx=20+gx*44,cy=20+gy*33,r=8;
+    for(let y=cy-r;y<cy+r;y++)for(let x=cx-r;x<cx+r;x++)if((x-cx)**2+(y-cy)**2<r*r)mask[y*W+x]=255;
+    n++;
+  }
+  const whole=regionFromMask(mask,W,H);
+  const comps=regionConnection(whole,8);
+  assert.equal(comps.length,7856);
+  // sparse row index: occupied rows only, never full height per component
+  for(const c of comps)assert.ok(c.rowYs.length<=17&&c.rowStarts.length===c.rowYs.length+1);
+  let area=0,per=0,holes=0;
+  for(const c of comps){area+=regionStats(c).area;per+=regionPerimeter(c);holes+=regionHoles(c)}
+  assert.equal(area,1516208);
+  assert.equal(per,471360);
+  assert.equal(holes,0);
+  const union=regionUnionAll(comps,W,H);
+  assert.equal(regionStats(union).area,area);
+  assert.deepEqual([...union.runs],[...whole.runs]);
+  // unionAll with overlap equals folded pairwise union
+  const a=makeRegion(10,6,[1,1,4,2,1,4,4,6,9]);
+  const b=makeRegion(10,6,[1,3,6,2,3,6]);
+  const c=makeRegion(10,6,[4,0,3,5,0,3]);
+  assert.deepEqual([...regionUnionAll([a,b,c],10,6).runs],[...regionUnion(regionUnion(a,b),c).runs]);
+  assert.deepEqual([...regionUnionAll([],10,6).runs],[]);
+  // sparse-row ops on rows far apart (empty rows between)
+  const sparse=makeRegion(20,3000,[0,0,5,2999,10,15]);
+  assert.equal(regionContains(sparse,2,0),true);
+  assert.equal(regionContains(sparse,2,1500),false);
+  assert.equal(regionContains(sparse,12,2999),true);
+  assert.equal(regionPerimeter(sparse),2*(5+1)+2*(5+1));
+  assert.equal(regionConnection(sparse,8).length,2);
+  assert.equal(regionStats(regionDifference(sparse,makeRegion(20,3000,[2999,12,20]))).area,5+2);
+  assert.equal(regionStats(regionIntersection(sparse,makeRegion(20,3000,[0,3,9]))).area,2);
+});
+test('engine: saveRegions batch hook receives all regions once',async()=>{
+  const system=defSys(); const job=defJob();
+  const batches=[];
+  job.units=[
+    {id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'count',min:1}]},
+  ];
+  job.finalJudgementExpression='ブロブ検査001.ok';
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
+    saveRegions:async(info)=>{batches.push(info);return info.regions.map((_,i)=>`file:///regions/${info.blockName}-RetRoi${i}.hgr`)},
+  });
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK');
+  assert.equal(batches.length,1);
+  const blobOut=r.units.find(u=>u.unitName==='ブロブ検査001').outputs;
+  assert.equal(blobOut.RetRoi.length,batches[0].regions.length);
+  assert.match(blobOut.RetRoi[0].file,/RetRoi0\.hgr$/);
 });

@@ -1,6 +1,6 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
-import { regionConnection, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnion } from '../core/region';
+import { regionConnection, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnionAll } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
 
@@ -40,6 +40,7 @@ const RETR_CCOMP = 2;
 const CHAIN_APPROX_SIMPLE = 2;
 const CV_8UC1 = 0;
 const CV_8UC3 = 16;
+const CV_64FC1 = 6; // integral image sum type (values exceed int32 on full frames)
 
 let cachedBase64: { uri: string; data: string } | null = null;
 
@@ -469,8 +470,33 @@ export async function inspectWithOpenCV(
     }
     breadcrumb('native', `${type}:runlength`);
     const binaryBuf = cv.matToBuffer(binary, 'uint8').buffer as Uint8Array;
-    const grayBuf = cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array;
     const whole = regionFromMask(binaryBuf, width, height, b.x0, b.y0, frame.width, frame.height);
+    // meanGray per component from an OpenCV integral image: each run's
+    // sum is O(1) in JS (data), no foreground-pixel loop. If integral is
+    // unavailable on device, fall back to summing the gray buffer over
+    // runs (same values, slower) rather than failing the inspection.
+    let integral: Float64Array | null = null;
+    try {
+      const sumMat = cv.createObject('mat', 0, 0, CV_64FC1);
+      cv.invoke('integral', grayMat, sumMat);
+      const buf = cv.matToBuffer(sumMat, 'float64');
+      if (buf.cols === width + 1 && buf.rows === height + 1) integral = buf.buffer as Float64Array;
+    } catch { integral = null; }
+    const grayBuf = integral ? null : (cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array);
+    const runSum = (y: number, x0: number, x1: number): number => {
+      const ly = y - b.y0;
+      if (integral) {
+        const stride = width + 1;
+        const top = ly * stride;
+        const bottom = (ly + 1) * stride;
+        return integral[bottom + (x1 - b.x0)] - integral[top + (x1 - b.x0)]
+          - integral[bottom + (x0 - b.x0)] + integral[top + (x0 - b.x0)];
+      }
+      let sum = 0;
+      const rowBase = ly * width - b.x0;
+      for (let x = x0; x < x1; x++) sum += grayBuf![rowBase + x];
+      return sum;
+    };
     type Comp = { region: RunLengthRegion; area: number; meanGray: number };
     const comps: Comp[] = [];
     for (const region of regionConnection(whole, 8)) {
@@ -478,18 +504,14 @@ export async function inspectWithOpenCV(
       if (st.area < minArea || (maxArea > 0 && st.area > maxArea)) continue;
       let sum = 0;
       const runs = region.runs;
-      for (let i = 0; i < runs.length; i += 3) {
-        const rowBase = (runs[i] - b.y0) * width - b.x0;
-        for (let x = runs[i + 1]; x < runs[i + 2]; x++) sum += grayBuf[rowBase + x];
-      }
+      for (let i = 0; i < runs.length; i += 3) sum += runSum(runs[i], runs[i + 1], runs[i + 2]);
       comps.push({ region, area: st.area, meanGray: st.area ? sum / st.area : 0 });
     }
     comps.sort((a, c) => c.area - a.area);
     breadcrumb('native', `${type}:components_done`, { n: comps.length });
     if (type === 'area') {
       // Union state: disconnected parts stay ONE region, even when empty.
-      let union: RunLengthRegion = { width: frame.width, height: frame.height, runs: new Int32Array(0), rowStarts: new Int32Array(frame.height + 1) };
-      for (const c of comps) union = regionUnion(union, c.region);
+      const union = regionUnionAll(comps.map((c) => c.region), frame.width, frame.height);
       const st = regionStats(union);
       const meanGray = st.area ? comps.reduce((a, c) => a + c.meanGray * c.area, 0) / st.area : 0;
       result = {

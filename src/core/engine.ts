@@ -17,6 +17,12 @@ export interface EngineHooks{
   * reference written into the output descriptor. Absent in simulation:
   * descriptors then carry an empty file reference. */
  saveRegion?:(info:{runId:string;jobName:string;blockName:string;index:number;region:RunLengthRegion})=>Promise<string>;
+ /** Batch form of saveRegion: save every produced region of one block
+  * at once (directory creation once, bounded-parallel writes, one
+  * summary log line) and return file references in index order.
+  * Preferred over saveRegion when both are set; file reference shape
+  * (one file per RetRoi[i]) is unchanged. */
+ saveRegions?:(info:{runId:string;jobName:string;blockName:string;regions:RunLengthRegion[]})=>Promise<string[]>;
  /** Load a system ROI of shape 'region' from its regionFile reference. */
  loadRegion?:(file:string)=>Promise<RunLengthRegion>;
  onUnit?:(result:UnitResult,unit:FlowUnit)=>void;
@@ -179,12 +185,19 @@ export class ExecutionEngine{
   }
   if(produced.length||rawUnit.inspectionType==='area'||rawUnit.inspectionType==='blob'){
     ctx.regionsByBlock.set(rawUnit.name,produced);
-    const descriptors:RegionDescriptor[]=[];
-    for(let i=0;i<produced.length;i++){
-      let file='';
-      if(this.hooks.saveRegion)file=await this.hooks.saveRegion({runId:ctx.runId,jobName:ctx.job.name,blockName:rawUnit.name,index:i,region:produced[i]});
-      descriptors.push(regionDescriptor(produced[i],i,file));
+    let files:string[]=produced.map(()=>'');
+    if(this.hooks.saveRegions&&produced.length){
+      files=await this.hooks.saveRegions({runId:ctx.runId,jobName:ctx.job.name,blockName:rawUnit.name,regions:produced});
+    }else if(this.hooks.saveRegion){
+      // Bounded-parallel fallback for single-region hooks: thousands of
+      // components must not serialize one await (and one log) per file.
+      const saveOne=this.hooks.saveRegion; let next=0;
+      const workers=Array.from({length:Math.min(8,produced.length)},async()=>{
+        while(next<produced.length){const i=next++;files[i]=await saveOne({runId:ctx.runId,jobName:ctx.job.name,blockName:rawUnit.name,index:i,region:produced[i]})}
+      });
+      await Promise.all(workers);
     }
+    const descriptors=produced.map((region,i)=>regionDescriptor(region,i,files[i]??''));
     out.RetRoi=descriptors as unknown as Value;
     out.rois=descriptors as unknown as Value;
   }

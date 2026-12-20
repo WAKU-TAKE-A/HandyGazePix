@@ -1,5 +1,6 @@
 import type { FolderEntry } from '../core/folder';
-import type { Job, RunResult, SystemDef } from '../core/types';
+import type { Job, RunLengthRegion, RunResult, SystemDef } from '../core/types';
+import { deserializeRegion, serializeRegion } from '../core/region';
 import { loadNativeModule } from './nativeAdapters';
 import { logDebug } from './logger';
 
@@ -165,4 +166,92 @@ export async function resetConsumed(sourceId: string): Promise<void> {
   const d = await db();
   await d.runAsync('DELETE FROM consumed WHERE source_id=?', sourceId);
   logDebug('info', 'storage', 'consumed_reset', { sourceId });
+}
+
+// Produced run-length regions (RetRoi[i]) are saved as binary files under
+// regions/<runId>/; output JSON carries only the returned file reference.
+// Retention is undecided (判断待ち): files accumulate per run for now.
+function bytesToBase64(bytes: Uint8Array): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = bytes[i + 1] ?? 0, c = bytes[i + 2] ?? 0;
+    out += chars[a >> 2] + chars[((a & 3) << 4) | (b >> 4)] +
+      (i + 1 < bytes.length ? chars[((b & 15) << 2) | (c >> 6)] : '=') +
+      (i + 2 < bytes.length ? chars[c & 63] : '=');
+  }
+  return out;
+}
+function base64ToBytes(b64: string): Uint8Array {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const rev = new Map([...chars].map((c, i) => [c, i]));
+  const clean = b64.replace(/=+$/, '');
+  const bytes = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let acc = 0, bits = 0, pos = 0;
+  for (const c of clean) {
+    acc = (acc << 6) | (rev.get(c) ?? 0);
+    bits += 6;
+    if (bits >= 8) { bits -= 8; bytes[pos++] = (acc >> bits) & 0xff; }
+  }
+  return bytes;
+}
+const safeName = (name: string) => name.replace(/[^A-Za-z0-9_\u3040-\u30ff\u3400-\u9fff-]/g, '_');
+
+// Directory creation is once per run, not once per region file:
+// thousands of components would otherwise mean thousands of mkdir calls
+// and thousands of debug-log lines per run.
+const regionDirReady = new Map<string, Promise<string>>();
+function regionDir(runId: string): Promise<string> {
+  const key = safeName(runId || 'run');
+  let ready = regionDirReady.get(key);
+  if (!ready) {
+    ready = (async () => {
+      await ensure();
+      const dir = `${root()}regions/${key}/`;
+      await fs().makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+      return dir;
+    })();
+    regionDirReady.set(key, ready);
+  }
+  return ready;
+}
+
+async function writeRegionFile(dir: string, blockName: string, index: number, region: RunLengthRegion): Promise<string> {
+  const uri = `${dir}${safeName(blockName)}-RetRoi${index}.hgr`;
+  await fs().writeAsStringAsync(uri, bytesToBase64(serializeRegion(region)), {
+    encoding: fs().EncodingType.Base64,
+  });
+  return uri;
+}
+
+export async function saveRegionFile(info: {
+  runId: string; jobName: string; blockName: string; index: number; region: RunLengthRegion;
+}): Promise<string> {
+  const dir = await regionDir(info.runId);
+  return writeRegionFile(dir, info.blockName, info.index, info.region);
+}
+
+/** Save every produced region of one block: directory once, writes with
+ * bounded parallelism (8), one summary log line. Returns file
+ * references in index order; one file per RetRoi[i], as before. */
+export async function saveRegionFiles(info: {
+  runId: string; jobName: string; blockName: string; regions: RunLengthRegion[];
+}): Promise<string[]> {
+  const dir = await regionDir(info.runId);
+  const files: string[] = new Array(info.regions.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(8, info.regions.length) }, async () => {
+    while (next < info.regions.length) {
+      const i = next++;
+      files[i] = await writeRegionFile(dir, info.blockName, i, info.regions[i]);
+    }
+  });
+  await Promise.all(workers);
+  logDebug('info', 'storage', 'regions_saved', { block: info.blockName, count: info.regions.length, dir });
+  return files;
+}
+
+export async function loadRegionFile(file: string): Promise<RunLengthRegion> {
+  const b64 = await fs().readAsStringAsync(file, { encoding: 'base64' });
+  return deserializeRegion(base64ToBytes(b64));
 }
