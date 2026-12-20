@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, FlatList, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { AppButton as Button } from './AppButton';
 import type { FlowUnit, JudgementCondition } from '../core/types';
 import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
 import { isValidName } from '../core/validate';
 import { PreprocessStepsEditor } from './PreprocessStepsEditor';
+import { SelectionPicker, type SelectionItem } from './SelectionPicker';
 
 // Settings editor generated from the unit catalog (src/core/unitCatalog.ts).
 // JSON is the source of truth: this form edits the same FlowUnit object, and
@@ -43,9 +45,9 @@ function paramError(def: ParamDef, text: string): string | null {
 }
 
 export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock'>(null);
-  const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'captureCondition'>(null);
+  const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
+  const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'roi' | 'output' | 'aggregate'; title: string; items: SelectionItem[]; current?: string }>(null);
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
   const params = unit.params ?? {};
   const knownKeys = useMemo(() => new Set((def?.params ?? []).map((d) => d.key)), [def]);
@@ -100,17 +102,10 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
         {meta ? <Text style={styles.meta}>{meta}</Text> : null}
         {paramDef.description ? <Text style={styles.meta}>{paramDef.description}</Text> : null}
         {paramDef.type === 'enum' ? (
-          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
-            {(paramDef.options ?? []).map((option) => (
-              <Pressable
-                key={option}
-                style={[styles.chip, (value ?? paramDef.default) === option && styles.chipActive]}
-                onPress={() => setParam(paramDef.key, option)}
-              >
-                <Text>{option}</Text>
-              </Pressable>
-            ))}
-          </View>
+          <Button
+            title={`${String(value ?? paramDef.default ?? '未選択')} を選択`}
+            onPress={() => setEnumPicker({ key: paramDef.key, label: paramDef.label, options: paramDef.options ?? [], current: String(value ?? paramDef.default ?? '') })}
+          />
         ) : paramDef.type === 'boolean' ? (
           <View style={styles.row}>
             <Text>{value === undefined ? `未設定（既定値: ${String(paramDef.default ?? false)}）` : String(value)}</Text>
@@ -183,25 +178,18 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
     };
     return (
       <View key={index} style={styles.judgementRow}>
-        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
-          {[...(unit.roiRefs ?? []), ...(unit.rois ?? []).map((r) => r.name)].map((name) => (
-            <Pressable key={name} style={[styles.chip, cond.roi === name && styles.chipActive]} onPress={() => setJudgement(judgement.map((c, i) => (i === index ? { ...c, roi: name } : c)))}>
-              <Text>ROI: {name}</Text>
-            </Pressable>
-          ))}
-        </View>
-        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
-          {outputs.map((o) => (
-            <Pressable
-              key={o.key}
-              style={[styles.chip, cond.output.replace(/[[.].*$/, '') === o.key && styles.chipActive]}
-              onPress={() => setJudgement(judgement.map((c, i) => (i === index ? { ...c, output: o.key } : c)))}
-            >
-              <Text>{o.label}（{o.key}）</Text>
-            </Pressable>
-          ))}
-          {outputs.length === 0 ? <Text style={styles.meta}>出力項目が定義されていません: {cond.output}</Text> : null}
-        </View>
+        {unit.kind === 'inspection' && (unit.roiRefs ?? []).length ? (
+          <Button
+            title={`ROI: ${cond.roi ?? '未選択'} を選択`}
+            onPress={() => setJudgementPicker({ index, field: 'roi', title: 'ROIを選択', items: [...(unit.roiRefs ?? [])], current: cond.roi })}
+          />
+        ) : null}
+        {outputs.length ? (
+          <Button
+            title={`${outputs.find((o) => o.key === cond.output.replace(/[[.].*$/, ''))?.label ?? cond.output} を選択`}
+            onPress={() => setJudgementPicker({ index, field: 'output', title: '出力項目を選択', items: outputs.map((o) => ({ label: `${o.label}（${o.key}）`, value: o.key })), current: cond.output.replace(/[[.].*$/, '') })}
+          />
+        ) : <Text style={styles.meta}>出力項目が定義されていません: {cond.output}</Text>}
         <View style={styles.row}>
           <TextInput
             style={[styles.input, styles.boundInput]}
@@ -220,13 +208,10 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           />
           <Button title="削除" onPress={() => setJudgement(judgement.filter((_, i) => i !== index))} />
         </View>
-        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
-          {(['all','any','max','min','mean','count'] as const).map((agg) => (
-            <Pressable key={agg} style={[styles.chip, (cond.aggregate ?? 'all') === agg && styles.chipActive]} onPress={() => setJudgement(judgement.map((c, i) => (i === index ? { ...c, aggregate: agg } : c)))}>
-              <Text>{agg === 'all' ? '全要素' : agg === 'any' ? '1つでも' : agg === 'max' ? '最大' : agg === 'min' ? '最小' : agg === 'mean' ? '平均' : '個数'}</Text>
-            </Pressable>
-          ))}
-        </View>
+        <Button
+          title={`集約: ${{ all: '全要素', any: '1つでも', max: '最大', min: '最小', mean: '平均', count: '個数' }[cond.aggregate ?? 'all']} を選択`}
+          onPress={() => setJudgementPicker({ index, field: 'aggregate', title: '集約を選択', items: [{ label: '全要素', value: 'all' }, { label: '1つでも', value: 'any' }, { label: '最大', value: 'max' }, { label: '最小', value: 'min' }, { label: '平均', value: 'mean' }, { label: '個数', value: 'count' }], current: cond.aggregate ?? 'all' })}
+        />
         <View style={styles.row}>
           <Text style={styles.meta}>配列指定（任意）</Text>
           <TextInput style={[styles.input, styles.boundInput]} placeholder="例: [0] [*] [1:5] [:10] [5:] .width" defaultValue={cond.output.replace(/^[A-Za-z_][\w]*/, '')} onEndEditing={(e) => { const suffix = e.nativeEvent.text.trim(); const base = cond.output.replace(/[[.].*$/, ''); setJudgement(judgement.map((c, i) => (i === index ? { ...c, output: base + suffix } : c))); }} />
@@ -325,12 +310,17 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               <Button title="撮像ブロックを追加" onPress={() => setPickerKind('image')} />
             </View>
           ) : null}
-          {unit.kind === 'inspection' ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') ? (
             <View style={styles.field}>
-              <Text style={styles.label}>ROI（必須、複数可）</Text>
+              <Text style={styles.label}>{unit.kind === 'inspection'
+                ? 'システムROI（選択すると参照します。必須、複数可）'
+                : unit.kind === 'preprocess'
+                  ? 'システムROI（選択すると参照します。ROI内だけに前処理を適用、未設定は全画面）'
+                  : 'システムROI（選択すると参照します。探索範囲、未設定は全画面）'}</Text>
               <View style={{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'}}>{(unit.roiRefs ?? []).map((name) => <View key={name} style={{flexDirection:'row',alignItems:'center',gap:4}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiRefs: (unit.roiRefs ?? []).filter((x) => x !== name) })}><Text>{name} ×</Text></Pressable>{onEditRoi ? <Button title="ROIを編集" onPress={() => onEditRoi(name)} /> : null}</View>)}</View>
-              {!(unit.roiRefs?.length) && !(unit.rois?.length) && !unit.roiBlockName ? <Text style={styles.error}>ROIが未設定です</Text> : null}
-              <Button title="ROIを追加" onPress={() => setPickerKind('roi')} />
+              {unit.kind === 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.error}>ROIが未設定です。ROIタブで定義して選択してください</Text> : null}
+              {unit.kind !== 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.meta}>未設定です（全画面が対象）</Text> : null}
+              <Button title="システムROIを選択" onPress={() => setPickerKind('roi')} />
             </View>
           ) : null}
           {unit.kind === 'position-correction' ? (
@@ -356,30 +346,52 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               {onPreviewPreprocess ? <Button title="処理後画像を確認" onPress={() => onPreviewPreprocess(unit)} /> : null}
             </View>
           ) : null}
-          <Modal visible={pickerKind !== null} animationType="slide">
-            <View style={{ flex: 1, padding: 16, gap: 12 }}>
-              <Text style={styles.label}>{pickerKind === 'roi' ? 'ROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : '撮像ブロックを選択'}</Text>
-              <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false} />
-              <FlatList
-                data={(pickerKind === 'roi' ? roiNames : pickerKind === 'preprocessRef' ? preprocessDefNames : pickerKind === 'logic' ? blockNames : pickerKind === 'master' ? masterNames : pickerKind === 'roiBlock' ? blockNames : imageBlockNames).filter((n) => n.includes(pickerQuery))}
-                keyExtractor={(n) => n}
-                renderItem={({ item }) => (
-                  <Pressable style={[styles.chip, { marginBottom: 8 }]} onPress={() => {
-                    if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
-                    else if (pickerKind === 'preprocessRef') onChange({ ...unit, preprocessRefName: item });
-                    else if (pickerKind === 'logic') onChange({ ...unit, targetBlockNames: [...new Set([...(unit.targetBlockNames ?? []), item])] });
-                    else if (pickerKind === 'master') onChange({ ...unit, masterImageName: item });
-                    else if (pickerKind === 'roiBlock') onChange({ ...unit, roiBlockName: item });
-                    else onChange({ ...unit, captureBlockName: item });
-                    setPickerKind(null); setPickerQuery('');
-                  }}><Text>{item}</Text></Pressable>
-                )}
-              />
-              {pickerKind === 'preprocessRef' && onAddPreprocess ? <Button title="前処理追加" onPress={() => { const name = onAddPreprocess(); onChange({ ...unit, preprocessRefName: name }); setPickerKind(null); setPickerQuery(''); }} /> : null}
-              {pickerKind === 'roi' && onAddRoi ? <Button title="ROI追加" onPress={() => { const name = onAddRoi(); onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), name])] }); setPickerKind(null); setPickerQuery(''); }} /> : null}
-              <Button title="キャンセル" onPress={() => { setPickerKind(null); setPickerQuery(''); }} />
-            </View>
-          </Modal>
+          <SelectionPicker
+            visible={pickerKind !== null}
+            title={pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
+            items={pickerKind === 'roi' ? roiNames : pickerKind === 'preprocessRef' ? preprocessDefNames : pickerKind === 'logic' ? blockNames : pickerKind === 'master' ? masterNames : pickerKind === 'roiBlock' ? blockNames : pickerKind === 'captureCondition' ? captureConditionNames : imageBlockNames}
+            selectedValue={pickerKind === 'captureCondition' ? unit.captureUnitName : pickerKind === 'preprocessRef' ? unit.preprocessRefName : pickerKind === 'master' ? unit.masterImageName : pickerKind === 'roiBlock' ? unit.roiBlockName : pickerKind === 'image' ? unit.captureBlockName : undefined}
+            onPick={(item) => {
+              if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
+              else if (pickerKind === 'preprocessRef') onChange({ ...unit, preprocessRefName: item });
+              else if (pickerKind === 'logic') onChange({ ...unit, targetBlockNames: [...new Set([...(unit.targetBlockNames ?? []), item])] });
+              else if (pickerKind === 'master') onChange({ ...unit, masterImageName: item });
+              else if (pickerKind === 'roiBlock') onChange({ ...unit, roiBlockName: item });
+              else if (pickerKind === 'captureCondition') onChange({ ...unit, captureUnitName: item });
+              else onChange({ ...unit, captureBlockName: item });
+              setPickerKind(null);
+            }}
+            extraAction={
+              pickerKind === 'preprocessRef' && onAddPreprocess
+                ? { title: '前処理追加', onPress: () => { const name = onAddPreprocess(); onChange({ ...unit, preprocessRefName: name }); setPickerKind(null); } }
+                : pickerKind === 'roi' && onAddRoi
+                  ? { title: 'ROI追加', onPress: () => { const name = onAddRoi(); onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), name])] }); setPickerKind(null); } }
+                  : undefined
+            }
+            onCancel={() => setPickerKind(null)}
+          />
+          <SelectionPicker
+            visible={enumPicker !== null}
+            title={`${enumPicker?.label ?? ''}を選択`}
+            items={enumPicker?.options ?? []}
+            selectedValue={enumPicker?.current}
+            onPick={(option) => { if (enumPicker) setParam(enumPicker.key, option); setEnumPicker(null); }}
+            onCancel={() => setEnumPicker(null)}
+          />
+          <SelectionPicker
+            visible={judgementPicker !== null}
+            title={judgementPicker?.title ?? ''}
+            items={judgementPicker?.items ?? []}
+            selectedValue={judgementPicker?.current}
+            onPick={(item) => {
+              if (judgementPicker) {
+                const { index, field } = judgementPicker;
+                setJudgement(judgement.map((c, i) => (i === index ? { ...c, [field]: item } : c)));
+              }
+              setJudgementPicker(null);
+            }}
+            onCancel={() => setJudgementPicker(null)}
+          />
 
           {unit.kind === 'capture' ? (
             <View style={styles.field}>
@@ -392,19 +404,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                 autoCapitalize="none"
                 autoCorrect={false}
               />
-              <Button title="撮像条件を選択" onPress={() => setPickerOpen(true)} />
-              <Modal visible={pickerOpen} animationType="slide">
-                <View style={{ flex: 1, padding: 16, gap: 12 }}>
-                  <Text style={styles.label}>撮像条件を選択（{captureConditionNames.length}件）</Text>
-                  <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false} />
-                  <FlatList data={captureConditionNames.filter((n) => n.includes(pickerQuery))} keyExtractor={(n) => n} renderItem={({ item }) => (
-                    <Pressable style={[styles.chip, unit.captureUnitName === item && styles.chipActive, { marginBottom: 8 }]} onPress={() => { onChange({ ...unit, captureUnitName: item }); setPickerOpen(false); }}>
-                      <Text>{item}</Text>
-                    </Pressable>
-                  )} />
-                  <Button title="キャンセル" onPress={() => setPickerOpen(false)} />
-                </View>
-              </Modal>
+              <Button title="撮像条件を選択" onPress={() => setPickerKind('captureCondition')} />
             </View>
           ) : null}
 
@@ -444,7 +444,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             />
             <Text style={styles.meta}>出力キーをそのまま参照できます。上下限と両方ある場合は両方成立でOKです。</Text>
           </View>
-          {unit.kind === 'inspection' ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') ? (
             <View style={styles.field}>
               <Text style={styles.label}>ROI出力ブロック（処理で追加されるROIを使う場合）</Text>
               {unit.roiBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiBlockName: undefined })}><Text>ROI出力: {unit.roiBlockName} ×</Text></Pressable></View> : null}

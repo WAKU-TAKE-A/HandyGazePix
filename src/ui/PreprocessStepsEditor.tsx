@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { Button, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppButton as Button } from './AppButton';
 import type { PreprocessStep } from '../core/types';
 import { PREPROCESS_TYPES } from '../core/unitCatalog';
+import { SelectionPicker } from './SelectionPicker';
 
 // Shared editor for preprocess steps: used by job preprocess blocks and by
 // system-level preprocess definitions. Steps can be reordered (up/down),
@@ -13,7 +15,7 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
 }) {
   const [openSteps, setOpenSteps] = useState<Set<number>>(new Set());
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerQuery, setPickerQuery] = useState('');
+  const [enumPicker, setEnumPicker] = useState<null | { stepIndex: number; key: string; label: string; options: string[]; current: string }>(null);
   const move = (i: number, dir: -1 | 1) => {
     const j = i + dir;
     if (j < 0 || j >= steps.length) return;
@@ -43,7 +45,7 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
                 <View key={pd.key} style={styles.field}>
                   <Text style={styles.meta}>{pd.label}（{pd.key}）</Text>
                   {pd.type === 'enum' ? (
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{(pd.options ?? []).map((o) => <Pressable key={o} style={[styles.chip, String(step.params?.[pd.key] ?? pd.default) === o && styles.chipActive]} onPress={() => onChange(steps.map((x, j) => j === i ? { ...x, params: { ...x.params, [pd.key]: o } } : x))}><Text>{o}</Text></Pressable>)}</View>
+                    <Button title={`${String(step.params?.[pd.key] ?? pd.default ?? '未選択')} を選択`} onPress={() => setEnumPicker({ stepIndex: i, key: pd.key, label: pd.label, options: pd.options ?? [], current: String(step.params?.[pd.key] ?? pd.default ?? '') })} />
                   ) : (
                     <TextInput style={styles.input} keyboardType="numeric" defaultValue={String(step.params?.[pd.key] ?? pd.default ?? '')} onEndEditing={(e) => { const v = Number(e.nativeEvent.text); if (Number.isFinite(v)) onChange(steps.map((x, j) => j === i ? { ...x, params: { ...x.params, [pd.key]: v } } : x)); }} />
                   )}
@@ -55,24 +57,28 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
         );
       })}
       <Button title="前処理ステップを追加" onPress={() => setPickerOpen(true)} />
-      <Modal visible={pickerOpen} animationType="slide">
-        <View style={{ flex: 1, padding: 16, gap: 12 }}>
-          <Text style={styles.label}>前処理を選択</Text>
-          <TextInput style={styles.input} placeholder="検索" value={pickerQuery} onChangeText={setPickerQuery} autoCapitalize="none" autoCorrect={false} />
-          <FlatList
-            data={PREPROCESS_TYPES.map((t) => t.label).filter((n) => n.includes(pickerQuery))}
-            keyExtractor={(n) => n}
-            renderItem={({ item }) => (
-              <Pressable style={[styles.chip, { marginBottom: 8 }]} onPress={() => {
-                const t = PREPROCESS_TYPES.find((x) => x.label === item);
-                if (t) onChange([...steps, { id: `pre-${Date.now()}`, type: t.type, params: Object.fromEntries(t.params.filter((pd) => pd.default !== undefined).map((pd) => [pd.key, pd.default as string | number | boolean])) }]);
-                setPickerOpen(false); setPickerQuery('');
-              }}><Text>{item}</Text></Pressable>
-            )}
-          />
-          <Button title="キャンセル" onPress={() => { setPickerOpen(false); setPickerQuery(''); }} />
-        </View>
-      </Modal>
+      <SelectionPicker
+        visible={pickerOpen}
+        title="前処理を選択"
+        items={PREPROCESS_TYPES.map((t) => t.label)}
+        onPick={(label) => {
+          const t = PREPROCESS_TYPES.find((x) => x.label === label);
+          if (t) onChange([...steps, { id: `pre-${Date.now()}`, type: t.type, params: Object.fromEntries(t.params.filter((pd) => pd.default !== undefined).map((pd) => [pd.key, pd.default as string | number | boolean])) }]);
+          setPickerOpen(false);
+        }}
+        onCancel={() => setPickerOpen(false)}
+      />
+      <SelectionPicker
+        visible={enumPicker !== null}
+        title={`${enumPicker?.label ?? ''}を選択`}
+        items={enumPicker?.options ?? []}
+        selectedValue={enumPicker?.current}
+        onPick={(option) => {
+          if (enumPicker) onChange(steps.map((x, j) => j === enumPicker.stepIndex ? { ...x, params: { ...x.params, [enumPicker.key]: option } } : x));
+          setEnumPicker(null);
+        }}
+        onCancel={() => setEnumPicker(null)}
+      />
     </View>
   );
 }

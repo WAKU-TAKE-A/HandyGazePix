@@ -45,7 +45,7 @@
       "kind": "preprocess",
       "label": "前処理",
       "implemented": "js",
-      "note": "captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。",
+      "note": "captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。",
       "params": [],
       "outputs": [
         {
@@ -59,6 +59,16 @@
           "label": "高さ",
           "type": "integer",
           "unit": "px"
+        },
+        {
+          "key": "roiCount",
+          "label": "ROI数",
+          "type": "integer"
+        },
+        {
+          "key": "roiNames",
+          "label": "ROI名一覧",
+          "type": "array"
         }
       ]
     },
@@ -66,7 +76,7 @@
       "kind": "position-correction",
       "label": "位置補正",
       "implemented": "native",
-      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。Vision Editionの位置補正（XY・角度θ）準拠。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。",
+      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。Vision Editionの位置補正（XY・角度θ）準拠。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。",
       "params": [
         {
           "key": "method",
@@ -188,6 +198,16 @@
           "label": "基準点Y（実画像）",
           "type": "number",
           "unit": "px"
+        },
+        {
+          "key": "roiCount",
+          "label": "ROI数",
+          "type": "integer"
+        },
+        {
+          "key": "roiNames",
+          "label": "ROI名一覧",
+          "type": "array"
         }
       ]
     },
@@ -2092,44 +2112,6 @@
       ]
     },
     {
-      "type": "mean",
-      "label": "平均化フィルター（mean）",
-      "params": [
-        {
-          "key": "ksize_x",
-          "label": "ksize_x",
-          "type": "integer",
-          "effect": "processing",
-          "min": 1,
-          "max": 201,
-          "default": 3
-        },
-        {
-          "key": "ksize_y",
-          "label": "ksize_y",
-          "type": "integer",
-          "effect": "processing",
-          "min": 1,
-          "max": 201,
-          "default": 3
-        },
-        {
-          "key": "borderType",
-          "label": "borderType",
-          "type": "enum",
-          "options": [
-            "BORDER_CONSTANT",
-            "BORDER_REPLICATE",
-            "BORDER_REFLECT",
-            "BORDER_REFLECT101",
-            "BORDER_ISOLATED"
-          ],
-          "effect": "processing",
-          "default": "BORDER_REFLECT"
-        }
-      ]
-    },
-    {
       "type": "blur",
       "label": "ぼかし",
       "params": [
@@ -2780,7 +2762,6 @@
           "enum": [
             "grayscale",
             "channel-extract",
-            "mean",
             "blur",
             "smoothed-difference",
             "threshold",
@@ -2818,7 +2799,7 @@
       "properties": {
         "roi": {
           "$ref": "#/$defs/name",
-          "description": "対象ROI名。複数ROIではROIごとに別々の判定を持つ。"
+          "description": "対象ROI名（roiRefsで参照したシステムROI名）。複数ROIではROIごとに別々の判定を持つ。"
         },
         "output": {
           "type": "string"
@@ -3098,18 +3079,19 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/roi"
-          }
+          },
+          "description": "廃止。旧形式のブロック内ROIで、読み込み・インポート時にシステムROIへ移行されroiRefs参照に付け替えられる。新規作成では書かない（検証器がエラーにする）。"
         },
         "roiBlockName": {
           "$ref": "#/$defs/name",
-          "description": "ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う。"
+          "description": "ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う（検査・前処理・位置補正ブロック）。"
         },
         "roiRefs": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/name"
           },
-          "description": "システム共通ROIへの名前参照。参照先を直すと全ユニットに効く。個別設定はroisに実体を持つ。"
+          "description": "システムROIへの名前参照（初期名ROI001形式）。編集はROIタブのみで、ジョブのブロックでは選択（参照）だけ。参照先を直すと全ジョブに効く。検査ブロックは必須でROI内を計測、前処理ブロックは任意でROI内だけに適用（未設定は全画面、複数指定時は順に適用）、位置補正ブロックは任意で探索範囲（未設定は全画面）。撮像・非画像ブロックでは使えない（検証器がエラー）。"
         },
         "masterImageId": {
           "type": "string"
@@ -3255,6 +3237,7 @@
         },
         "rois": {
           "type": "array",
+          "description": "システムROI定義（システムブロック、初期名ROI001形式）。ジョブのブロックがroiRefsで名前参照する。編集はROIタブのみ。",
           "items": {
             "$ref": "#/$defs/roi"
           }

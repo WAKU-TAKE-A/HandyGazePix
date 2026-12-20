@@ -76,7 +76,6 @@ const SUPPORTED_PREPROCESS = new Set([
   'max-filter',
   'grayscale',
   'channel-extract',
-  'mean',
 ]);
 
 // Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
@@ -303,10 +302,6 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         cv.invoke('extractChannel', src, dst, idx);
         break;
       }
-      case 'mean': {
-        cv.invoke('blur', mat, dst, cv.createObject('size', Math.max(1, Math.round(Number(p.ksize_x ?? 3))), Math.max(1, Math.round(Number(p.ksize_y ?? 3)))), cv.createObject('point', -1, -1), borderTypeOf(p));
-        break;
-      }
       default:
         throw new Error(`未対応の前処理です: ${step.type}`);
     }
@@ -315,6 +310,55 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
 
   return mat;
 }
+
+
+function buildRoiMask(cv: any, width: number, height: number, roi: Roi): any {
+  if (roi.shape === 'rect' && roi.maskMode === 'inside') {
+    const buf = new Uint8Array(width * height);
+    const x0 = Math.max(0, Math.floor(roi.x)), x1 = Math.min(width, Math.ceil(roi.x + roi.width));
+    const y0 = Math.max(0, Math.floor(roi.y)), y1 = Math.min(height, Math.ceil(roi.y + roi.height));
+    for (let y = y0; y < y1; y++) buf.fill(255, y * width + x0, y * width + x1);
+    return cv.bufferToMat('uint8', height, width, 1, buf);
+  }
+  return buildMask(cv, width, height, roi, 0, 0);
+}
+
+/** Apply preprocess groups on the full frame. A group with ROIs applies its
+ * steps only inside each ROI (steps run on the ROI bounding crop, so global
+ * steps see the ROI only; outside pixels stay original). A group without
+ * ROIs applies to the full frame. Mirrors applyPreprocessGroups (simulation). */
+function applyGroups(cv: any, matIn: any, groups: any[], width: number, height: number): any {
+  let mat = matIn;
+  for (const group of groups ?? []) {
+    const steps = group.steps ?? [];
+    if (!steps.some((st: any) => st.enabled !== false)) continue;
+    if (!group.rois?.length) { mat = applySteps(cv, mat, steps); continue; }
+    for (const roi of group.rois as Roi[]) {
+      const b = roiBounds({ width, height }, roi);
+      if (b.x1 <= b.x0 || b.y1 <= b.y0) continue;
+      const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
+      cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
+      const processed = applySteps(cv, cropped, steps);
+      const full = cv.createObject('mat', 0, 0, CV_8UC3);
+      cv.invoke('copyMakeBorder', processed, full, b.y0, height - b.y1, b.x0, width - b.x1, 0, cv.createObject('scalar', 0, 0, 0));
+      const mask = buildRoiMask(cv, width, height, roi);
+      try {
+        cv.invoke('copyTo', full, mat, mask);
+      } catch {
+        // Channel count changed inside the ROI (e.g. grayscale step):
+        // convert the processed image to the frame's channel count and retry.
+        const conv = cv.createObject('mat', 0, 0, CV_8UC3);
+        try { cv.invoke('cvtColor', full, conv, 8); } // COLOR_GRAY2BGR
+        catch { cv.invoke('cvtColor', full, conv, COLOR_BGR2GRAY); }
+        cv.invoke('copyTo', conv, mat, mask);
+      }
+    }
+  }
+  return mat;
+}
+
+const groupsOf = (unit: FlowUnit): any[] =>
+  unit.preprocessGroups ?? (unit.preprocess?.length ? [{ steps: unit.preprocess }] : []);
 
 export async function inspectWithOpenCV(
   unit: FlowUnit,
@@ -339,6 +383,10 @@ export async function inspectWithOpenCV(
   const b = roiBounds(frame, roi);
   const base64 = await frameBase64(frame.uri);
   let mat = cv.base64ToMat(base64); // BGR, full resolution
+  // Preprocess first on the full frame: a preprocess block without ROI is
+  // full-frame, with ROI it applies only inside that ROI. Then crop to the
+  // inspection ROI for measurement.
+  mat = applyGroups(cv, mat, groupsOf(unit), frame.width, frame.height);
   if (b.x1 - b.x0 < frame.width || b.y1 - b.y0 < frame.height) {
     const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
     cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
@@ -348,8 +396,6 @@ export async function inspectWithOpenCV(
   const height = b.y1 - b.y0;
   const needsMask = roi && (roi.shape !== 'rect' || roi.maskMode === 'outside');
   const mask = needsMask ? buildMask(cv, width, height, roi, b.x0, b.y0) : undefined;
-
-  mat = applySteps(cv, mat, unit.preprocess ?? []);
 
   // Measurement channel selected by monoConversion (default gray).
   // After threshold/edge steps mat may already be single-channel and
@@ -721,7 +767,7 @@ async function inspectAnalogMeter(
   const monoConversion = 'gray';
 
   const base64 = await frameBase64(frame.uri);
-  const mat = cv.base64ToMat(base64); // BGR
+  const mat = applyGroups(cv, cv.base64ToMat(base64), groupsOf(unit), frame.width, frame.height); // BGR
 
   const mono = monoConvert(cv, mat, monoConversion);
 
@@ -831,14 +877,29 @@ async function inspectAnalogMeter(
 // Apply preprocess steps to an image file and return a file URI for preview.
 // fast-opencv 0.4.8 has no matToBase64; its image output is saveMatToFile
 // (verified in the installed package's UtilsFunctions and C++ host object).
-export async function preprocessPreview(uri: string, steps: any[], mod: any): Promise<string> {
+export async function preprocessPreview(
+  uri: string,
+  stepsOrGroups: any[],
+  mod: any,
+  size?: { width: number; height: number },
+): Promise<string> {
   const cv = mod?.OpenCV;
   if (!cv) throw new Error('OpenCVを読み込めませんでした');
   if (typeof cv.saveMatToFile !== 'function') {
     throw new Error('このOpenCV版は画像出力を公開していません');
   }
+  const groups = (stepsOrGroups ?? []).map((g: any) =>
+    g && Array.isArray(g.steps) ? g : { steps: [g] });
+  const flat = groups.flatMap((g: any) => g.steps);
   const base64 = await frameBase64(uri);
-  const mat = applySteps(cv, cv.base64ToMat(base64), steps);
+  const src = cv.base64ToMat(base64);
+  let mat: any;
+  if (groups.some((g: any) => g.rois?.length)) {
+    if (!size?.width || !size?.height) throw new Error('ROI付き前処理のプレビューには画像サイズが必要です');
+    mat = applyGroups(cv, src, groups, size.width, size.height);
+  } else {
+    mat = applySteps(cv, src, flat);
+  }
   const FileSystem = require('expo-file-system/legacy');
   const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
   if (!dir) throw new Error('プレビュー画像の保存先がありません');

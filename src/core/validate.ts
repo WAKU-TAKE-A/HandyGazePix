@@ -163,14 +163,10 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       }
       for (const [j, step] of (unit.preprocess ?? []).entries()) {
         const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
-        if (!pre) c.error(`${p}.preprocess[${j}]`, `未知の前処理です: ${String(step.type)}`);
+        if (!pre) c.error(`${p}.preprocess[${j}]`, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
         else checkParams(c, `${p}.preprocess[${j}].params`, step.params, pre.params, false);
       }
-      for (const [j, roi] of (unit.rois ?? []).entries()) {
-        if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line'].includes(roi.shape)) c.error(`${p}.rois[${j}].shape`, `未知のROI形状です: ${String(roi.shape)}`);
-        if (!['inside', 'outside'].includes(roi.maskMode)) c.error(`${p}.rois[${j}].maskMode`, 'maskModeはinside / outsideです');
-        if (!(roi.width > 0) || !(roi.height > 0)) c.error(`${p}.rois[${j}]`, 'ROIの幅・高さは正の数でなければなりません');
-      }
+      if (unit.rois !== undefined) c.error(p, 'ブロック内ROI（rois）は廃止されました。システムROIとして定義し、roiRefsで参照してください（編集はROIタブのみ）');
       if (unit.judgement !== undefined) {
         if (!Array.isArray(unit.judgement)) c.error(`${p}.judgement`, 'judgementは配列でなければなりません');
         else {
@@ -263,10 +259,30 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (unit.kind !== 'preprocess') c.error(p, 'preprocessRefNameは前処理ブロックでのみ使えます');
         else if (ctx.system && !(ctx.system.preprocessDefs ?? []).some((d: any) => d.name === unit.preprocessRefName)) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
       }
+      // ROI setting (roiRefs): image blocks only. Inspection measures inside
+      // it (required); preprocess applies only inside it (unset = full
+      // frame); position-correction searches inside it (unset = full frame).
+      // Capture and non-image blocks have no region to act on, so an ROI
+      // there would silently do nothing and is an error.
+      const roiKinds = ['inspection', 'preprocess', 'position-correction'];
+      if ((unit.roiRefs?.length || unit.roiBlockName) && !roiKinds.includes(unit.kind)) {
+        c.error(p, `ROI設定（roiRefs / roiBlockName）は検査・前処理・位置補正ブロックでのみ使えます（kind: ${unit.kind}）`);
+      }
+      if (unit.kind === 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName) {
+        c.error(p, '検査ブロックにはシステムROI（roiRefs）が必要です。ROIタブで定義して選択してください');
+      }
+      if (unit.roiRefs !== undefined && !Array.isArray(unit.roiRefs)) c.error(`${p}.roiRefs`, 'roiRefsは配列でなければなりません');
+      if (new Set(unit.roiRefs ?? []).size !== (unit.roiRefs ?? []).length) c.error(p, 'roiRefsが重複しています');
+      if ((unit as any).preprocessGroups !== undefined) c.error(p, 'preprocessGroupsは内部実行形式です。設定JSONには書かず、roiRefsでシステムROIを参照してください');
       for (const ref of unit.roiRefs ?? []) {
         const roi = ctx.system?.rois.find((r: any) => r.name === ref);
-        if (ctx.system && !roi) c.reassign(p, `共通ROI「${ref}」がシステムにありません。再割り当てが必要です`);
-        else if (roi?.masterImageId && unit.masterImageId && roi.masterImageId !== unit.masterImageId) c.error(p, `共通ROI「${ref}」は別マスター画像用です`, 'master-mismatch');
+        if (ctx.system && !roi) c.reassign(p, `システムROI「${ref}」がシステムにありません。再割り当てが必要です`);
+        else if (roi?.masterImageId && unit.masterImageId && roi.masterImageId !== unit.masterImageId) c.error(p, `システムROI「${ref}」は別マスター画像用です`, 'master-mismatch');
+      }
+      for (const [j, cond] of (unit.judgement ?? []).entries()) {
+        if (!cond?.roi) continue;
+        if (unit.kind !== 'inspection') c.error(`${p}.judgement[${j}].roi`, '判定条件のroiは検査ブロックでのみ使えます（ROI別出力は検査のみ）');
+        else if (!unit.roiBlockName && !(unit.roiRefs ?? []).includes(cond.roi)) c.error(`${p}.judgement[${j}].roi`, `判定対象ROI「${cond.roi}」がroiRefsにありません`, 'broken-reference');
       }
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
@@ -345,9 +361,12 @@ export function validateSystem(system: any): ValidationResult {
   }
   const roiNames = new Set<string>();
   for (const [i, r] of (system.rois ?? []).entries()) {
-    if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, '共通ROI名は半角英数・日本語・アンダースコアのみ使えます');
-    if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `共通ROI名「${r.name}」が重複しています`, 'duplicate-name');
+    if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, 'システムROI名は半角英数・日本語・アンダースコアのみ使えます');
+    if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `システムROI名「${r.name}」が重複しています`, 'duplicate-name');
     roiNames.add(r.name);
+    if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line'].includes(r.shape)) c.error(`system.rois[${i}].shape`, `未知のROI形状です: ${String(r.shape)}`);
+    if (!['inside', 'outside'].includes(r.maskMode)) c.error(`system.rois[${i}].maskMode`, 'maskModeはinside / outsideです');
+    if (!(r.width > 0) || !(r.height > 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは正の数でなければなりません');
     if (r.anchor && !['full','center','top-left','top-right','bottom-right','bottom-left','arbitrary'].includes(r.anchor)) c.error(`system.rois[${i}].anchor`, `未知の決め方です: ${String(r.anchor)}`);
     if (r.captureConditionName && !(system.captureUnits ?? []).some((cu: any) => cu.name === r.captureConditionName)) c.error(`system.rois[${i}]`, `撮像条件「${r.captureConditionName}」がありません`, 'broken-reference');
   }
@@ -367,7 +386,7 @@ export function validateSystem(system: any): ValidationResult {
     if (!Array.isArray(d.steps)) c.error(`system.preprocessDefs[${i}].steps`, 'stepsは配列でなければなりません');
     else for (const [j, step] of d.steps.entries()) {
       const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
-      if (!pre) c.error(`system.preprocessDefs[${i}].steps[${j}]`, `未知の前処理です: ${String(step.type)}`);
+      if (!pre) c.error(`system.preprocessDefs[${i}].steps[${j}]`, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
       else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
       if (step.enabled !== undefined && typeof step.enabled !== 'boolean') c.error(`system.preprocessDefs[${i}].steps[${j}].enabled`, 'enabledは真偽値でなければなりません（省略時は有効）');
     }

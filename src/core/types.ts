@@ -9,9 +9,18 @@ export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circ
 export interface PreprocessStep { id:string; type:string; enabled?:boolean; params:Record<string,number|string|boolean>; }
 /** System-level preprocess definition (system block, like ROI). Job preprocess blocks reference it by name. */
 export interface PreprocessDef { id:string; name:string; steps:PreprocessStep[]; }
+/** Internal runtime form of one preprocess block: its steps plus the
+ * resolved system ROIs they apply inside (undefined = full frame).
+ * Never written to setting JSON; blocks carry roiRefs names instead. */
+export interface PreprocessGroup { steps:PreprocessStep[]; rois?:Roi[]; }
 export type UnitKind = 'capture'|'preprocess'|'position-correction'|'inspection'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
 export interface JudgementCondition { roi?:string; output:string; aggregate?:'all'|'any'|'max'|'min'|'mean'|'count'; min?:number; max?:number; equals?:Scalar; }
-export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; captureBlockName?:string; targetBlockNames?:string[]; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; roiRefs?:string[]; roiBlockName?:string; preprocess?:PreprocessStep[]; preprocessRefName?:string; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
+/** Job block. ROI/preprocess editing lives only in the system tabs: blocks
+ * reference system definitions by name (roiRefs / preprocessRefName).
+ * `rois` / `preprocess` are abolished in setting JSON (validator errors;
+ * load/import migrates them); `rois` remains only as the internal runtime
+ * carrier of the single resolved ROI handed to native inspectors. */
+export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; captureBlockName?:string; targetBlockNames?:string[]; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; roiRefs?:string[]; roiBlockName?:string; preprocess?:PreprocessStep[]; preprocessRefName?:string; preprocessGroups?:PreprocessGroup[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }

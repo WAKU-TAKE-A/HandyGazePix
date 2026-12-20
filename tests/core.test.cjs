@@ -385,10 +385,10 @@ test('simulation preprocess: grayscale methods, auto-threshold, simple-mean meas
   // plain threshold honors type/maxval too
   const trunc=applyPreprocess(bim,[{id:'t',type:'threshold',params:{thresh:100,maxval:255,type:'THRESH_TRUNC'}}]);
   assert.deepEqual([0,1,2,3].map(i=>px(trunc,i)),[10,10,100,100]);
-  // mean filter honors ksize_y separately from ksize_x
+  // blur honors ksize_y separately from ksize_x (simulation box approximation)
   const col={width:1,height:3,data:new Uint8ClampedArray([0,0,0,255, 90,90,90,255, 0,0,0,255])};
-  assert.equal(px(applyPreprocess(col,[{id:'m',type:'mean',params:{ksize_x:1,ksize_y:3}}]),1),30);
-  assert.equal(px(applyPreprocess(col,[{id:'m',type:'mean',params:{ksize_x:1,ksize_y:1}}]),1),90);
+  assert.equal(px(applyPreprocess(col,[{id:'m',type:'blur',params:{ksize_x:1,ksize_y:3}}]),1),30);
+  assert.equal(px(applyPreprocess(col,[{id:'m',type:'blur',params:{ksize_x:1,ksize_y:1}}]),1),90);
   const tozeroInv=applyPreprocess(bim,[{id:'t',type:'threshold',params:{thresh:100,maxval:255,type:'THRESH_TOZERO_INV'}}]);
   assert.deepEqual([0,1,2,3].map(i=>px(tozeroInv,i)),[10,10,0,0]);
 });
@@ -449,4 +449,162 @@ test('preprocess tab integrity: unselected/inline are errors, nested migration',
   assert.equal(rp.body[1].preprocess,undefined);
   assert.equal(rp.body[1].captureBlockName,rp.body[0].name);
   assert.ok(m.system.preprocessDefs.length>=3);
+});
+
+test('ROI system-only: gROI rename, inline migration (nested), validator',()=>{
+  const {migrateInlineRois}=require('../.test-build/defaults.js');
+  const system=defaultSystem();
+  system.rois=[
+    {id:'r1',name:'gROI001',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+    {id:'r2',name:'メインROI',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+    {id:'r3',name:'ROI002',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+  ];
+  const job=defaultJob();
+  job.finalJudgementExpression='濃淡検査001.gROI001.mean > 0 && 濃淡検査001.ok';
+  job.units[2].roiRefs=['gROI001'];
+  job.units[2].judgement=[{roi:'gROI001',output:'mean',min:0}];
+  job.units[2].judgementExpression='gROI001.mean > 0';
+  job.units[3].roiRefs=undefined;
+  job.units[3].rois=[{id:'inline1',name:'gROI001',shape:'rect',x:1,y:2,width:30,height:40,maskMode:'inside'}];
+  job.units[3].judgement=[{roi:'gROI001',output:'count',min:0}];
+  job.units.push({id:'sw',name:'分岐001',kind:'switch',cases:[{id:'c1',label:'A',units:[
+    {id:'ni',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+     rois:[{id:'inline2',name:'検査領域',shape:'circle',x:5,y:5,width:20,height:20,maskMode:'inside'}],params:{},judgement:[]}]}]});
+  job.units.push({id:'rp',name:'繰り返し001',kind:'repeat',body:[
+    {id:'ni2',name:'濃淡検査003',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+     rois:[{id:'inline3',name:'メインROI',shape:'rect',x:3,y:3,width:9,height:9,maskMode:'inside'}],params:{},judgement:[{roi:'メインROI',output:'mean',min:0}]}]});
+  const before=JSON.stringify({system,job});
+  const m=migrateInlineRois(system,[job]);
+  assert.equal(JSON.stringify({system,job}),before,'inputs must not be mutated (import cancel)');
+  const names=m.system.rois.map(r=>r.name);
+  assert.ok(names.includes('ROI001'),'gROI001 -> ROI001: '+names);
+  assert.ok(names.includes('メインROI'),'user name kept');
+  assert.ok(!names.some(n=>/^gROI\d{3}$/.test(n)),'no gROI left: '+names);
+  const mj=m.jobs[0];
+  assert.deepEqual(mj.units[2].roiRefs,['ROI001']);
+  assert.equal(mj.units[2].judgement[0].roi,'ROI001');
+  assert.equal(mj.units[2].judgementExpression,'ROI001.mean > 0');
+  assert.equal(mj.finalJudgementExpression,'濃淡検査001.ROI001.mean > 0 && 濃淡検査001.ok');
+  // inline gROI001 collided with system ROI001 -> serial alternative, judgement follows
+  assert.equal(mj.units[3].rois,undefined);
+  assert.equal(mj.units[3].roiRefs.length,1);
+  assert.match(mj.units[3].roiRefs[0],/^ROI\d{3}$/);
+  assert.notEqual(mj.units[3].roiRefs[0],'ROI001');
+  assert.equal(mj.units[3].judgement[0].roi,mj.units[3].roiRefs[0]);
+  const inline=m.system.rois.find(r=>r.name===mj.units[3].roiRefs[0]);
+  assert.equal(inline.width,30); assert.equal(inline.x,1);
+  // nested inline ROIs migrated, custom name kept / collision serialised
+  const sw=mj.units.find(u=>u.id==='sw'); const rp=mj.units.find(u=>u.id==='rp');
+  assert.equal(sw.cases[0].units[0].rois,undefined);
+  assert.deepEqual(sw.cases[0].units[0].roiRefs,['検査領域']);
+  assert.equal(rp.body[0].rois,undefined);
+  assert.deepEqual(rp.body[0].roiRefs,['メインROI_2']);
+  assert.equal(rp.body[0].judgement[0].roi,'メインROI_2');
+  // every roiRef resolves in system; migration is idempotent
+  const allRefs=JSON.stringify(mj).match(/"roiRefs":\[([^\]]*)\]/g)??[];
+  assert.ok(allRefs.length>=4);
+  const m2=migrateInlineRois(m.system,m.jobs);
+  assert.deepEqual(m2.system.rois.map(r=>r.name),names);
+  assert.deepEqual(m2.jobs[0].units[3].roiRefs,mj.units[3].roiRefs);
+  // validator: unit.rois remaining is a reasoned error
+  const bad=defaultJob();
+  bad.units[2].rois=[{id:'x',name:'ROI001',shape:'rect',x:0,y:0,width:1,height:1,maskMode:'inside'}];
+  assert.ok(validateJob(bad,{system:defaultSystem(),jobs:[bad]}).errors.some(e=>e.message.includes('ブロック内ROI')));
+  // defaults: ROI001 form, reference only
+  assert.deepEqual(defaultSystem().rois.map(r=>r.name),['ROI001','ROI002']);
+  assert.ok(defaultJob().units.every(u=>u.rois===undefined));
+});
+
+test('preprocess ROI: applies only inside ROI (simulation + engine)',async()=>{
+  const {applyPreprocessGroups}=require('../.test-build/image.js');
+  const im={width:4,height:1,data:new Uint8ClampedArray([10,10,10,255, 20,20,20,255, 30,30,30,255, 40,40,40,255])};
+  const roi={id:'r',name:'ROI001',shape:'rect',x:1,y:0,width:2,height:1,maskMode:'inside'};
+  const out=applyPreprocessGroups(im,[{steps:[{id:'s',type:'invert',params:{}}],rois:[roi]}]);
+  assert.deepEqual([out.data[0],out.data[4],out.data[8],out.data[12]],[10,235,225,40]);
+  const full=applyPreprocessGroups(im,[{steps:[{id:'s',type:'invert',params:{}}]}]);
+  assert.deepEqual([full.data[0],full.data[12]],[245,215]);
+  // engine: preprocess block with roiRefs inverts only inside ROI001;
+  // inspection over ROI002 (full) sees a mix, roiCount output is set
+  const system=defaultSystem();
+  system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[{id:'s',type:'invert',params:{}}]}];
+  system.rois=[
+    {id:'r1',name:'ROI001',shape:'rect',x:0,y:0,width:160,height:240,maskMode:'inside'},
+    {id:'r2',name:'ROI002',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'},
+  ];
+  const job=defaultJob(); job.units=job.units.filter(u=>u.kind!=='wait'&&u.inspectionType!=='blob');
+  job.units[1].roiRefs=['ROI001'];
+  job.units[2].roiRefs=['ROI002'];
+  job.finalJudgementExpression='濃淡検査001.ok';
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  const pre=r.units.find(u=>u.unitName==='前処理001');
+  assert.equal(pre.outputs.roiCount,1);
+  assert.deepEqual(pre.outputs.roiNames,['ROI001']);
+  const gray=r.units.find(u=>u.unitName==='濃淡検査001');
+  // half inverted / half original: mean stays near the uninverted mean,
+  // unlike full-frame invert which would flip it to ~255-mean
+  const base=measureBasic(demoRaster()).mean;
+  assert.ok(Math.abs(gray.outputs.mean-base)<40,'ROI-limited invert mean='+gray.outputs.mean+' base='+base);
+  // validator: roiRefs on capture / non-image blocks is an error; inspection ROI required
+  const bad=defaultJob(); bad.units[0].roiRefs=['ROI001'];
+  assert.ok(validateJob(bad,{system:defaultSystem(),jobs:[bad]}).errors.some(e=>e.message.includes('ROI設定')));
+  const bad2=defaultJob(); bad2.units[2].roiRefs=undefined;
+  assert.ok(validateJob(bad2,{system:defaultSystem(),jobs:[bad2]}).errors.some(e=>e.message.includes('システムROI（roiRefs）が必要です')));
+  const okPre=defaultJob(); okPre.units[1].roiRefs=['ROI001'];
+  assert.equal(validateJob(okPre,{system:defaultSystem(),jobs:[okPre]}).errors.length,0);
+});
+
+test('position-correction ROI: search region passed to NCC probe, orb errors',async()=>{
+  const system=defaultSystem();
+  const job={id:'j',name:'位置補正ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'位置補正001.ok',variables:[],units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:'撮像条件001'},
+    {id:'p',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',roiRefs:['ROI001'],
+     params:{method:'ncc',templateUri:'file:///template.jpg',referenceX:10,referenceY:10},judgement:[]},
+  ]};
+  let seenRois=null;
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
+    inspectNative:async(unit)=>{seenRois=unit.rois;return{score:0.9,x:12,y:14,angle:0,scale:1}},
+  });
+  const r=await engine.run(job.id,true);
+  assert.equal(seenRois[0].name,'ROI001');
+  assert.equal(r.units[1].outputs.roiCount,1);
+  // orb + ROI: reasoned error instead of silently ignoring the ROI
+  job.units[1].params.method='orb';
+  const r2=await engine.run(job.id,true);
+  assert.equal(r2.units[1].judgement,'NG');
+  assert.match(r2.units[1].error,/NCC方式のみ/);
+});
+
+test('mean filter removed: steps migrate to blur, validator errors',()=>{
+  const {migrateMeanFilterSteps}=require('../.test-build/defaults.js');
+  const {PREPROCESS_TYPES}=require('../.test-build/unitCatalog.js');
+  const {validateSystem}=require('../.test-build/validate.js');
+  assert.ok(!PREPROCESS_TYPES.some(t=>t.type==='mean'),'mean must not be offered');
+  const system=defaultSystem();
+  system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[
+    {id:'s1',type:'mean',params:{ksize_x:5,ksize_y:3,borderType:'BORDER_REPLICATE'}},
+    {id:'s2',type:'mean',enabled:false,params:{}},
+    {id:'s3',type:'invert',params:{}},
+  ]}];
+  const job=defaultJob();
+  job.units.push({id:'rp',name:'繰り返し001',kind:'repeat',body:[
+    {id:'ni',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+     roiRefs:['ROI001'],preprocess:[{id:'s4',type:'mean',params:{ksize_x:7}}],params:{},judgement:[]}]});
+  const before=JSON.stringify({system,job});
+  const m=migrateMeanFilterSteps(system,[job]);
+  assert.equal(JSON.stringify({system,job}),before,'inputs must not be mutated (import cancel)');
+  assert.deepEqual(m.system.preprocessDefs[0].steps[0],
+    {id:'s1',type:'blur',params:{ksize_x:5,ksize_y:3,sigma_x:0,sigma_y:0,borderType:'BORDER_REPLICATE'}});
+  assert.deepEqual(m.system.preprocessDefs[0].steps[1],
+    {id:'s2',type:'blur',enabled:false,params:{ksize_x:3,ksize_y:3,sigma_x:0,sigma_y:0,borderType:'BORDER_REFLECT'}});
+  assert.equal(m.system.preprocessDefs[0].steps[2].type,'invert');
+  const nested=m.jobs[0].units.find(u=>u.id==='rp').body[0];
+  assert.equal(nested.preprocess[0].type,'blur');
+  assert.equal(nested.preprocess[0].params.ksize_x,7);
+  // idempotent; migrated system validates clean, unmigrated mean errors with reason
+  const m2=migrateMeanFilterSteps(m.system,m.jobs);
+  assert.deepEqual(m2.system.preprocessDefs,m.system.preprocessDefs);
+  assert.equal(validateSystem(m.system).errors.length,0);
+  assert.ok(validateSystem(system).errors.some(e=>e.message.includes('平均化フィルター（mean）は廃止')));
 });
