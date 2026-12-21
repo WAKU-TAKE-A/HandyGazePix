@@ -1,7 +1,7 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
 import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, geometrySim, measureBasic, profile } from './image';
-import { regionComplement, regionConnection, regionDescriptor, regionDifference, regionIntersection, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
+import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
@@ -172,7 +172,18 @@ export class ExecutionEngine{
   };
   const op=String(unit.params?.operation??'union');
   const connectivity=(String(unit.params?.connectivity??'8')==='4'?4:8) as 4|8;
+  const radius=Math.max(1,Math.round(Number(unit.params?.radius??3)));
   const merge=(list:RunLengthRegion[])=>list.length===1?list[0]:regionUnionAll(list,width,height);
+  const runUnary=(m:RunLengthRegion):RunLengthRegion[]=>{
+    if(op==='complement')return[regionComplement(m)];
+    if(op==='connection')return regionConnection(m,connectivity);
+    if(op==='fill-holes')return[regionFillHoles(m)];
+    if(op==='dilation')return[regionDilation(m,radius)];
+    if(op==='erosion')return[regionErosion(m,radius)];
+    if(op==='opening')return[regionOpening(m,radius)];
+    if(op==='closing')return[regionClosing(m,radius)];
+    throw new Error(`未知のマスク演算です: ${op}`);
+  };
   let outRegions:RunLengthRegion[];
   if(unit.maskInput1||unit.maskInput2){
     const in1=unit.maskInput1?await resolveMaskRef(unit.maskInput1):[];
@@ -187,13 +198,10 @@ export class ExecutionEngine{
       const all=[...in1,...in2];
       if(!all.length)throw new Error('マスク演算の入力（maskInput1 / maskInput2）が未設定です');
       outRegions=[merge(all)];
-    }else if(op==='complement'){
-      if(!in1.length)throw new Error('反転演算には第1入力（maskInput1）が必要です');
-      outRegions=[regionComplement(merge(in1))];
-    }else if(op==='connection'){
-      if(!in1.length)throw new Error('分割演算には第1入力（maskInput1）が必要です');
-      outRegions=regionConnection(merge(in1),connectivity);
-    }else throw new Error(`未知のマスク演算です: ${op}`);
+    }else{
+      if(!in1.length)throw new Error(`マスク演算（${op}）には第1入力（maskInput1）が必要です`);
+      outRegions=runUnary(merge(in1));
+    }
   }else{
     const inputs:RunLengthRegion[]=[];
     const pushRegion=(r:RunLengthRegion)=>{inputs.push(applyCorrection(r))};
@@ -220,9 +228,7 @@ export class ExecutionEngine{
     if(op==='union')outRegions=[merged()];
     else if(op==='intersection')outRegions=[inputs.slice(1).reduce((a,b)=>regionIntersection(a,b),inputs[0])];
     else if(op==='difference')outRegions=[inputs.length>=2?inputs.slice(1).reduce((a,b)=>regionDifference(a,b),inputs[0]):inputs[0]];
-    else if(op==='complement')outRegions=[regionComplement(merged())];
-    else if(op==='connection')outRegions=regionConnection(merged(),connectivity);
-    else throw new Error(`未知のマスク演算です: ${op}`);
+    else outRegions=runUnary(merged());
   }
   ctx.regionsByBlock.set(unit.name,outRegions);
   let files:string[]=outRegions.map(()=>'');

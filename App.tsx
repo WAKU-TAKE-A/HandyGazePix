@@ -28,7 +28,7 @@ import { addAdbRequestListener, copyFile, getExternalFilesDir, isAdbEnabled, res
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
-  {label:'前処理',make:()=>({id:uid('unit'),name:'前処理',kind:'preprocess',preprocess:[]})},
+  {label:'前処理',make:()=>({id:uid('unit'),name:'前処理',kind:'preprocess',preprocessRefName:''})},
   {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[{output:'mean',min:20,max:240}]})},
   {label:'エリア＋色',make:()=>({id:uid('unit'),name:'エリア色検査',kind:'inspection',inspectionType:'area-color',params:{}})},
   {label:'エリア抽出',make:()=>({id:uid('unit'),name:'エリア抽出',kind:'inspection',inspectionType:'area',params:{threshold:128},judgement:[{output:'area',min:1}]})},
@@ -42,8 +42,9 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'位置補正',make:()=>({id:uid('unit'),name:'位置補正',kind:'position-correction',params:{method:'orb'}})},
   {label:'マスク演算',make:()=>({id:uid('unit'),name:'マスク演算',kind:'mask-op',params:{operation:'union',connectivity:'8'}})},
   {label:'AND/OR判定',make:()=>({id:uid('unit'),name:'AND判定',kind:'logic',targetBlockNames:[],params:{operation:'and'}})},
+  {label:'最小矩形・円（内接/外接）',make:()=>({id:uid('unit'),name:'最小矩形円',kind:'inspection',inspectionType:'geometry',params:{shape:'bounding-rect',target:'largest',thresholdMode:'auto',foreground:'dark',edgeMode:'none',minArea:10},judgement:[{output:'count',min:1}]})},
   {label:'アナログメーター',make:()=>({id:uid('unit'),name:'アナログメーター',kind:'inspection',inspectionType:'analog-meter',params:{},judgement:[]})},
-  {label:'セグメンテーション',make:()=>({id:uid('unit'),name:'セグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:''},judgement:[]})},
+  {label:'物体検出（ML Kit）',make:()=>({id:uid('unit'),name:'物体検出',kind:'inspection',inspectionType:'object-mlkit',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'姿勢検出',make:()=>({id:uid('unit'),name:'姿勢検出',kind:'inspection',inspectionType:'pose-mlkit',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'顔検出',make:()=>({id:uid('unit'),name:'顔検出',kind:'inspection',inspectionType:'face',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'ONNX物体検出',make:()=>({id:uid('unit'),name:'ONNX物体検出',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{modelUri:''}})},
@@ -236,6 +237,18 @@ function AppInner(){
               }else if(pkg.kind==='system'){
                 const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+              }else if(pkg.kind==='units'){
+                if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
+                const targetJob=cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
+                if(!targetJob)throw new Error('追加先ジョブがありません');
+                const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
+                const mergedJob:Job={...targetJob,units:[...targetJob.units,...appended]};
+                let migrated=migrateInlinePreprocess(cur.system,cur.jobs.map(j=>j.id===targetJob.id?mergedJob:j));
+                migrated=migrateInlineRois(migrated.system,migrated.jobs);
+                migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                candidateSystem=migrated.system;candidateJobs=migrated.jobs;
+                importedJob=migrated.jobs.find(j=>j.id===targetJob.id);
+                pkg.payload=importedJob?.units.slice(targetJob.units.length)??appended;
               }
               const val=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
               if(val.errors.length){
@@ -372,6 +385,33 @@ function AppInner(){
       }else if(pkg.kind==='system'){
         const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,jobs);return[m.system,m.jobs] as const})());
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+      }else if(pkg.kind==='units'){
+        if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
+        const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
+        const existingNames=new Set(collectUnits(job.units).map(u=>u.name));
+        const renameMap=new Map<string,string>();
+        const dedup=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>{
+          let name=u.name;
+          if(existingNames.has(name)){let n=2;while(existingNames.has(`${u.name}_${n}`))n++;name=`${u.name}_${n}`;renameMap.set(u.name,name)}
+          existingNames.add(name);
+          return {...u,name,body:u.body?dedup(u.body):u.body,cases:u.cases?.map(c=>({...c,units:dedup(c.units)}))};
+        });
+        const cleanUnits=dedup(appended);
+        const fixRefs=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({
+          ...u,
+          captureBlockName:u.captureBlockName&&renameMap.has(u.captureBlockName)?renameMap.get(u.captureBlockName):u.captureBlockName,
+          roiBlockName:u.roiBlockName&&renameMap.has(u.roiBlockName)?renameMap.get(u.roiBlockName):u.roiBlockName,
+          maskInput1:u.maskInput1&&renameMap.has(u.maskInput1)?renameMap.get(u.maskInput1):u.maskInput1,
+          maskInput2:u.maskInput2&&renameMap.has(u.maskInput2)?renameMap.get(u.maskInput2):u.maskInput2,
+          body:u.body?fixRefs(u.body):u.body,
+          cases:u.cases?.map(c=>({...c,units:fixRefs(c.units)})),
+        }));
+        const mergedJob:Job={...job,units:[...job.units,...fixRefs(cleanUnits)]};
+        let migrated=migrateInlinePreprocess(system,jobs.map(j=>j.id===job.id?mergedJob:j));
+        migrated=migrateInlineRois(migrated.system,migrated.jobs);
+        migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs.find(j=>j.id===job.id);
+        pkg.payload=importedJob?.units.slice(job.units.length)??cleanUnits;
       }
       const result=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
@@ -385,8 +425,11 @@ function AppInner(){
         }else if(pkg.kind==='system'){
           setSystem(candidateSystem);setJobs(candidateJobs);
           Alert.alert('インポート完了','システム定義を置き換えました');
+        }else if(pkg.kind==='units'&&importedJob){
+          setSystem(candidateSystem);setJobs(candidateJobs);setJobId(importedJob.id);
+          Alert.alert('インポート完了',`ジョブ「${importedJob.name}」にユニットを追加しました`);
         }else{
-          Alert.alert('インポート','unitsパッケージの取り込みは未対応です');
+          Alert.alert('インポート','未対応のパッケージ種別です');
         }
       };
       if(notes.length)Alert.alert('警告があります',notes.join('\n'),[{text:'やめる',style:'cancel'},{text:'取り込む',onPress:doImport}]);

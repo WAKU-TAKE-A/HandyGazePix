@@ -683,7 +683,7 @@ export async function inspectWithOpenCV(
     const direction = unit.params?.direction === 'y' ? 'y' : 'x';
     const reduced = cv.createObject('mat', 0, 0, CV_8UC1);
     // dim 0: reduce to single row (per-column mean); dim 1: single column.
-    cv.invoke('reduce', grayMat, reduced, direction === 'x' ? 0 : 1, 1); // REDUCE_AVG = 1
+    cv.invoke('reduce', grayMat, reduced, direction === 'x' ? 0 : 1, 1, -1); // REDUCE_AVG = 1, dtype = same
     const buf = cv.matToBuffer(reduced, 'uint8');
     const raw = Array.from(buf.buffer as Uint8Array);
     const smoothingWidth = Math.max(1, Math.round(Number(unit.params?.smoothingWidth ?? 1)));
@@ -816,7 +816,7 @@ async function inspectAnalogMeter(
     cv.createObject('rect', innerPx, 0, Math.max(1, Math.round(radius) - innerPx), rows),
   );
   const reduced = cv.createObject('mat', 0, 0, CV_8UC1);
-  cv.invoke('reduce', band, reduced, 1, 1); // per-row (per-angle) mean
+  cv.invoke('reduce', band, reduced, 1, 1, -1); // per-row (per-angle) mean, dtype = same
   const profileBuf = cv.matToBuffer(reduced, 'uint8').buffer as Uint8Array;
 
   // 1-D angular profile over the sweep range, in sweep order.

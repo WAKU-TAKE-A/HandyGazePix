@@ -817,3 +817,82 @@ export function regionTransform(
   }
   return makeRegion(outWidth, outHeight, triples);
 }
+
+/** Fill interior background holes (4-connected background components that do
+ * not touch the image border). */
+export function regionFillHoles(region: RunLengthRegion): RunLengthRegion {
+  if (!region.runs.length || region.width <= 2 || region.height <= 2) return region;
+  const { width, height } = region;
+  const comp = regionComplement(region);
+  const bgParts = regionConnection(comp, 4);
+  const holes: RunLengthRegion[] = [];
+  for (const part of bgParts) {
+    let touchesBorder = false;
+    for (let i = 0; i < part.runs.length; i += 3) {
+      const y = part.runs[i];
+      const x0 = part.runs[i + 1];
+      const x1 = part.runs[i + 2];
+      if (y === 0 || y === height - 1 || x0 === 0 || x1 === width) {
+        touchesBorder = true;
+        break;
+      }
+    }
+    if (!touchesBorder) holes.push(part);
+  }
+  if (!holes.length) return region;
+  return regionUnionAll([region, ...holes], width, height);
+}
+
+/** Morphological dilation with a square structuring element of half-size
+ * `radius` (kernel side = 2*radius + 1). */
+export function regionDilation(region: RunLengthRegion, radius: number): RunLengthRegion {
+  const r = Math.max(0, Math.round(radius));
+  if (r === 0 || !region.runs.length) return region;
+  const { width, height, runs } = region;
+  const byRow = new Map<number, number[]>();
+  for (let i = 0; i < runs.length; i += 3) {
+    const y = runs[i];
+    const ex0 = Math.max(0, runs[i + 1] - r);
+    const ex1 = Math.min(width, runs[i + 2] + r);
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(height - 1, y + r);
+    for (let ny = y0; ny <= y1; ny++) {
+      let arr = byRow.get(ny);
+      if (!arr) { arr = []; byRow.set(ny, arr); }
+      arr.push(ex0, ex1);
+    }
+  }
+  const ys = [...byRow.keys()].sort((a, b) => a - b);
+  const triples: number[] = [];
+  for (const y of ys) {
+    const arr = byRow.get(y)!;
+    const intervals: [number, number][] = [];
+    for (let i = 0; i < arr.length; i += 2) intervals.push([arr[i], arr[i + 1]]);
+    intervals.sort((a, b) => a[0] - b[0]);
+    let cur0 = intervals[0][0];
+    let cur1 = intervals[0][1];
+    for (let i = 1; i < intervals.length; i++) {
+      const [a, b] = intervals[i];
+      if (a <= cur1) { if (b > cur1) cur1 = b; }
+      else { triples.push(y, cur0, cur1); cur0 = a; cur1 = b; }
+    }
+    triples.push(y, cur0, cur1);
+  }
+  return makeRegion(width, height, triples);
+}
+
+/** Morphological erosion with a square structuring element of half-size
+ * `radius` (matches border-replicated complement duality). */
+export function regionErosion(region: RunLengthRegion, radius: number): RunLengthRegion {
+  const r = Math.max(0, Math.round(radius));
+  if (r === 0 || !region.runs.length) return region;
+  return regionComplement(regionDilation(regionComplement(region), r));
+}
+
+export function regionOpening(region: RunLengthRegion, radius: number): RunLengthRegion {
+  return regionDilation(regionErosion(region, radius), radius);
+}
+
+export function regionClosing(region: RunLengthRegion, radius: number): RunLengthRegion {
+  return regionErosion(regionDilation(region, radius), radius);
+}

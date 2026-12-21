@@ -344,6 +344,24 @@ test('mask-op explicit maskInput1/maskInput2 including order-sensitive differenc
   assert.equal(res.units.find(x=>x.unitName==='dab').outputs.area,50);
   assert.equal(res.units.find(x=>x.unitName==='dba').outputs.area,100);
 });
+test('mask-op morphology and fill-holes operations',async()=>{
+  const {regionStats:rStats,regionFromMask:rFromMask,regionFillHoles:rFill,regionDilation:rDil,regionErosion:rEro,regionOpening:rOpen,regionClosing:rClose}=require('../.test-build/region.js');
+  // 20x20 mask: 10x10 solid square [5..15, 5..15) with a 2x2 hole at [9..11, 9..11) + 1px noise at (2,2)
+  const w=20,h=20,buf=new Uint8Array(w*h);
+  for(let y=5;y<15;y++)for(let x=5;x<15;x++)buf[y*w+x]=255;
+  for(let y=9;y<11;y++)for(let x=9;x<11;x++)buf[y*w+x]=0;
+  buf[2*w+2]=255;
+  const reg=rFromMask(buf,w,h,0,0,w,h);
+  assert.equal(rStats(reg).area,97);
+  assert.equal(rStats(rFill(reg)).area,101);
+  assert.equal(rStats(rClose(reg,1)).area,101);
+  const opened=rOpen(reg,1);
+  assert.equal(rStats(opened).area,96);
+  const dil=rDil(rFill(reg),1);
+  assert.ok(rStats(dil).area>101);
+  const ero=rEro(rFill(reg),1);
+  assert.ok(rStats(ero).area<100);
+});
 test('expression array slices and aggregates',()=>{
   const e=new ExpressionEvaluator(n=>({'検査.widths':[10,20,30,40],'検査.rois':[{width:5},{width:15}]})[n]);
   assert.equal(e.evaluate('検査.widths[0] = 10'),true);
