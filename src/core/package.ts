@@ -6,8 +6,9 @@ import { formatLocalIso } from './debugLog';
 // - v1 -> v2: preprocess unified into preprocess blocks (inspection-side
 //   preprocess moved to a new block), capture-condition preprocess removed,
 //   image sources gained snapshot/auth/folder fields (all optional).
-//   Migration is one-way and applied on load/import by migrateLegacyNames
-//   in defaults.ts; unknown future versions are rejected by the validator.
+//   Migration is one-way and applied on load/import by migrateLegacyNames /
+//   migrateInlineRois in defaults.ts (inline unit.rois -> system ROIs +
+//   roiRefs, gROI001 -> ROI001); unknown future versions are rejected.
 // - Exports always write the current version. Credentials are never
 //   exported: only credentialRef (a SecureStore key name) travels.
 export const SCHEMA_VERSION = 2;

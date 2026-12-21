@@ -45,7 +45,7 @@
       "kind": "preprocess",
       "label": "前処理",
       "implemented": "js",
-      "note": "captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。",
+      "note": "captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。",
       "params": [],
       "outputs": [
         {
@@ -59,6 +59,16 @@
           "label": "高さ",
           "type": "integer",
           "unit": "px"
+        },
+        {
+          "key": "roiCount",
+          "label": "ROI数",
+          "type": "integer"
+        },
+        {
+          "key": "roiNames",
+          "label": "ROI名一覧",
+          "type": "array"
         }
       ]
     },
@@ -66,7 +76,7 @@
       "kind": "position-correction",
       "label": "位置補正",
       "implemented": "native",
-      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。",
+      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。",
       "params": [
         {
           "key": "method",
@@ -188,6 +198,16 @@
           "label": "基準点Y（実画像）",
           "type": "number",
           "unit": "px"
+        },
+        {
+          "key": "roiCount",
+          "label": "ROI数",
+          "type": "integer"
+        },
+        {
+          "key": "roiNames",
+          "label": "ROI名一覧",
+          "type": "array"
         }
       ]
     },
@@ -716,10 +736,110 @@
     },
     {
       "kind": "inspection",
+      "inspectionType": "area",
+      "label": "エリア抽出",
+      "implemented": "native",
+      "note": "しきい値で抽出した領域全体を、離れていても1つのregion（union状態、RetRoi[0]）として出力し、面積も出す。regionはランレングスでファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。minArea未満の成分はunion前に除く。抽出なしでも面積0のregionを1つ出す。エリア＋色（area-color）は抽出ではなく濃淡・色の平均測定で別物。",
+      "params": [
+        {
+          "key": "threshold",
+          "label": "2値化しきい値",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 255,
+          "default": 128
+        },
+        {
+          "key": "invert",
+          "label": "暗部抽出",
+          "type": "boolean",
+          "effect": "processing",
+          "default": true,
+          "description": "true: しきい値以下を抽出、false: しきい値超を抽出"
+        },
+        {
+          "key": "minArea",
+          "label": "最小成分面積",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "default": 1,
+          "unit": "px",
+          "description": "この面積未満の連結成分はunion前に除く"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "area",
+          "label": "抽出面積",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "count",
+          "label": "連結成分の数",
+          "type": "integer"
+        },
+        {
+          "key": "centroidX",
+          "label": "重心X",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "centroidY",
+          "label": "重心Y",
+          "type": "number",
+          "unit": "px"
+        },
+        {
+          "key": "x",
+          "label": "外接矩形左上X",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "y",
+          "label": "外接矩形左上Y",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "width",
+          "label": "外接矩形幅",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "外接矩形高さ",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "meanGray",
+          "label": "抽出領域の平均濃淡",
+          "type": "number"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region RetRoi[0]（ファイル参照＋要約）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
+          "type": "array"
+        }
+      ]
+    },
+    {
+      "kind": "inspection",
       "inspectionType": "blob",
       "label": "ブロブ",
       "implemented": "native",
-      "note": "connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。",
+      "note": "2値化（OpenCV）したマスクをランレングス化し、8連結の連結成分（connection）を各ブロブのregionとして出力する（RetRoi[0]…、面積順）。regionはファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。perimeterは露出辺長、angleは2次モーメント、holesは背景成分、meanGrayはregion内平均。面積は画素数。",
       "params": [
         {
           "key": "threshold",
@@ -770,6 +890,11 @@
           "unit": "px"
         },
         {
+          "key": "areas",
+          "label": "ブロブ面積一覧（面積順）",
+          "type": "array"
+        },
+        {
           "key": "centroidX",
           "label": "重心X",
           "type": "number",
@@ -784,6 +909,16 @@
         {
           "key": "blobs",
           "label": "ブロブ一覧",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧 RetRoi[i]（ファイル参照＋要約）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
           "type": "array"
         }
       ]
@@ -2035,6 +2170,63 @@
   ],
   "x-preprocessTypes": [
     {
+      "type": "grayscale",
+      "label": "グレースケール化",
+      "params": [
+        {
+          "key": "method",
+          "label": "method",
+          "type": "enum",
+          "options": [
+            "mean",
+            "weighted",
+            "R",
+            "G",
+            "B",
+            "H",
+            "S",
+            "V",
+            "R-G",
+            "G-B",
+            "B-R"
+          ],
+          "effect": "processing",
+          "default": "mean",
+          "description": "mean=単純平均, weighted=加重平均, R/G/B/H/S/V=チャンネル抽出, R-G等=チャンネル差分"
+        },
+        {
+          "key": "offset",
+          "label": "offset（差分用）",
+          "type": "number",
+          "effect": "processing",
+          "min": -255,
+          "max": 255,
+          "default": 128
+        }
+      ]
+    },
+    {
+      "type": "channel-extract",
+      "label": "チャンネル抽出（RGB/HSV）",
+      "params": [
+        {
+          "key": "channel",
+          "label": "channel",
+          "type": "enum",
+          "options": [
+            "R",
+            "G",
+            "B",
+            "H",
+            "S",
+            "V"
+          ],
+          "effect": "processing",
+          "default": "R"
+        }
+      ]
+    },
+    {
       "type": "blur",
       "label": "ぼかし",
       "params": [
@@ -2196,32 +2388,23 @@
       ]
     },
     {
-      "type": "adaptive-threshold",
-      "label": "適応的2値化",
+      "type": "auto-threshold",
+      "label": "自動2値化",
       "params": [
         {
-          "key": "maxValue",
-          "label": "maxValue",
-          "type": "number",
-          "effect": "processing",
-          "min": 1,
-          "max": 255,
-          "default": 255
-        },
-        {
-          "key": "adaptiveMethod",
-          "label": "adaptiveMethod",
+          "key": "method",
+          "label": "method",
           "type": "enum",
           "options": [
-            "ADAPTIVE_THRESH_MEAN_C",
-            "ADAPTIVE_THRESH_GAUSSIAN_C"
+            "OTSU",
+            "TRIANGLE"
           ],
           "effect": "processing",
-          "default": "ADAPTIVE_THRESH_MEAN_C"
+          "default": "OTSU"
         },
         {
-          "key": "thresholdType",
-          "label": "thresholdType",
+          "key": "type",
+          "label": "type",
           "type": "enum",
           "options": [
             "THRESH_BINARY",
@@ -2231,21 +2414,13 @@
           "default": "THRESH_BINARY"
         },
         {
-          "key": "blockSize",
-          "label": "blockSize",
-          "type": "integer",
-          "effect": "processing",
-          "min": 3,
-          "max": 255,
-          "default": 5,
-          "description": "奇数。偶数指定時は+1する"
-        },
-        {
-          "key": "constSubtractedFromMean",
-          "label": "constSubtractedFromMean",
+          "key": "maxval",
+          "label": "maxval",
           "type": "number",
           "effect": "processing",
-          "default": 10
+          "min": 0,
+          "max": 255,
+          "default": 255
         }
       ]
     },
@@ -2610,8 +2785,14 @@
             "polygon",
             "annulus",
             "free",
-            "line"
-          ]
+            "line",
+            "region"
+          ],
+          "description": "region=ランレングスregion（ランレングス表現のROI）。実体はファイルに保存し、regionFileで参照する。円・矩形等のシステムROIはJSON管理。"
+        },
+        "regionFile": {
+          "type": "string",
+          "description": "shape=regionのとき必須。保存済みランレングスregionファイル（hgp-region-v1）への参照。ラン実体はJSONに書かない。"
         },
         "x": {
           "type": "number"
@@ -2700,10 +2881,12 @@
         },
         "type": {
           "enum": [
+            "grayscale",
+            "channel-extract",
             "blur",
             "smoothed-difference",
             "threshold",
-            "adaptive-threshold",
+            "auto-threshold",
             "invert",
             "contrast",
             "edge",
@@ -2715,6 +2898,10 @@
             "max-filter",
             "bilateral"
           ]
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "省略時は有効。falseのステップは実行・プレビュー・シミュレーションで飛ばす。"
         },
         "params": {
           "type": "object",
@@ -2732,8 +2919,8 @@
       "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。",
       "properties": {
         "roi": {
-          "$ref": "#/$defs/name",
-          "description": "対象ROI名。複数ROIではROIごとに別々の判定を持つ。"
+          "type": "string",
+          "description": "対象ROI名（roiRefsで参照したシステムROI名、またはroiBlockName経由のRetRoi[i]）。複数ROIではROIごとに別々の判定を持つ。"
         },
         "output": {
           "type": "string"
@@ -2965,6 +3152,7 @@
           "enum": [
             "gray",
             "area-color",
+            "area",
             "blob",
             "geometry",
             "profile",
@@ -3013,18 +3201,19 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/roi"
-          }
+          },
+          "description": "廃止。旧形式のブロック内ROIで、読み込み・インポート時にシステムROIへ移行されroiRefs参照に付け替えられる。新規作成では書かない（検証器がエラーにする）。"
         },
         "roiBlockName": {
           "$ref": "#/$defs/name",
-          "description": "ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う。"
+          "description": "ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円のみ）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正ブロック）。全regionが対象で、個別選択は未対応。"
         },
         "roiRefs": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/name"
           },
-          "description": "システム共通ROIへの名前参照。参照先を直すと全ユニットに効く。個別設定はroisに実体を持つ。"
+          "description": "システムROIへの名前参照（初期名ROI001形式）。編集はROIタブのみで、ジョブのブロックでは選択（参照）だけ。参照先を直すと全ジョブに効く。検査ブロックは必須でROI内を計測、前処理ブロックは任意でROI内だけに適用（未設定は全画面、複数指定時は順に適用）、位置補正ブロックは任意で探索範囲（未設定は全画面）。撮像・非画像ブロックでは使えない（検証器がエラー）。"
         },
         "masterImageId": {
           "type": "string"
@@ -3037,7 +3226,12 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/preprocessStep"
-          }
+          },
+          "description": "廃止。旧形式のブロック内ステップで、読み込み・インポート時にシステム前処理定義へ移行される。新規作成では書かない。"
+        },
+        "preprocessRefName": {
+          "$ref": "#/$defs/name",
+          "description": "システム前処理定義への名前参照（前処理ブロックのみ）。参照先を直すと全ジョブに効く。"
         },
         "params": {
           "type": "object",
@@ -3165,8 +3359,36 @@
         },
         "rois": {
           "type": "array",
+          "description": "システムROI定義（システムブロック、初期名ROI001形式）。ジョブのブロックがroiRefsで名前参照する。編集はROIタブのみ。",
           "items": {
             "$ref": "#/$defs/roi"
+          }
+        },
+        "preprocessDefs": {
+          "type": "array",
+          "description": "システム前処理定義（システムブロック）。ジョブの前処理ブロックがpreprocessRefNameで名前参照する。",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "steps"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "$ref": "#/$defs/name"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/preprocessStep"
+                }
+              }
+            },
+            "additionalProperties": true
           }
         },
         "masterImages": {

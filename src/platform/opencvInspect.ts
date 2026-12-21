@@ -1,5 +1,7 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
+import { regionConnection, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnionAll } from '../core/region';
+import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
 
 // Image inspection runs in OpenCV (native), not in JS pixel loops.
@@ -29,8 +31,6 @@ const oddKsize = (v: unknown, fallback: number) => {
   const k = Math.max(1, Math.round(Number(v ?? fallback)));
   return k % 2 === 0 ? k + 1 : k;
 };
-const ADAPTIVE_THRESH_MEAN = 0;
-const ADAPTIVE_THRESH_GAUSSIAN = 1;
 const MORPH_OPERATIONS: Record<string, number> = {
   MORPH_ERODE: 0, MORPH_DILATE: 1, MORPH_OPEN: 2, MORPH_CLOSE: 3,
   MORPH_GRADIENT: 4, MORPH_TOPHAT: 5, MORPH_BLACKHAT: 6,
@@ -40,6 +40,7 @@ const RETR_CCOMP = 2;
 const CHAIN_APPROX_SIMPLE = 2;
 const CV_8UC1 = 0;
 const CV_8UC3 = 16;
+const CV_64FC1 = 6; // integral image sum type (values exceed int32 on full frames)
 
 let cachedBase64: { uri: string; data: string } | null = null;
 
@@ -52,6 +53,30 @@ async function frameBase64(uri: string): Promise<string> {
 }
 
 function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: number, offsetY: number): any {
+  if (roi.shape === 'region' && roi.region) {
+    // Produced region ROI: fill its runs directly (data, not pixel tests).
+    const buf = new Uint8Array(width * height);
+    const runs = roi.region.runs;
+    for (let i = 0; i < runs.length; i += 3) {
+      const y = runs[i] - offsetY;
+      if (y < 0 || y >= height) continue;
+      const x0 = Math.max(0, runs[i + 1] - offsetX);
+      const x1 = Math.min(width, runs[i + 2] - offsetX);
+      if (x1 > x0) buf.fill(roi.maskMode === 'outside' ? 0 : 255, y * width + x0, y * width + x1);
+    }
+    if (roi.maskMode === 'outside') {
+      // Start from all-255: redo as complement.
+      buf.fill(255);
+      for (let i = 0; i < runs.length; i += 3) {
+        const y = runs[i] - offsetY;
+        if (y < 0 || y >= height) continue;
+        const x0 = Math.max(0, runs[i + 1] - offsetX);
+        const x1 = Math.min(width, runs[i + 2] - offsetX);
+        if (x1 > x0) buf.fill(0, y * width + x0, y * width + x1);
+      }
+    }
+    return cv.bufferToMat('uint8', height, width, 1, buf);
+  }
   const buf = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -65,7 +90,7 @@ const SUPPORTED_PREPROCESS = new Set([
   'blur',
   'median',
   'threshold',
-  'adaptive-threshold',
+  'auto-threshold',
   'invert',
   'contrast',
   'edge',
@@ -76,10 +101,31 @@ const SUPPORTED_PREPROCESS = new Set([
   'range-threshold',
   'min-filter',
   'max-filter',
+  'grayscale',
+  'channel-extract',
 ]);
 
 // Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
 // Difference modes carry a 128 offset so sign survives in uint8.
+function toGray(cv: any, mat: any): any {
+  const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+  try { cv.invoke('cvtColor', mat, dst, COLOR_BGR2GRAY); return dst; }
+  catch { return mat; } // already single-channel
+}
+function meanGray(cv: any, mat: any): any {
+  try {
+    const parts = [0, 1, 2].map((idx) => {
+      const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('extractChannel', mat, dst, idx);
+      return dst;
+    });
+    const tmp = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('addWeighted', parts[0], 1 / 3, parts[1], 1 / 3, 0, tmp);
+    const dst = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('addWeighted', tmp, 1, parts[2], 1 / 3, 0, dst);
+    return dst;
+  } catch { return mat; } // already single-channel
+}
 function monoConvert(cv: any, mat: any, mode: string): any {
   const channel = (idx: number) => {
     const dst = cv.createObject('mat', 0, 0, CV_8UC1);
@@ -103,17 +149,14 @@ function monoConvert(cv: any, mat: any, mode: string): any {
       cv.invoke('addWeighted', channel(2), 2 / 3, channel(1), -1 / 3, 85, dst);
       return dst;
     }
-    default: {
-      const dst = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('cvtColor', mat, dst, COLOR_BGR2GRAY);
-      return dst;
-    }
+    default: return meanGray(cv, mat);
   }
 }
 
 function applySteps(cv: any, matIn: any, steps: any[]): any {
   let mat = matIn;
   for (const step of steps ?? []) {
+    if (step.enabled === false) continue;
     const p = step.params ?? {};
     const dst = cv.createObject('mat', 0, 0, CV_8UC3);
     switch (step.type) {
@@ -128,7 +171,8 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'median': {
-        cv.invoke('medianBlur', mat, dst, oddKsize(p.ksize, 3));
+        const k = oddKsize(p.ksize, 3);
+        cv.invoke('medianBlur', k > 5 ? meanGray(cv, mat) : mat, dst, k);
         break;
       }
       case 'morphology': {
@@ -152,18 +196,15 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'threshold':
-      case 'adaptive-threshold': {
-        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+      case 'auto-threshold': {
+        const gray = meanGray(cv, mat);
         if (step.type === 'threshold') {
           const tType = THRESH_TYPES[String(p.type ?? 'THRESH_BINARY')] ?? THRESH_BINARY;
           cv.invoke('threshold', gray, dst, Number(p.thresh ?? 125), Number(p.maxval ?? 255), tType);
         } else {
-          const blockSizeRaw = Math.max(3, Math.round(Number(p.blockSize ?? 5)));
-          const blockSize = blockSizeRaw % 2 === 0 ? blockSizeRaw + 1 : blockSizeRaw;
-          const method = String(p.adaptiveMethod ?? 'ADAPTIVE_THRESH_MEAN_C') === 'ADAPTIVE_THRESH_GAUSSIAN_C' ? ADAPTIVE_THRESH_GAUSSIAN : ADAPTIVE_THRESH_MEAN;
-          const tType = String(p.thresholdType ?? 'THRESH_BINARY') === 'THRESH_BINARY_INV' ? THRESH_BINARY_INV : THRESH_BINARY;
-          cv.invoke('adaptiveThreshold', gray, dst, Number(p.maxValue ?? 255), method, tType, blockSize, Number(p.constSubtractedFromMean ?? 10));
+          const base = String(p.type ?? 'THRESH_BINARY') === 'THRESH_BINARY_INV' ? THRESH_BINARY_INV : THRESH_BINARY;
+          const auto = String(p.method ?? 'OTSU') === 'TRIANGLE' ? 16 : 8; // THRESH_TRIANGLE / THRESH_OTSU
+          cv.invoke('threshold', gray, dst, 0, Number(p.maxval ?? 255), base + auto);
         }
         break;
       }
@@ -174,8 +215,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         cv.invoke('convertScaleAbs', mat, dst, Number(p.factor ?? 1.2), Number(p.beta ?? 0));
         break;
       case 'edge': {
-        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        const gray = meanGray(cv, mat);
         cv.invoke('Canny', gray, dst, Number(p.threshold1 ?? 0), Number(p.threshold2 ?? 0));
         break;
       }
@@ -192,7 +232,8 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         // Hue-centred extraction in HSV. hue is degrees 0-360,
         // hueTolerance is the half-width in degrees (default 15).
         const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
-        cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV);
+        try { cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV); }
+        catch { throw new Error('色抽出にはカラー画像が必要です（グレースケール入力）'); }
         const hueDeg = ((Number(p.hue ?? 0) % 360) + 360) % 360;
         const tolDeg = Math.max(1, Number(p.hueTolerance ?? 15));
         const satMin = Number(p.saturationMin ?? 50);
@@ -227,8 +268,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         break;
       }
       case 'range-threshold': {
-        const gray = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('cvtColor', mat, gray, COLOR_BGR2GRAY);
+        const gray = meanGray(cv, mat);
         const mask = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('inRange', gray, cv.createObject('scalar', Number(p.min ?? 0)), cv.createObject('scalar', Number(p.max ?? 128)), mask);
         const outside = cv.createObject('mat', 0, 0, CV_8UC1);
@@ -246,6 +286,49 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         cv.invoke(step.type === 'min-filter' ? 'erode' : 'dilate', mat, dst, kernel, cv.createObject('point', -1, -1), iterations);
         break;
       }
+      case 'grayscale': {
+        const method = String(p.method ?? 'mean');
+        let gray: any;
+        if (method === 'mean') gray = meanGray(cv, mat);
+        else if (method === 'weighted') gray = toGray(cv, mat);
+        else if (['R', 'G', 'B', 'H', 'S', 'V'].includes(method)) {
+          let src = mat; let idx = method === 'R' ? 2 : method === 'G' ? 1 : 0;
+          if (['H', 'S', 'V'].includes(method)) {
+            const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
+            try { cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV); }
+            catch { throw new Error('HSV抽出にはカラー画像が必要です（グレースケール入力）'); }
+            src = hsv; idx = method === 'H' ? 0 : method === 'S' ? 1 : 2;
+          }
+          gray = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('extractChannel', src, gray, idx);
+        } else {
+          const pairs: Record<string, [number, number]> = { 'R-G': [2, 1], 'G-B': [1, 0], 'B-R': [0, 2] };
+          const [a, b] = pairs[method] ?? [2, 1];
+          const ca = cv.createObject('mat', 0, 0, CV_8UC1);
+          const cb = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('extractChannel', mat, ca, a);
+          cv.invoke('extractChannel', mat, cb, b);
+          gray = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('addWeighted', ca, 1, cb, -1, Number(p.offset ?? 128), gray);
+        }
+        cv.invoke('copyTo', gray, dst, gray);
+        break;
+      }
+      case 'channel-extract': {
+        const ch = String(p.channel ?? 'R');
+        let src = mat;
+        let idx = 2;
+        if (ch === 'R') idx = 2; else if (ch === 'G') idx = 1; else if (ch === 'B') idx = 0;
+        else {
+          const hsv = cv.createObject('mat', 0, 0, CV_8UC3);
+          try { cv.invoke('cvtColor', mat, hsv, COLOR_BGR2HSV); }
+          catch { throw new Error('HSV抽出にはカラー画像が必要です（グレースケール入力）'); }
+          src = hsv;
+          idx = ch === 'H' ? 0 : ch === 'S' ? 1 : 2;
+        }
+        cv.invoke('extractChannel', src, dst, idx);
+        break;
+      }
       default:
         throw new Error(`未対応の前処理です: ${step.type}`);
     }
@@ -255,15 +338,64 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
   return mat;
 }
 
+
+function buildRoiMask(cv: any, width: number, height: number, roi: Roi): any {
+  if (roi.shape === 'rect' && roi.maskMode === 'inside') {
+    const buf = new Uint8Array(width * height);
+    const x0 = Math.max(0, Math.floor(roi.x)), x1 = Math.min(width, Math.ceil(roi.x + roi.width));
+    const y0 = Math.max(0, Math.floor(roi.y)), y1 = Math.min(height, Math.ceil(roi.y + roi.height));
+    for (let y = y0; y < y1; y++) buf.fill(255, y * width + x0, y * width + x1);
+    return cv.bufferToMat('uint8', height, width, 1, buf);
+  }
+  return buildMask(cv, width, height, roi, 0, 0);
+}
+
+/** Apply preprocess groups on the full frame. A group with ROIs applies its
+ * steps only inside each ROI (steps run on the ROI bounding crop, so global
+ * steps see the ROI only; outside pixels stay original). A group without
+ * ROIs applies to the full frame. Mirrors applyPreprocessGroups (simulation). */
+function applyGroups(cv: any, matIn: any, groups: any[], width: number, height: number): any {
+  let mat = matIn;
+  for (const group of groups ?? []) {
+    const steps = group.steps ?? [];
+    if (!steps.some((st: any) => st.enabled !== false)) continue;
+    if (!group.rois?.length) { mat = applySteps(cv, mat, steps); continue; }
+    for (const roi of group.rois as Roi[]) {
+      const b = roiBounds({ width, height }, roi);
+      if (b.x1 <= b.x0 || b.y1 <= b.y0) continue;
+      const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
+      cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
+      const processed = applySteps(cv, cropped, steps);
+      const full = cv.createObject('mat', 0, 0, CV_8UC3);
+      cv.invoke('copyMakeBorder', processed, full, b.y0, height - b.y1, b.x0, width - b.x1, 0, cv.createObject('scalar', 0, 0, 0));
+      const mask = buildRoiMask(cv, width, height, roi);
+      try {
+        cv.invoke('copyTo', full, mat, mask);
+      } catch {
+        // Channel count changed inside the ROI (e.g. grayscale step):
+        // convert the processed image to the frame's channel count and retry.
+        const conv = cv.createObject('mat', 0, 0, CV_8UC3);
+        try { cv.invoke('cvtColor', full, conv, 8); } // COLOR_GRAY2BGR
+        catch { cv.invoke('cvtColor', full, conv, COLOR_BGR2GRAY); }
+        cv.invoke('copyTo', conv, mat, mask);
+      }
+    }
+  }
+  return mat;
+}
+
+const groupsOf = (unit: FlowUnit): any[] =>
+  unit.preprocessGroups ?? (unit.preprocess?.length ? [{ steps: unit.preprocess }] : []);
+
 export async function inspectWithOpenCV(
   unit: FlowUnit,
   frame: FrameRef,
   mod: any,
 ): Promise<Record<string, Value> | null> {
   const type = unit.inspectionType ?? '';
-  if (!['gray', 'area-color', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
+  if (!['gray', 'area-color', 'area', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
   if (!frame.uri) return null;
-  if ((unit.preprocess ?? []).some((s) => !SUPPORTED_PREPROCESS.has(s.type))) return null;
+  if ((unit.preprocess ?? []).some((s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type))) return null;
   const cv = mod?.OpenCV;
   if (!cv) return null;
 
@@ -278,6 +410,10 @@ export async function inspectWithOpenCV(
   const b = roiBounds(frame, roi);
   const base64 = await frameBase64(frame.uri);
   let mat = cv.base64ToMat(base64); // BGR, full resolution
+  // Preprocess first on the full frame: a preprocess block without ROI is
+  // full-frame, with ROI it applies only inside that ROI. Then crop to the
+  // inspection ROI for measurement.
+  mat = applyGroups(cv, mat, groupsOf(unit), frame.width, frame.height);
   if (b.x1 - b.x0 < frame.width || b.y1 - b.y0 < frame.height) {
     const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
     cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
@@ -287,8 +423,6 @@ export async function inspectWithOpenCV(
   const height = b.y1 - b.y0;
   const needsMask = roi && (roi.shape !== 'rect' || roi.maskMode === 'outside');
   const mask = needsMask ? buildMask(cv, width, height, roi, b.x0, b.y0) : undefined;
-
-  mat = applySteps(cv, mat, unit.preprocess ?? []);
 
   // Measurement channel selected by monoConversion (default gray).
   // After threshold/edge steps mat may already be single-channel and
@@ -316,136 +450,107 @@ export async function inspectWithOpenCV(
       meanG: meanColor.b ?? meanColor.a,
       meanR: meanColor.c ?? meanColor.a,
     };
-  } else if (type === 'blob') {
+  } else if (type === 'blob' || type === 'area') {
+    // Extraction: threshold in OpenCV, then run-length encode the binary
+    // mask and take 8-connected components as regions (RetRoi[i]).
+    // Image-scale work stays in OpenCV; JS handles runs (data) only.
+    // The binary/gray buffers come back once; region extraction from
+    // runs replaces the old connectedComponents + contour matching.
     const thresholdValue = Number(unit.params?.threshold ?? 128);
-    const invert = unit.params?.invert !== false; // default: dark blobs
-    const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? 3)));
-    const maxArea = Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))); // 0 = unlimited
-    breadcrumb('native','blob:threshold');
-    const binary = cv.createObject('mat', 0, 0, CV_8UC1);
+    const invert = unit.params?.invert !== false; // default: dark foreground
+    const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? (type === 'blob' ? 3 : 1))));
+    const maxArea = type === 'blob' ? Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))) : 0;
+    breadcrumb('native', `${type}:threshold`);
+    let binary = cv.createObject('mat', 0, 0, CV_8UC1);
     cv.invoke('threshold', grayMat, binary, thresholdValue, 255, invert ? THRESH_BINARY_INV : THRESH_BINARY);
     if (mask) {
       const masked = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('bitwise_and', binary, mask, masked);
-      cv.invoke('copyTo', masked, binary, mask);
+      binary = masked; // ROI outside must be background, not left as-is
     }
-    breadcrumb('native','blob:connectedComponents');
-    const labels = cv.createObject('mat', 0, 0, CV_8UC1);
-    const stats = cv.createObject('mat', 0, 0, CV_8UC1);
-    const centroids = cv.createObject('mat', 0, 0, CV_8UC1);
-    const n = cv.invoke('connectedComponentsWithStats', binary, labels, stats, centroids).value;
-    breadcrumb('native','blob:components_done',{n});
-    const statsBuf = cv.matToBuffer(stats, 'int32');
-    const centBuf = cv.matToBuffer(centroids, 'float64');
-    // Real contour measures from findContoursWithHierarchy (RETR_CCOMP):
-    // outer contours with their hole children. Contour points are data;
-    // perimeter / angle (second moments) / holes are computed from them.
-    type ContourInfo = { points: { x: number; y: number }[]; holes: number; cx: number; cy: number };
-    const outerContours: ContourInfo[] = [];
+    breadcrumb('native', `${type}:runlength`);
+    const binaryBuf = cv.matToBuffer(binary, 'uint8').buffer as Uint8Array;
+    const whole = regionFromMask(binaryBuf, width, height, b.x0, b.y0, frame.width, frame.height);
+    // meanGray per component from an OpenCV integral image: each run's
+    // sum is O(1) in JS (data), no foreground-pixel loop. If integral is
+    // unavailable on device, fall back to summing the gray buffer over
+    // runs (same values, slower) rather than failing the inspection.
+    let integral: Float64Array | null = null;
     try {
-      breadcrumb('native','blob:findContours');
-    const contours = cv.createObject('point_vector_vector');
-      const hierarchy = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('findContoursWithHierarchy', binary, contours, hierarchy, RETR_CCOMP, CHAIN_APPROX_SIMPLE);
-      breadcrumb('native','blob:contoursToJS');
-    const contourPoints = (cv.toJSValue(contours)?.array ?? []) as { x: number; y: number }[][];
-      const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
-      // hierarchy rows: [next, prev, firstChild, parent]
-      for (let ci = 0; ci < contourPoints.length; ci++) {
-        const parent = hierBuf[ci * 4 + 3];
-        if (parent !== -1) continue;
-        let holes = 0;
-        let child = hierBuf[ci * 4 + 2];
-        while (child !== -1 && child !== undefined) {
-          holes++;
-          child = hierBuf[child * 4];
-        }
-        const pts = contourPoints[ci] ?? [];
-        const cx = pts.reduce((a, q) => a + q.x, 0) / Math.max(1, pts.length);
-        const cy = pts.reduce((a, q) => a + q.y, 0) / Math.max(1, pts.length);
-        outerContours.push({ points: pts, holes, cx, cy });
+      const sumMat = cv.createObject('mat', 0, 0, CV_64FC1);
+      cv.invoke('integral', grayMat, sumMat);
+      const buf = cv.matToBuffer(sumMat, 'float64');
+      if (buf.cols === width + 1 && buf.rows === height + 1) integral = buf.buffer as Float64Array;
+    } catch { integral = null; }
+    const grayBuf = integral ? null : (cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array);
+    const runSum = (y: number, x0: number, x1: number): number => {
+      const ly = y - b.y0;
+      if (integral) {
+        const stride = width + 1;
+        const top = ly * stride;
+        const bottom = (ly + 1) * stride;
+        return integral[bottom + (x1 - b.x0)] - integral[top + (x1 - b.x0)]
+          - integral[bottom + (x0 - b.x0)] + integral[top + (x0 - b.x0)];
       }
-    } catch (e) {
-      logDebug('warn', 'native', 'blob_contours_failed', { error: e });
-    }
-    breadcrumb('native','blob:measure');
-    const blobs: Record<string, Value>[] = [];
-    const candidates: number[] = [];
-    for (let i = 1; i < n; i++) {
-      const a = statsBuf.buffer[i * 5 + 4];
-      if (a >= minArea && (maxArea === 0 || a <= maxArea)) candidates.push(i);
-    }
-    candidates.sort((x, y) => statsBuf.buffer[y * 5 + 4] - statsBuf.buffer[x * 5 + 4]);
-    const totalCount = candidates.length;
-    let measured = 0;
-    for (const i of candidates.slice(0, 200)) {
-      measured++;
-      const area = statsBuf.buffer[i * 5 + 4];
-      if (area < minArea || (maxArea > 0 && area > maxArea)) continue;
-      const x = statsBuf.buffer[i * 5];
-      const y = statsBuf.buffer[i * 5 + 1];
-      const w = statsBuf.buffer[i * 5 + 2];
-      const h = statsBuf.buffer[i * 5 + 3];
-      const centroidX = centBuf.buffer[i * 2];
-      const centroidY = centBuf.buffer[i * 2 + 1];
-      // Match the outer contour whose point-average is nearest the centroid.
-      let best: ContourInfo | null = null;
-      let bestDist = Infinity;
-      for (const c of outerContours) {
-        const d = (c.cx - centroidX) ** 2 + (c.cy - centroidY) ** 2;
-        if (d < bestDist) { bestDist = d; best = c; }
-      }
-      let perimeter = 0;
-      let angle = 0;
-      let holes = 0;
-      if (best && best.points.length > 1) {
-        const pts = best.points;
-        holes = best.holes;
-        let mu20 = 0; let mu02 = 0; let mu11 = 0;
-        for (let k = 0; k < pts.length; k++) {
-          const q = pts[k];
-          const r = pts[(k + 1) % pts.length];
-          perimeter += Math.hypot(r.x - q.x, r.y - q.y);
-          const dx = q.x - centroidX;
-          const dy = q.y - centroidY;
-          mu20 += dx * dx; mu02 += dy * dy; mu11 += dx * dy;
-        }
-        angle = (0.5 * Math.atan2(2 * mu11, mu20 - mu02) * 180) / Math.PI;
-      }
-      // meanGray over the blob pixels via label mask (OpenCV mean).
-      let meanGray = 0;
-      try {
-        if (measured > 50) throw new Error('meanGray skipped beyond 50 blobs');
-        const labelMask = cv.createObject('mat', 0, 0, CV_8UC1);
-        cv.invoke('inRange', labels, cv.createObject('scalar', i), cv.createObject('scalar', i), labelMask);
-        meanGray = cv.toJSValue(cv.invoke('mean', grayMat, labelMask)).a;
-      } catch (e) {
-        logDebug('warn', 'native', 'blob_mean_failed', { label: i, error: e });
-      }
-      blobs.push({
-        area,
-        perimeter,
-        centroidX: centroidX + b.x0,
-        centroidY: centroidY + b.y0,
-        x: x + b.x0,
-        y: y + b.y0,
-        width: w,
-        height: h,
-        circularity: perimeter ? (4 * Math.PI * area) / (perimeter * perimeter) : 0,
-        aspectRatio: w / Math.max(1, h),
-        angle,
-        holes,
-        meanGray,
-      });
-    }
-    blobs.sort((a, c) => Number(c.area) - Number(a.area));
-    result = {
-      count: totalCount,
-      area: blobs[0]?.area ?? 0,
-      centroidX: blobs[0]?.centroidX ?? 0,
-      centroidY: blobs[0]?.centroidY ?? 0,
-      blobs: blobs as unknown as Value,
+      let sum = 0;
+      const rowBase = ly * width - b.x0;
+      for (let x = x0; x < x1; x++) sum += grayBuf![rowBase + x];
+      return sum;
     };
+    type Comp = { region: RunLengthRegion; area: number; meanGray: number };
+    const comps: Comp[] = [];
+    for (const region of regionConnection(whole, 8)) {
+      const st = regionStats(region);
+      if (st.area < minArea || (maxArea > 0 && st.area > maxArea)) continue;
+      let sum = 0;
+      const runs = region.runs;
+      for (let i = 0; i < runs.length; i += 3) sum += runSum(runs[i], runs[i + 1], runs[i + 2]);
+      comps.push({ region, area: st.area, meanGray: st.area ? sum / st.area : 0 });
+    }
+    comps.sort((a, c) => c.area - a.area);
+    breadcrumb('native', `${type}:components_done`, { n: comps.length });
+    if (type === 'area') {
+      // Union state: disconnected parts stay ONE region, even when empty.
+      const union = regionUnionAll(comps.map((c) => c.region), frame.width, frame.height);
+      const st = regionStats(union);
+      const meanGray = st.area ? comps.reduce((a, c) => a + c.meanGray * c.area, 0) / st.area : 0;
+      result = {
+        area: st.area,
+        count: comps.length,
+        centroidX: st.centroidX,
+        centroidY: st.centroidY,
+        x: st.x, y: st.y, width: st.width, height: st.height,
+        meanGray,
+        __regions: [union],
+      } as unknown as Record<string, Value>;
+    } else {
+      const blobRows = comps.map((c) => {
+        const st = regionStats(c.region);
+        const perimeter = regionPerimeter(c.region);
+        const m = regionMoments(c.region);
+        return {
+          area: st.area,
+          perimeter,
+          centroidX: st.centroidX,
+          centroidY: st.centroidY,
+          x: st.x, y: st.y, width: st.width, height: st.height,
+          circularity: perimeter ? (4 * Math.PI * st.area) / (perimeter * perimeter) : 0,
+          aspectRatio: st.width / Math.max(1, st.height),
+          angle: (0.5 * Math.atan2(2 * m.mu11, m.mu20 - m.mu02) * 180) / Math.PI,
+          holes: regionHoles(c.region),
+          meanGray: c.meanGray,
+        };
+      });
+      result = {
+        count: comps.length,
+        area: blobRows[0]?.area ?? 0,
+        areas: blobRows.map((r) => r.area),
+        centroidX: blobRows[0]?.centroidX ?? 0,
+        centroidY: blobRows[0]?.centroidY ?? 0,
+        blobs: blobRows,
+        __regions: comps.map((c) => c.region),
+      } as unknown as Record<string, Value>;
+    }
   } else if (type === 'geometry') {
     // Auto-binarization rule (判断待ち): auto=Otsu, fixed=threshold;
     // edgeMode=laplacian: Laplacian -> abs -> Otsu. Foreground polarity
@@ -461,7 +566,7 @@ export async function inspectWithOpenCV(
       cv.invoke('convertScaleAbs', lap, absLap, 1, 0);
       field = absLap;
     }
-    const binary = cv.createObject('mat', 0, 0, CV_8UC1);
+    let binary = cv.createObject('mat', 0, 0, CV_8UC1);
     if (String(unit.params?.thresholdMode ?? 'auto') === 'fixed') {
       cv.invoke('threshold', field, binary, Number(unit.params?.threshold ?? 128), 255, dark ? THRESH_BINARY_INV : THRESH_BINARY);
     } else {
@@ -470,7 +575,7 @@ export async function inspectWithOpenCV(
     if (mask) {
       const masked = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('bitwise_and', binary, mask, masked);
-      cv.invoke('copyTo', masked, binary, mask);
+      binary = masked; // ROI outside must be background, not left as-is
     }
     const labels = cv.createObject('mat', 0, 0, CV_8UC1);
     const stats = cv.createObject('mat', 0, 0, CV_8UC1);
@@ -660,7 +765,7 @@ async function inspectAnalogMeter(
   const monoConversion = 'gray';
 
   const base64 = await frameBase64(frame.uri);
-  const mat = cv.base64ToMat(base64); // BGR
+  const mat = applyGroups(cv, cv.base64ToMat(base64), groupsOf(unit), frame.width, frame.height); // BGR
 
   const mono = monoConvert(cv, mat, monoConversion);
 
@@ -770,14 +875,29 @@ async function inspectAnalogMeter(
 // Apply preprocess steps to an image file and return a file URI for preview.
 // fast-opencv 0.4.8 has no matToBase64; its image output is saveMatToFile
 // (verified in the installed package's UtilsFunctions and C++ host object).
-export async function preprocessPreview(uri: string, steps: any[], mod: any): Promise<string> {
+export async function preprocessPreview(
+  uri: string,
+  stepsOrGroups: any[],
+  mod: any,
+  size?: { width: number; height: number },
+): Promise<string> {
   const cv = mod?.OpenCV;
   if (!cv) throw new Error('OpenCVを読み込めませんでした');
   if (typeof cv.saveMatToFile !== 'function') {
     throw new Error('このOpenCV版は画像出力を公開していません');
   }
+  const groups = (stepsOrGroups ?? []).map((g: any) =>
+    g && Array.isArray(g.steps) ? g : { steps: [g] });
+  const flat = groups.flatMap((g: any) => g.steps);
   const base64 = await frameBase64(uri);
-  const mat = applySteps(cv, cv.base64ToMat(base64), steps);
+  const src = cv.base64ToMat(base64);
+  let mat: any;
+  if (groups.some((g: any) => g.rois?.length)) {
+    if (!size?.width || !size?.height) throw new Error('ROI付き前処理のプレビューには画像サイズが必要です');
+    mat = applyGroups(cv, src, groups, size.width, size.height);
+  } else {
+    mat = applySteps(cv, src, flat);
+  }
   const FileSystem = require('expo-file-system/legacy');
   const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
   if (!dir) throw new Error('プレビュー画像の保存先がありません');

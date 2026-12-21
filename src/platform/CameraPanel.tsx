@@ -1,5 +1,6 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { Button, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
+import { AppButton as Button } from '../ui/AppButton';
 import { loadNativeModule } from './nativeAdapters';
 import { logDebug } from './logger';
 

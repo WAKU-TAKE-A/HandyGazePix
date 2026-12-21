@@ -89,15 +89,25 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
+    kind: 'inspection', inspectionType: 'area', label: 'エリア抽出', implemented: 'native',
+    note: 'しきい値で抽出した領域全体を、離れていても1つのregion（union状態、RetRoi[0]）として出力し、面積も出す。regionはランレングスでファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。minArea未満の成分はunion前に除く。抽出なしでも面積0のregionを1つ出す。エリア＋色（area-color）は抽出ではなく濃淡・色の平均測定で別物。',
+    params: [
+      int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
+      bool('invert', '暗部抽出', { default: true, description: 'true: しきい値以下を抽出、false: しきい値超を抽出' }),
+      int('minArea', '最小成分面積', { min: 1, default: 1, unit: 'px', description: 'この面積未満の連結成分はunion前に除く' }),
+    ],
+    outputs: [out('area', '抽出面積', 'integer', 'px'), out('count', '連結成分の数', 'integer'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('x', '外接矩形左上X', 'integer', 'px'), out('y', '外接矩形左上Y', 'integer', 'px'), out('width', '外接矩形幅', 'integer', 'px'), out('height', '外接矩形高さ', 'integer', 'px'), out('meanGray', '抽出領域の平均濃淡'), out('RetRoi', 'region RetRoi[0]（ファイル参照＋要約）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
+  },
+  {
     kind: 'inspection', inspectionType: 'blob', label: 'ブロブ', implemented: 'native',
-    note: 'connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けないため8連結固定。perimeter/circularity/angle/holesはfindContoursWithHierarchyの輪郭点列から、meanGrayはラベルマスクのmeanから実測する。',
+    note: '2値化（OpenCV）したマスクをランレングス化し、8連結の連結成分（connection）を各ブロブのregionとして出力する（RetRoi[0]…、面積順）。regionはファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。perimeterは露出辺長、angleは2次モーメント、holesは背景成分、meanGrayはregion内平均。面積は画素数。',
     params: [
       int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
       bool('invert', '暗ブロブ検出', { default: true, description: 'true: しきい値以下をブロブ、false: しきい値超をブロブ' }),
       int('minArea', '最小面積', { min: 1, default: 3, unit: 'px' }),
       int('maxArea', '最大面積（0で無制限）', { min: 0, default: 0, unit: 'px' }),
     ],
-    outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array')],
+    outputs: [out('count', 'ブロブ数', 'integer'), out('area', '最大ブロブ面積', 'integer', 'px'), out('areas', 'ブロブ面積一覧（面積順）', 'array'), out('centroidX', '重心X', 'number', 'px'), out('centroidY', '重心Y', 'number', 'px'), out('blobs', 'ブロブ一覧', 'array'), out('RetRoi', 'region一覧 RetRoi[i]（ファイル参照＋要約）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'geometry', label: '最小矩形・円（内接/外接）', implemented: 'native',
@@ -247,10 +257,10 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     params: [],
     outputs: [out('frameId', 'フレームID', 'string'), out('sourceId', 'ソースID', 'string'), out('width', '幅', 'integer', 'px'), out('height', '高さ', 'integer', 'px'), out('uri', '画像URI', 'string')],
   },
-  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocess手順を適用した画像を以降のブロックが名前で参照できる。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px')] },
+  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px'),out('roiCount','ROI数','integer'),out('roiNames','ROI名一覧','array')] },
   {
     kind: 'position-correction', label: '位置補正', implemented: 'native',
-    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。',
+    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。',
     params: [
       en('method', '方式', ['orb', 'ncc', 'shape'], { default: 'orb', description: 'orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング' }),
       str('templateUri', 'マスター画像URI（空ならマスター画像名で解決）', { default: '' }),
@@ -262,7 +272,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       num('maxScale', '許容スケール上限', { min: 0.1, max: 4, default: 2 }),
       bool('allowFailure', '失敗時も補正なしで継続しOK判定可', { default: false }),
     ],
-    outputs: [out('dx', '平行移動X', 'number', 'px'), out('dy', '平行移動Y', 'number', 'px'), out('angle', '回転角', 'number', 'deg'), out('scale', 'スケール'), out('score', 'スコア'), out('centerX', '基準点X（実画像）', 'number', 'px'), out('centerY', '基準点Y（実画像）', 'number', 'px')],
+    outputs: [out('dx', '平行移動X', 'number', 'px'), out('dy', '平行移動Y', 'number', 'px'), out('angle', '回転角', 'number', 'deg'), out('scale', 'スケール'), out('score', 'スコア'), out('centerX', '基準点X（実画像）', 'number', 'px'), out('centerY', '基準点Y（実画像）', 'number', 'px'), out('roiCount', 'ROI数', 'integer'), out('roiNames', 'ROI名一覧', 'array')],
   },
   {
     kind: 'logic', label: 'AND/OR判定', implemented: 'js',
@@ -353,14 +363,16 @@ export const UNIT_KINDS: UnitTypeDef[] = [
 
 // Preprocess parameter keys, choices and defaults follow the IJToolsUsingOpenCV
 // dialogs (OCV_GaussianBlur, OCUtil_BluredImageDiff, OCV_Threshold,
-// OCV_AdaptiveThreshold, OCV_Canny, OCV_MedianBlur, OCV_MorphologyEx,
+// OCV_Canny, OCV_MedianBlur, OCV_MorphologyEx,
 // OCV_BilateralFilter) so settings transfer between the two tools.
 const BORDER_TYPES = ['BORDER_CONSTANT', 'BORDER_REPLICATE', 'BORDER_REFLECT', 'BORDER_REFLECT101', 'BORDER_ISOLATED'];
 export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[] }[] = [
+  { type: 'grayscale', label: 'グレースケール化', params: [en('method', 'method', ['mean', 'weighted', 'R', 'G', 'B', 'H', 'S', 'V', 'R-G', 'G-B', 'B-R'], { default: 'mean', description: 'mean=単純平均, weighted=加重平均, R/G/B/H/S/V=チャンネル抽出, R-G等=チャンネル差分' }), num('offset', 'offset（差分用）', { min: -255, max: 255, default: 128 })] },
+  { type: 'channel-extract', label: 'チャンネル抽出（RGB/HSV）', params: [en('channel', 'channel', ['R', 'G', 'B', 'H', 'S', 'V'], { default: 'R' })] },
   { type: 'blur', label: 'ぼかし', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3, description: '奇数化する' }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3, description: '奇数化する' }), num('sigma_x', 'sigma_x', { min: 0, default: 0 }), num('sigma_y', 'sigma_y', { min: 0, default: 0 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'smoothed-difference', label: '平滑化差分', params: [int('small_ksize_x', 'small_ksize_x', { min: 1, max: 201, default: 3 }), int('small_ksize_y', 'small_ksize_y', { min: 1, max: 201, default: 3 }), int('large_ksize_x', 'large_ksize_x', { min: 1, max: 401, default: 31 }), int('large_ksize_y', 'large_ksize_y', { min: 1, max: 401, default: 31 }), num('offset', 'offset', { default: 128 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
   { type: 'threshold', label: '2値化', params: [num('thresh', 'thresh', { min: 0, max: 255, default: 125 }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV', 'THRESH_TRUNC', 'THRESH_TOZERO', 'THRESH_TOZERO_INV', 'THRESH_OTSU', 'THRESH_OTSU_INV', 'THRESH_TRIANGLE'], { default: 'THRESH_BINARY', description: 'otsu/triangleではthreshは自動決定' })] },
-  { type: 'adaptive-threshold', label: '適応的2値化', params: [num('maxValue', 'maxValue', { min: 1, max: 255, default: 255 }), en('adaptiveMethod', 'adaptiveMethod', ['ADAPTIVE_THRESH_MEAN_C', 'ADAPTIVE_THRESH_GAUSSIAN_C'], { default: 'ADAPTIVE_THRESH_MEAN_C' }), en('thresholdType', 'thresholdType', ['THRESH_BINARY', 'THRESH_BINARY_INV'], { default: 'THRESH_BINARY' }), int('blockSize', 'blockSize', { min: 3, max: 255, default: 5, description: '奇数。偶数指定時は+1する' }), num('constSubtractedFromMean', 'constSubtractedFromMean', { default: 10 })] },
+  { type: 'auto-threshold', label: '自動2値化', params: [en('method', 'method', ['OTSU', 'TRIANGLE'], { default: 'OTSU' }), en('type', 'type', ['THRESH_BINARY', 'THRESH_BINARY_INV'], { default: 'THRESH_BINARY' }), num('maxval', 'maxval', { min: 0, max: 255, default: 255 })] },
   { type: 'invert', label: '反転', params: [] },
   { type: 'contrast', label: 'コントラスト', params: [num('factor', '係数alpha', { min: 0, max: 10, default: 1.2 }), num('beta', 'オフセットbeta', { min: -255, max: 255, default: 0 })] },
   { type: 'edge', label: 'エッジ抽出', params: [num('threshold1', 'threshold1', { min: 0, max: 255, default: 0 }), num('threshold2', 'threshold2', { min: 0, max: 255, default: 0 })] }, // fast-opencv CannyはapertureSize/L2gradientを受けないため引数化しない

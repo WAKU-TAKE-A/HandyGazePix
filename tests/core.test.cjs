@@ -1,12 +1,12 @@
 const test=require('node:test'); const assert=require('node:assert/strict');
 const {ExpressionEvaluator}=require('../.test-build/expression.js');
-const {demoRaster,applyPreprocess,blobs,profile}=require('../.test-build/image.js');
+const {demoRaster,applyPreprocess,blobs,profile,measureBasic,triangleThreshold}=require('../.test-build/image.js');
 const {ExecutionEngine}=require('../.test-build/engine.js');
 const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
 const {runsToCsv}=require('../.test-build/log.js');
 const {buildMcRead,parseMcResponse}=require('../.test-build/plc.js');
 test('expression',()=>{const e=new ExpressionEvaluator(n=>({'job.NG数':2,'検査.判定':'OK'})[n]);assert.equal(e.evaluate('job.NG数 + 3 * 4'),14);assert.equal(e.evaluate('検査.判定 = OK'),true)});
-test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]);assert.ok(blobs(demoRaster(),100).length>=1);assert.ok(profile(im).points.length>0)});
+test('image measurements',()=>{const im=applyPreprocess(demoRaster(),[{id:'a',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]);assert.ok(blobs(demoRaster(),120).length>=1);assert.ok(profile(im).points.length>0)});
 test('engine and csv',async()=>{const system=defaultSystem();const job=defaultJob();job.units=job.units.filter(u=>u.kind!=='wait');const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});const r=await engine.run(job.id,true);assert.equal(r.judgement,'OK');assert.match(runsToCsv([r]),/濃淡検査001\.判定/)});
 test('mc protocol',()=>{assert.equal(buildMcRead('Q','D',100,1)[0],0x50);assert.deepEqual(parseMcResponse(new Uint8Array([0xd0,0,0,255,255,3,0,4,0,0,0,34,0])).values,[34])});
 const {FolderCursor}=require('../.test-build/folder.js');
@@ -345,6 +345,406 @@ test('geometry shapes',()=>{
 test('geometry simulation produces rois',()=>{
   const r=geometrySim({name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'auto',foreground:'dark',minArea:10}},demoRaster());
   assert.ok(r.count>=1);assert.ok(Array.isArray(r.rois));assert.ok(r.rois[0].width>0);
-  const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:100,foreground:'dark',minArea:10}},demoRaster());
+  const c=geometrySim({name:'幾何001',params:{shape:'inscribed-circle',target:'largest',thresholdMode:'fixed',threshold:120,foreground:'dark',minArea:10}},demoRaster());
   assert.ok(c.radius>0);
+});
+
+test('simulation preprocess: grayscale methods, auto-threshold, simple-mean measure',()=>{
+  // 2x1: pure red, pure green
+  const im={width:2,height:1,data:new Uint8ClampedArray([255,0,0,255, 0,255,0,255])};
+  const px=(img,i)=>img.data[i*4];
+  // mean = simple average (85), not weighted
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'mean'}}]),0),85);
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'weighted'}}]),0),76); // 0.299*255
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'R'}}]),1),0);
+  assert.equal(px(applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'V'}}]),1),255);
+  // channel difference with configurable offset: R-G+100 -> red 255 (clamped), green 0
+  const diff=applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'R-G',offset:100}}]);
+  assert.equal(px(diff,0),255); assert.equal(px(diff,1),0);
+  const diff0=applyPreprocess(im,[{id:'g',type:'grayscale',params:{method:'R-G',offset:0}}]);
+  assert.equal(px(diff0,1),0); // -255 clamped
+  // measureBasic mean is simple average, matching the OpenCV path rule
+  assert.equal(measureBasic(im).mean,85);
+  // auto-threshold OTSU on a bimodal image separates the two levels,
+  // honoring type and maxval (not a fixed thresh=125)
+  const bim={width:4,height:1,data:new Uint8ClampedArray([
+    10,10,10,255, 10,10,10,255, 200,200,200,255, 200,200,200,255])};
+  const otsu=applyPreprocess(bim,[{id:'a',type:'auto-threshold',params:{method:'OTSU',type:'THRESH_BINARY',maxval:180}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(otsu,i)),[0,0,180,180]);
+  const otsuInv=applyPreprocess(bim,[{id:'a',type:'auto-threshold',params:{method:'OTSU',type:'THRESH_BINARY_INV',maxval:180}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(otsuInv,i)),[180,180,0,0]);
+  // TRIANGLE assumes a dominant peak with a tail, not equal bimodal peaks
+  const peakTail={width:10,height:1,data:new Uint8ClampedArray([
+    ...Array(9).fill([10,10,10,255]).flat(),200,200,200,255])};
+  const tri=applyPreprocess(peakTail,[{id:'a',type:'auto-threshold',params:{method:'TRIANGLE',type:'THRESH_BINARY',maxval:255}}]);
+  assert.deepEqual([...Array(10).keys()].map(i=>px(tri,i)),[...Array(9).fill(0),255]);
+  // triangle threshold lands between a dominant peak and a distant tail
+  const tail=[...Array(900).fill(30),...Array(50).fill(90),...Array(50).fill(220)];
+  const tt=triangleThreshold(tail);
+  assert.ok(tt>30&&tt<220,`triangle threshold ${tt}`);
+  // plain threshold honors type/maxval too
+  const trunc=applyPreprocess(bim,[{id:'t',type:'threshold',params:{thresh:100,maxval:255,type:'THRESH_TRUNC'}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(trunc,i)),[10,10,100,100]);
+  // blur honors ksize_y separately from ksize_x (simulation box approximation)
+  const col={width:1,height:3,data:new Uint8ClampedArray([0,0,0,255, 90,90,90,255, 0,0,0,255])};
+  assert.equal(px(applyPreprocess(col,[{id:'m',type:'blur',params:{ksize_x:1,ksize_y:3}}]),1),30);
+  assert.equal(px(applyPreprocess(col,[{id:'m',type:'blur',params:{ksize_x:1,ksize_y:1}}]),1),90);
+  const tozeroInv=applyPreprocess(bim,[{id:'t',type:'threshold',params:{thresh:100,maxval:255,type:'THRESH_TOZERO_INV'}}]);
+  assert.deepEqual([0,1,2,3].map(i=>px(tozeroInv,i)),[10,10,0,0]);
+});
+test('system preprocess definition reference',async()=>{
+  const {validateSystem}=require('../.test-build/validate.js');
+  const system=defaultSystem();
+  assert.equal(validateSystem(system).errors.length,0);
+  const job=defaultJob();
+  job.units[1].preprocessRefName='前処理定義001';
+  assert.equal(validateJob(job,{system,jobs:[job]}).errors.length,0);
+  job.units[1].preprocessRefName='前処理定義999';
+  assert.ok(validateJob(job,{system,jobs:[job]}).needsReassign.length>=1);
+  // engine resolves referenced steps (invert via system def changes gray mean)
+  const sys2=defaultSystem();
+  sys2.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[{id:'s',type:'invert',params:{}}]}];
+  const job2=defaultJob();
+  job2.units=job2.units.filter(u=>u.kind!=='wait');
+  job2.units[1].preprocess=[];
+  job2.units[1].preprocessRefName='前処理定義001';
+  const engine=new ExecutionEngine(sys2,[job2],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job2.id,true);
+  const gray=r.units.find(u=>u.unitName==='濃淡検査001');
+  assert.ok(gray.outputs.mean<110,'inverted mean should be high: '+gray.outputs.mean);
+});
+
+test('preprocess step enabled:false is skipped (simulation + referenced def)',async()=>{
+  const im={width:1,height:1,data:new Uint8ClampedArray([10,10,10,255])};
+  assert.equal(applyPreprocess(im,[{id:'s',type:'invert',enabled:false,params:{}}]).data[0],10);
+  assert.equal(applyPreprocess(im,[{id:'s',type:'invert',enabled:true,params:{}}]).data[0],245);
+  // referenced system def with the only step disabled: engine must not invert
+  const sys=defaultSystem();
+  sys.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[{id:'s',type:'invert',enabled:false,params:{}}]}];
+  const job=defaultJob(); job.units=job.units.filter(u=>u.kind!=='wait');
+  job.units[1].preprocess=[]; job.units[1].preprocessRefName='前処理定義001';
+  const engine=new ExecutionEngine(sys,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  const gray=r.units.find(u=>u.unitName==='濃淡検査001');
+  assert.ok(gray.outputs.mean>110,'disabled invert must be skipped, mean='+gray.outputs.mean);
+});
+
+test('preprocess tab integrity: unselected/inline are errors, nested migration',()=>{
+  const {migrateInlinePreprocess}=require('../.test-build/defaults.js');
+  const system=defaultSystem(); const job=defaultJob();
+  job.units[1].preprocessRefName=undefined;
+  assert.ok(validateJob(job,{system,jobs:[job]}).errors.some(e=>e.message.includes('未選択')));
+  job.units[1].preprocessRefName='前処理定義001';
+  job.units[1].preprocess=[{id:'s',type:'invert',params:{}}];
+  assert.ok(validateJob(job,{system,jobs:[job]}).errors.some(e=>e.message.includes('廃止')));
+  // nested inline steps (switch case + repeat body) migrate to system defs
+  const nested=defaultJob();
+  nested.units.push({id:'sw',name:'分岐001',kind:'switch',cases:[{id:'c1',label:'A',units:[{id:'np',name:'前処理002',kind:'preprocess',captureBlockName:'撮像001',preprocess:[{id:'s1',type:'invert',params:{}}]}]}]});
+  nested.units.push({id:'rp',name:'繰り返し001',kind:'repeat',body:[{id:'ni',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',preprocess:[{id:'s2',type:'invert',params:{}}],params:{},judgement:[]}]});
+  const m=migrateInlinePreprocess(defaultSystem(),[nested]);
+  const sw=m.jobs[0].units.find(u=>u.id==='sw'); const rp=m.jobs[0].units.find(u=>u.id==='rp');
+  assert.equal(sw.cases[0].units[0].preprocess,undefined);
+  assert.ok(sw.cases[0].units[0].preprocessRefName);
+  assert.equal(rp.body.length,2);
+  assert.equal(rp.body[1].preprocess,undefined);
+  assert.equal(rp.body[1].captureBlockName,rp.body[0].name);
+  assert.ok(m.system.preprocessDefs.length>=3);
+});
+
+test('ROI system-only: gROI rename, inline migration (nested), validator',()=>{
+  const {migrateInlineRois}=require('../.test-build/defaults.js');
+  const system=defaultSystem();
+  system.rois=[
+    {id:'r1',name:'gROI001',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+    {id:'r2',name:'メインROI',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+    {id:'r3',name:'ROI002',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+  ];
+  const job=defaultJob();
+  job.finalJudgementExpression='濃淡検査001.gROI001.mean > 0 && 濃淡検査001.ok';
+  job.units[2].roiRefs=['gROI001'];
+  job.units[2].judgement=[{roi:'gROI001',output:'mean',min:0}];
+  job.units[2].judgementExpression='gROI001.mean > 0';
+  job.units[3].roiRefs=undefined;
+  job.units[3].rois=[{id:'inline1',name:'gROI001',shape:'rect',x:1,y:2,width:30,height:40,maskMode:'inside'}];
+  job.units[3].judgement=[{roi:'gROI001',output:'count',min:0}];
+  job.units.push({id:'sw',name:'分岐001',kind:'switch',cases:[{id:'c1',label:'A',units:[
+    {id:'ni',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+     rois:[{id:'inline2',name:'検査領域',shape:'circle',x:5,y:5,width:20,height:20,maskMode:'inside'}],params:{},judgement:[]}]}]});
+  job.units.push({id:'rp',name:'繰り返し001',kind:'repeat',body:[
+    {id:'ni2',name:'濃淡検査003',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+     rois:[{id:'inline3',name:'メインROI',shape:'rect',x:3,y:3,width:9,height:9,maskMode:'inside'}],params:{},judgement:[{roi:'メインROI',output:'mean',min:0}]}]});
+  const before=JSON.stringify({system,job});
+  const m=migrateInlineRois(system,[job]);
+  assert.equal(JSON.stringify({system,job}),before,'inputs must not be mutated (import cancel)');
+  const names=m.system.rois.map(r=>r.name);
+  assert.ok(names.includes('ROI001'),'gROI001 -> ROI001: '+names);
+  assert.ok(names.includes('メインROI'),'user name kept');
+  assert.ok(!names.some(n=>/^gROI\d{3}$/.test(n)),'no gROI left: '+names);
+  const mj=m.jobs[0];
+  assert.deepEqual(mj.units[2].roiRefs,['ROI001']);
+  assert.equal(mj.units[2].judgement[0].roi,'ROI001');
+  assert.equal(mj.units[2].judgementExpression,'ROI001.mean > 0');
+  assert.equal(mj.finalJudgementExpression,'濃淡検査001.ROI001.mean > 0 && 濃淡検査001.ok');
+  // inline gROI001 collided with system ROI001 -> serial alternative, judgement follows
+  assert.equal(mj.units[3].rois,undefined);
+  assert.equal(mj.units[3].roiRefs.length,1);
+  assert.match(mj.units[3].roiRefs[0],/^ROI\d{3}$/);
+  assert.notEqual(mj.units[3].roiRefs[0],'ROI001');
+  assert.equal(mj.units[3].judgement[0].roi,mj.units[3].roiRefs[0]);
+  const inline=m.system.rois.find(r=>r.name===mj.units[3].roiRefs[0]);
+  assert.equal(inline.width,30); assert.equal(inline.x,1);
+  // nested inline ROIs migrated, custom name kept / collision serialised
+  const sw=mj.units.find(u=>u.id==='sw'); const rp=mj.units.find(u=>u.id==='rp');
+  assert.equal(sw.cases[0].units[0].rois,undefined);
+  assert.deepEqual(sw.cases[0].units[0].roiRefs,['検査領域']);
+  assert.equal(rp.body[0].rois,undefined);
+  assert.deepEqual(rp.body[0].roiRefs,['メインROI_2']);
+  assert.equal(rp.body[0].judgement[0].roi,'メインROI_2');
+  // every roiRef resolves in system; migration is idempotent
+  const allRefs=JSON.stringify(mj).match(/"roiRefs":\[([^\]]*)\]/g)??[];
+  assert.ok(allRefs.length>=4);
+  const m2=migrateInlineRois(m.system,m.jobs);
+  assert.deepEqual(m2.system.rois.map(r=>r.name),names);
+  assert.deepEqual(m2.jobs[0].units[3].roiRefs,mj.units[3].roiRefs);
+  // validator: unit.rois remaining is a reasoned error
+  const bad=defaultJob();
+  bad.units[2].rois=[{id:'x',name:'ROI001',shape:'rect',x:0,y:0,width:1,height:1,maskMode:'inside'}];
+  assert.ok(validateJob(bad,{system:defaultSystem(),jobs:[bad]}).errors.some(e=>e.message.includes('ブロック内ROI')));
+  // defaults: ROI001 form, reference only
+  assert.deepEqual(defaultSystem().rois.map(r=>r.name),['ROI001','ROI002']);
+  assert.ok(defaultJob().units.every(u=>u.rois===undefined));
+});
+
+test('preprocess ROI: applies only inside ROI (simulation + engine)',async()=>{
+  const {applyPreprocessGroups}=require('../.test-build/image.js');
+  const im={width:4,height:1,data:new Uint8ClampedArray([10,10,10,255, 20,20,20,255, 30,30,30,255, 40,40,40,255])};
+  const roi={id:'r',name:'ROI001',shape:'rect',x:1,y:0,width:2,height:1,maskMode:'inside'};
+  const out=applyPreprocessGroups(im,[{steps:[{id:'s',type:'invert',params:{}}],rois:[roi]}]);
+  assert.deepEqual([out.data[0],out.data[4],out.data[8],out.data[12]],[10,235,225,40]);
+  const full=applyPreprocessGroups(im,[{steps:[{id:'s',type:'invert',params:{}}]}]);
+  assert.deepEqual([full.data[0],full.data[12]],[245,215]);
+  // engine: preprocess block with roiRefs inverts only inside ROI001;
+  // inspection over ROI002 (full) sees a mix, roiCount output is set
+  const system=defaultSystem();
+  system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[{id:'s',type:'invert',params:{}}]}];
+  system.rois=[
+    {id:'r1',name:'ROI001',shape:'rect',x:0,y:0,width:160,height:240,maskMode:'inside'},
+    {id:'r2',name:'ROI002',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'},
+  ];
+  const job=defaultJob(); job.units=job.units.filter(u=>u.kind!=='wait'&&u.inspectionType!=='blob');
+  job.units[1].roiRefs=['ROI001'];
+  job.units[2].roiRefs=['ROI002'];
+  job.finalJudgementExpression='濃淡検査001.ok';
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  const pre=r.units.find(u=>u.unitName==='前処理001');
+  assert.equal(pre.outputs.roiCount,1);
+  assert.deepEqual(pre.outputs.roiNames,['ROI001']);
+  const gray=r.units.find(u=>u.unitName==='濃淡検査001');
+  // half inverted / half original: mean stays near the uninverted mean,
+  // unlike full-frame invert which would flip it to ~255-mean
+  const base=measureBasic(demoRaster()).mean;
+  assert.ok(Math.abs(gray.outputs.mean-base)<40,'ROI-limited invert mean='+gray.outputs.mean+' base='+base);
+  // validator: roiRefs on capture / non-image blocks is an error; inspection ROI required
+  const bad=defaultJob(); bad.units[0].roiRefs=['ROI001'];
+  assert.ok(validateJob(bad,{system:defaultSystem(),jobs:[bad]}).errors.some(e=>e.message.includes('ROI設定')));
+  const bad2=defaultJob(); bad2.units[2].roiRefs=undefined;
+  assert.ok(validateJob(bad2,{system:defaultSystem(),jobs:[bad2]}).errors.some(e=>e.message.includes('システムROI（roiRefs）が必要です')));
+  const okPre=defaultJob(); okPre.units[1].roiRefs=['ROI001'];
+  assert.equal(validateJob(okPre,{system:defaultSystem(),jobs:[okPre]}).errors.length,0);
+});
+
+test('position-correction ROI: search region passed to NCC probe, orb errors',async()=>{
+  const system=defaultSystem();
+  const job={id:'j',name:'位置補正ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'位置補正001.ok',variables:[],units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:'撮像条件001'},
+    {id:'p',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',roiRefs:['ROI001'],
+     params:{method:'ncc',templateUri:'file:///template.jpg',referenceX:10,referenceY:10},judgement:[]},
+  ]};
+  let seenRois=null;
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
+    inspectNative:async(unit)=>{seenRois=unit.rois;return{score:0.9,x:12,y:14,angle:0,scale:1}},
+  });
+  const r=await engine.run(job.id,true);
+  assert.equal(seenRois[0].name,'ROI001');
+  assert.equal(r.units[1].outputs.roiCount,1);
+  // orb + ROI: reasoned error instead of silently ignoring the ROI
+  job.units[1].params.method='orb';
+  const r2=await engine.run(job.id,true);
+  assert.equal(r2.units[1].judgement,'NG');
+  assert.match(r2.units[1].error,/NCC方式のみ/);
+});
+
+test('mean filter removed: steps migrate to blur, validator errors',()=>{
+  const {migrateMeanFilterSteps}=require('../.test-build/defaults.js');
+  const {PREPROCESS_TYPES}=require('../.test-build/unitCatalog.js');
+  const {validateSystem}=require('../.test-build/validate.js');
+  assert.ok(!PREPROCESS_TYPES.some(t=>t.type==='mean'),'mean must not be offered');
+  const system=defaultSystem();
+  system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[
+    {id:'s1',type:'mean',params:{ksize_x:5,ksize_y:3,borderType:'BORDER_REPLICATE'}},
+    {id:'s2',type:'mean',enabled:false,params:{}},
+    {id:'s3',type:'invert',params:{}},
+  ]}];
+  const job=defaultJob();
+  job.units.push({id:'rp',name:'繰り返し001',kind:'repeat',body:[
+    {id:'ni',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+     roiRefs:['ROI001'],preprocess:[{id:'s4',type:'mean',params:{ksize_x:7}}],params:{},judgement:[]}]});
+  const before=JSON.stringify({system,job});
+  const m=migrateMeanFilterSteps(system,[job]);
+  assert.equal(JSON.stringify({system,job}),before,'inputs must not be mutated (import cancel)');
+  assert.deepEqual(m.system.preprocessDefs[0].steps[0],
+    {id:'s1',type:'blur',params:{ksize_x:5,ksize_y:3,sigma_x:0,sigma_y:0,borderType:'BORDER_REPLICATE'}});
+  assert.deepEqual(m.system.preprocessDefs[0].steps[1],
+    {id:'s2',type:'blur',enabled:false,params:{ksize_x:3,ksize_y:3,sigma_x:0,sigma_y:0,borderType:'BORDER_REFLECT'}});
+  assert.equal(m.system.preprocessDefs[0].steps[2].type,'invert');
+  const nested=m.jobs[0].units.find(u=>u.id==='rp').body[0];
+  assert.equal(nested.preprocess[0].type,'blur');
+  assert.equal(nested.preprocess[0].params.ksize_x,7);
+  // idempotent; migrated system validates clean, unmigrated mean errors with reason
+  const m2=migrateMeanFilterSteps(m.system,m.jobs);
+  assert.deepEqual(m2.system.preprocessDefs,m.system.preprocessDefs);
+  assert.equal(validateSystem(m.system).errors.length,0);
+  assert.ok(validateSystem(system).errors.some(e=>e.message.includes('平均化フィルター（mean）は廃止')));
+});
+
+const {makeRegion,regionFromMask,regionToMask,regionUnion,regionUnionAll,regionIntersection,regionDifference,regionComplement,regionConnection,regionStats,regionPerimeter,regionHoles,regionContains,serializeRegion,deserializeRegion,regionDescriptor}=require('../.test-build/region.js');
+const {extractRegions,extractAreaRegion}=require('../.test-build/image.js');
+test('region run-length ops',()=>{
+  // two separated rects + overlap checks
+  const a=makeRegion(10,6,[1,1,4, 2,1,4, 4,6,9]);
+  const b=makeRegion(10,6,[1,3,6, 2,3,6]);
+  assert.equal(regionStats(a).area,9);
+  assert.equal(regionStats(regionUnion(a,b)).area,13);
+  assert.equal(regionStats(regionIntersection(a,b)).area,2);
+  assert.equal(regionStats(regionDifference(a,b)).area,7);
+  assert.equal(regionStats(regionComplement(a)).area,60-9);
+  assert.equal(regionContains(a,3,1),true);
+  assert.equal(regionContains(a,4,1),false);
+  assert.equal(regionPerimeter(makeRegion(10,10,[2,2,5, 3,2,5, 4,2,5])),12);
+  // mask round trip
+  const mask=regionToMask(a);
+  assert.deepEqual([...regionFromMask(mask,10,6).runs],[...a.runs]);
+  // serialize round trip
+  const back=deserializeRegion(serializeRegion(a));
+  assert.deepEqual([...back.runs],[...a.runs]);
+  assert.equal(back.width,10);
+  assert.throws(()=>deserializeRegion(new Uint8Array([1,2,3])),/HGR1/);
+  const d=regionDescriptor(a,0,'file:///x.hgr');
+  assert.equal(d.name,'RetRoi[0]');
+  assert.equal(d.file,'file:///x.hgr');
+  assert.equal(d.area,9);
+});
+test('region connection and holes',()=>{
+  // ring (hole) + separate blob; diagonal touch connects only at 8
+  const ring=makeRegion(12,12,[2,2,7, 3,2,3, 3,6,7, 4,2,3, 4,6,7, 5,2,3, 5,6,7, 6,2,7, 9,9,10, 10,10,11]);
+  const comps8=regionConnection(ring,8);
+  assert.equal(comps8.length,2); // diagonal pixels connect at 8
+  const comps4=regionConnection(ring,4);
+  assert.equal(comps4.length,3);
+  assert.equal(regionHoles(comps8[0]),1);
+});
+test('area and blob extraction produce regions (simulation)',()=>{
+  const im=demoRaster(); // dark circle + bright bar on mid gray
+  const blobsFound=extractRegions(im,{threshold:120,invert:true,minArea:10});
+  assert.ok(blobsFound.length>=1);
+  assert.ok(blobsFound[0].area>1000);
+  assert.ok(blobsFound[0].region.runs.length>0);
+  const {region,components}=extractAreaRegion(im,{threshold:120,invert:true,minArea:10});
+  assert.equal(regionStats(region).area,components.reduce((a,c)=>a+c.area,0));
+});
+test('engine: blob RetRoi feeds downstream inspection ROI',async()=>{
+  const system=defSys(); const job=defJob();
+  const saved=[];
+  job.units=[
+    {id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'count',min:1},{output:'RetRoi[0].area',min:100}]},
+    {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiBlockName:'ブロブ検査001',judgement:[{output:'mean',max:120}]},
+    {id:'u-area',name:'エリア抽出001',kind:'inspection',inspectionType:'area',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'area',min:100}]},
+  ];
+  job.finalJudgementExpression='ブロブ検査001.ok && 濃淡検査001.ok && エリア抽出001.RetRoi[0].area > 100';
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
+    saveRegion:async(info)=>{saved.push(info);return `file:///regions/${info.blockName}-RetRoi${info.index}.hgr`},
+  });
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>[u.unitName,u.judgement,u.error,u.outputs.judgementReasons])));
+  const blobOut=r.units.find(u=>u.unitName==='ブロブ検査001').outputs;
+  assert.equal(blobOut.RetRoi[0].name,'RetRoi[0]');
+  assert.match(blobOut.RetRoi[0].file,/RetRoi0\.hgr$/);
+  assert.ok(saved.length>=2); // blob regions + area region
+  // outputs stay JSON-serializable (no Int32Array runs in the log)
+  assert.doesNotThrow(()=>JSON.stringify(r));
+  assert.ok(!JSON.stringify(r).includes('__regions'));
+});
+test('validator: roiBlockName target and region system ROI',()=>{
+  const system=defSys(); const job=defJob();
+  job.units.push({id:'u-x',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiBlockName:'濃淡検査001'});
+  const r=validateJob(job,{system,jobs:[job]});
+  assert.ok(r.errors.some(e=>/ROIを出力しません/.test(e.message)));
+  const sys2=defSys();
+  sys2.rois.push({id:'roi-reg',name:'ROI900',shape:'region',x:0,y:0,width:10,height:10,maskMode:'inside'});
+  const {validateSystem}=require('../.test-build/validate.js');
+  const r2=validateSystem(sys2);
+  assert.ok(r2.errors.some(e=>/regionFile/.test(e.message)));
+});
+
+test('region scale: many components, sparse rows, unionAll equals folded union',()=>{
+  // 7856-component class mask on a full frame (past device freeze size),
+  // small circles on a grid; results must match the pre-fix semantics.
+  const W=4032,H=3024,mask=new Uint8Array(W*H);let n=0;
+  outer:for(let gy=0;gy<90;gy++)for(let gx=0;gx<90;gx++){
+    if(n>=7856)break outer;
+    const cx=20+gx*44,cy=20+gy*33,r=8;
+    for(let y=cy-r;y<cy+r;y++)for(let x=cx-r;x<cx+r;x++)if((x-cx)**2+(y-cy)**2<r*r)mask[y*W+x]=255;
+    n++;
+  }
+  const whole=regionFromMask(mask,W,H);
+  const comps=regionConnection(whole,8);
+  assert.equal(comps.length,7856);
+  // sparse row index: occupied rows only, never full height per component
+  for(const c of comps)assert.ok(c.rowYs.length<=17&&c.rowStarts.length===c.rowYs.length+1);
+  let area=0,per=0,holes=0;
+  for(const c of comps){area+=regionStats(c).area;per+=regionPerimeter(c);holes+=regionHoles(c)}
+  assert.equal(area,1516208);
+  assert.equal(per,471360);
+  assert.equal(holes,0);
+  const union=regionUnionAll(comps,W,H);
+  assert.equal(regionStats(union).area,area);
+  assert.deepEqual([...union.runs],[...whole.runs]);
+  // unionAll with overlap equals folded pairwise union
+  const a=makeRegion(10,6,[1,1,4,2,1,4,4,6,9]);
+  const b=makeRegion(10,6,[1,3,6,2,3,6]);
+  const c=makeRegion(10,6,[4,0,3,5,0,3]);
+  assert.deepEqual([...regionUnionAll([a,b,c],10,6).runs],[...regionUnion(regionUnion(a,b),c).runs]);
+  assert.deepEqual([...regionUnionAll([],10,6).runs],[]);
+  // sparse-row ops on rows far apart (empty rows between)
+  const sparse=makeRegion(20,3000,[0,0,5,2999,10,15]);
+  assert.equal(regionContains(sparse,2,0),true);
+  assert.equal(regionContains(sparse,2,1500),false);
+  assert.equal(regionContains(sparse,12,2999),true);
+  assert.equal(regionPerimeter(sparse),2*(5+1)+2*(5+1));
+  assert.equal(regionConnection(sparse,8).length,2);
+  assert.equal(regionStats(regionDifference(sparse,makeRegion(20,3000,[2999,12,20]))).area,5+2);
+  assert.equal(regionStats(regionIntersection(sparse,makeRegion(20,3000,[0,3,9]))).area,2);
+});
+test('engine: saveRegions batch hook receives all regions once',async()=>{
+  const system=defSys(); const job=defJob();
+  const batches=[];
+  job.units=[
+    {id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'count',min:1}]},
+  ];
+  job.finalJudgementExpression='ブロブ検査001.ok';
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
+    saveRegions:async(info)=>{batches.push(info);return info.regions.map((_,i)=>`file:///regions/${info.blockName}-RetRoi${i}.hgr`)},
+  });
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK');
+  assert.equal(batches.length,1);
+  const blobOut=r.units.find(u=>u.unitName==='ブロブ検査001').outputs;
+  assert.equal(blobOut.RetRoi.length,batches[0].regions.length);
+  assert.match(blobOut.RetRoi[0].file,/RetRoi0\.hgr$/);
 });

@@ -1,36 +1,183 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
-export const defaultSystem=():SystemDef=>({version:2,masterImages:[],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
+export const defaultSystem=():SystemDef=>({version:2,masterImages:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
  captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center'}],
- rois:[{id:'roi-main',name:'メインROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],
+ rois:[{id:'roi-001',name:'ROI001',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'},{id:'roi-002',name:'ROI002',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],
  variables:[{id:'var-total-ng',name:'累計NG数',scope:'system',type:'number',initial:[0],persist:true}]});
 export const defaultJob=():Job=>({id:'job-demo',name:'デモ検査ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'濃淡検査001.判定 = OK and ブロブ検査001.判定 = OK',variables:[{id:'var-ng',name:'NG数',scope:'job',type:'number',initial:[0]}],units:[
  {id:'u-capture',name:'撮像001',kind:'capture',captureUnitId:'cap-back',captureUnitName:'撮像条件001'},
- {id:'u-pre',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocess:[{id:'pre-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]},
- {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'前処理001',rois:[{id:'roi-gray',name:'ROI',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'}],params:{},judgement:[{output:'mean',min:20,max:240}]},
- {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',rois:[{id:'roi-blob',name:'gROI001',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],params:{threshold:100},judgement:[{output:'count',min:1}]},
+ {id:'u-pre',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocessRefName:'前処理定義001'},
+ {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'前処理001',roiRefs:['ROI001'],params:{},judgement:[{output:'mean',min:20,max:240}]},
+ {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:['ROI002'],params:{threshold:120},judgement:[{output:'count',min:1}]},
  {id:'u-wait',name:'確認待ち001',kind:'wait',params:{message:'ステップ2: 対象を確認してください',timeoutSeconds:0,timeoutAction:'ng-next'}}
 ]});
+
+/** Inline job preprocess steps -> system preprocess definition (reference).
+ * Recursive: switch cases and repeat bodies included, so no step stays
+ * hidden inside a block (editing lives only in the preprocess tab). */
+export function migrateInlinePreprocess(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
+  system={...system,preprocessDefs:[...(system.preprocessDefs??[])]};
+  const defName=()=>{let n=1;while(system.preprocessDefs!.some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;return `前処理定義${String(n).padStart(3,'0')}`};
+  const walk=(units:any[]):any[]=>{
+    const out:any[]=[];
+    for(const u0 of units){
+      let u={...u0};
+      if(u.body)u.body=walk(u.body);
+      if(u.cases)u.cases=u.cases.map((c:any)=>({...c,units:walk(c.units??[])}));
+      if(u.kind==='inspection'&&u.preprocess?.length){
+        const name=defName();
+        system.preprocessDefs!.push({id:`predef-${u.id}`,name,steps:u.preprocess});
+        const blockName=`前処理_${u.name}`;
+        out.push({id:`pre-${u.id}`,name:blockName,kind:'preprocess',captureBlockName:u.captureBlockName,preprocessRefName:name});
+        const{preprocess,...rest}=u;u={...rest,captureBlockName:blockName};
+      }else if(u.kind==='preprocess'&&u.preprocess?.length){
+        const name=defName();
+        const steps=[...((system.preprocessDefs??[]).find(d=>d.name===u.preprocessRefName)?.steps??[]),...u.preprocess];
+        system.preprocessDefs!.push({id:`predef-${u.id}`,name,steps});
+        const{preprocess,...rest}=u;u={...rest,preprocessRefName:name};
+      }
+      out.push(u);
+    }
+    return out;
+  };
+  jobs=jobs.map(job=>({...job,units:walk(job.units as any[])}));
+  return{system,jobs};
+}
+
+/** Mean filter steps -> blur steps. The mean (box) filter was removed
+ * 2026-12-20 as equivalent to blur (Gaussian); existing steps in system
+ * preprocess definitions and legacy inline unit steps migrate on
+ * load/import, parameters rewritten to the blur form
+ * (ksize_x / ksize_y / sigma_x / sigma_y / borderType).
+ * Inputs are not mutated, so import can prepare a candidate and cancel. */
+export function migrateMeanFilterSteps(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
+  const convert=(steps:any[]|undefined)=>steps?.map(step=>step?.type!=='mean'?step:{
+    ...step,type:'blur',
+    params:{
+      ksize_x:step.params?.ksize_x??3,
+      ksize_y:step.params?.ksize_y??3,
+      sigma_x:step.params?.sigma_x??0,
+      sigma_y:step.params?.sigma_y??0,
+      borderType:step.params?.borderType??'BORDER_REFLECT',
+    },
+  });
+  const walk=(units:any[]):any[]=>units.map(u0=>{
+    const u:any={...u0};
+    if(u.preprocess)u.preprocess=convert(u.preprocess);
+    if(u.body)u.body=walk(u.body);
+    if(u.cases)u.cases=u.cases.map((c:any)=>({...c,units:walk(c.units??[])}));
+    return u;
+  });
+  return{
+    system:{...system,preprocessDefs:(system.preprocessDefs??[]).map(d=>({...d,steps:convert(d.steps)??[]}))},
+    jobs:jobs.map(job=>({...job,units:walk(job.units as any[])})),
+  };
+}
+
+/** Inline job ROIs (unit.rois) -> system ROIs referenced by roiRefs, and
+ * legacy auto names gROI001 -> ROI001. Recursive: switch cases and repeat
+ * bodies included, so no ROI stays hidden inside a block (editing lives
+ * only in the ROI tab; job blocks only select a system ROI by name).
+ * User-chosen names are kept; only gROI+3digits auto names are renamed.
+ * Name collisions get a serial alternative name. References follow:
+ * roiRefs, judgement roi, judgement/final expressions (block.ROI.output).
+ * Inputs are not mutated, so import can prepare a candidate and cancel. */
+export function migrateInlineRois(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
+  const auto=/^gROI(\d{3})$/;
+  const rois=(system.rois??[]).map(r=>({...r}));
+  const taken=new Set(rois.filter(r=>!auto.test(r.name)).map(r=>r.name));
+  const renames=new Map<string,string>();
+  const nextRoiName=()=>{let n=1;while(taken.has(`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;taken.add(name);return name};
+  const allocate=(desired:string):string=>{
+    if(desired&&!taken.has(desired)){taken.add(desired);return desired}
+    if(!desired||/^(?:gROI|ROI)\d{3}$/.test(desired))return nextRoiName();
+    let n=2;while(taken.has(`${desired}_${n}`))n++;const name=`${desired}_${n}`;taken.add(name);return name;
+  };
+  for(const r of rois){
+    const m=auto.exec(r.name);
+    if(!m)continue;
+    const candidate=`ROI${m[1]}`;
+    r.name=taken.has(candidate)?nextRoiName():(taken.add(candidate),candidate);
+    if(!renames.has(`gROI${m[1]}`))renames.set(`gROI${m[1]}`,r.name);
+  }
+  const roiIds=new Set(rois.map(r=>r.id));
+  const localMaps=new WeakMap<object,Map<string,string>>();
+  const transform=(units:any[]):any[]=>units.map(u0=>{
+    const u:any={...u0};
+    if(u.body)u.body=transform(u.body);
+    if(u.cases)u.cases=u.cases.map((c:any)=>({...c,units:transform(c.units??[])}));
+    if(Array.isArray(u.rois)){
+      const local=new Map<string,string>();
+      const refs:string[]=[...(u.roiRefs??[])];
+      for(const roi0 of u.rois){
+        const roi={...roi0};
+        const oldName=typeof roi.name==='string'?roi.name:'';
+        const m=auto.exec(oldName);
+        roi.name=allocate(m?`ROI${m[1]}`:oldName);
+        if(!roi.id||roiIds.has(roi.id)){let id=uid('roi');while(roiIds.has(id))id=uid('roi');roi.id=id}
+        roiIds.add(roi.id);
+        rois.push(roi);
+        if(oldName&&!local.has(oldName))local.set(oldName,roi.name);
+        if(m&&!renames.has(oldName))renames.set(oldName,roi.name);
+        if(!refs.includes(roi.name))refs.push(roi.name);
+      }
+      if(refs.length)u.roiRefs=refs;else delete u.roiRefs;
+      delete u.rois;
+      localMaps.set(u,local);
+    }
+    return u;
+  });
+  const outJobs=jobs.map(job=>({...job,units:transform(job.units as any[])}));
+  const mapRef=(name:string,local?:Map<string,string>):string=>{
+    if(local?.has(name))return local.get(name)!;
+    if(renames.has(name))return renames.get(name)!;
+    const m=auto.exec(name);return m?`ROI${m[1]}`:name;
+  };
+  // block.gROI001.output -> block.ROI001.output (middle segment only, so a
+  // unit named gROI001 in gROI001.ok is not touched).
+  const fixMiddle=(expr:string,local?:Map<string,string>):string=>
+    expr.replace(/\.gROI(\d{3})(?=\.)/g,(whole,digits)=>`.${mapRef(`gROI${digits}`,local)}`);
+  const fixRefs=(units:any[])=>{
+    for(const u of units){
+      const local=localMaps.get(u);
+      if(u.roiRefs)u.roiRefs=[...new Set(u.roiRefs.map((n:string)=>mapRef(n)))];
+      if(u.judgement)u.judgement=u.judgement.map((c:any)=>c?.roi?{...c,roi:mapRef(c.roi,local)}:c);
+      if(typeof u.judgementExpression==='string'){
+        let expr=fixMiddle(u.judgementExpression,local);
+        // Direct output reference inside the block: gROI001.mean >= 10
+        expr=expr.replace(/(^|[^A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー.])gROI(\d{3})(?=\.)/g,
+          (_w,prefix,digits)=>`${prefix}${mapRef(`gROI${digits}`,local)}`);
+        u.judgementExpression=expr;
+      }
+      if(u.params&&typeof u.params.expression==='string')u.params={...u.params,expression:fixMiddle(u.params.expression,local)};
+      for(const c of u.cases??[]){if(typeof c.condition==='string')c.condition=fixMiddle(c.condition,local);fixRefs(c.units??[])}
+      if(u.body)fixRefs(u.body);
+    }
+  };
+  for(const job of outJobs){
+    fixRefs(job.units as any[]);
+    if(job.finalJudgementExpression)job.finalJudgementExpression=fixMiddle(job.finalJudgementExpression);
+  }
+  return{system:{...system,rois},jobs:outJobs};
+}
 
 /** One-time rename of legacy names to 001 numbering, updating references. */
 export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
   system={...system,captureUnits:system.captureUnits.map((c:any)=>{const{preprocess,...rest}=c;return rest})};
-  jobs=jobs.map(job=>{const units:any[]=[];for(const u of job.units as any[]){if(u.kind==='inspection'&&u.preprocess?.length){const name=`前処理_${u.name}`;units.push({id:`pre-${u.id}`,name,kind:'preprocess',captureBlockName:u.captureBlockName,preprocess:u.preprocess});const{preprocess,...rest}=u;units.push({...rest,captureBlockName:name})}else units.push(u)}return{...job,units}});
   delete (system as any).backgroundExecution;
+  ({system,jobs}=migrateInlinePreprocess(system,jobs));
+  ({system,jobs}=migrateInlineRois(system,jobs));
+  ({system,jobs}=migrateMeanFilterSteps(system,jobs));
   const renames=new Map<string,string>();
   const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
   const condTaken=new Set(system.captureUnits.filter(c=>/^撮像条件\d{3}$/.test(c.name)).map(c=>c.name));
   system.captureUnits.forEach(c=>{if(!/^撮像条件\d{3}$/.test(c.name)){const to=num('撮像条件',condTaken);renames.set(c.name,to);c.name=to}});
-  const roiTaken=new Set(system.rois.filter(r=>/^gROI\d{3}$/.test(r.name)).map(r=>r.name));
-  system.rois.forEach(r=>{if(!/^gROI\d{3}$/.test(r.name)){const to=num('gROI',roiTaken);renames.set(r.name,to);r.name=to}});
   const fixStr=(v?:string)=>v&&renames.has(v)?renames.get(v):v;
   (system.masterImages??[]).forEach(m=>{m.captureConditionName=fixStr(m.captureConditionName)});
   system.rois.forEach(r=>{r.captureConditionName=fixStr(r.captureConditionName)});
   const fixUnits=(units:FlowUnit[])=>units.forEach(u=>{
     if(!/\d{3}$/.test(u.name)){const base=u.name.replace(/\d+$/,'');const taken=new Set(units.map(x=>x.name));const to=num(base,taken);renames.set(u.name,to);u.name=to}
     u.captureUnitName=fixStr(u.captureUnitName);u.captureBlockName=fixStr(u.captureBlockName);
-    u.roiRefs=(u.roiRefs??[]).map(n=>renames.get(n)??n);
-    (u.judgement??[]).forEach(c=>{if(c.roi)c.roi=renames.get(c.roi)??c.roi});
     fixUnits(u.body??[]);(u.cases??[]).forEach(c=>fixUnits(c.units));
   });
   jobs.forEach(j=>{fixUnits(j.units);renames.forEach((to,from)=>{j.finalJudgementExpression=j.finalJudgementExpression.split(`${from}.`).join(`${to}.`)})});
