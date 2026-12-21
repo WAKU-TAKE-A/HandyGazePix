@@ -23,6 +23,8 @@ import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDe
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
 import { saveCredential } from './src/platform/credentials';
+import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
+import { addAdbRequestListener, copyFile, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
@@ -38,6 +40,7 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'特徴点マッチング',make:()=>({id:uid('unit'),name:'特徴点マッチング',kind:'inspection',inspectionType:'feature-matching',params:{templateUri:''},judgement:[{output:'score',min:0.3}]})},
   {label:'NCCマッチング',make:()=>({id:uid('unit'),name:'NCCマッチング',kind:'inspection',inspectionType:'matching-ncc',params:{templateUri:''},judgement:[{output:'score',min:0.8}]})},
   {label:'位置補正',make:()=>({id:uid('unit'),name:'位置補正',kind:'position-correction',params:{method:'orb'}})},
+  {label:'マスク演算',make:()=>({id:uid('unit'),name:'マスク演算',kind:'mask-op',params:{operation:'union',connectivity:'8'}})},
   {label:'AND/OR判定',make:()=>({id:uid('unit'),name:'AND判定',kind:'logic',targetBlockNames:[],params:{operation:'and'}})},
   {label:'アナログメーター',make:()=>({id:uid('unit'),name:'アナログメーター',kind:'inspection',inspectionType:'analog-meter',params:{},judgement:[]})},
   {label:'セグメンテーション',make:()=>({id:uid('unit'),name:'セグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:''},judgement:[]})},
@@ -102,6 +105,9 @@ function AppInner(){
   const [loggerInfo,setLoggerInfo]=useState(getLoggerInfo);
   const [lastFrameUri,setLastFrameUri]=useState<string|undefined>(undefined);
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
+  const activeLogSessionRef=useRef<RunLogSession|null>(null);
+  const stateRef=useRef({system,jobs,jobId});
+  stateRef.current={system,jobs,jobId};
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
   const jobHealth=useMemo(()=>validateJob(job,{system,jobs}),[job,system,jobs]);
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
@@ -164,16 +170,146 @@ function AppInner(){
     loadRegion:loadRegionFile,
     loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
+    onUnitLog:async(info)=>{if(activeLogSessionRef.current)await saveUnitLog(activeLogSessionRef.current,info)},
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission]);
+
+  const hasSaveLogUnit=(units:FlowUnit[]):boolean=>units.some(u=>u.saveLog||hasSaveLogUnit(u.body??[])||(u.cases??[]).some(c=>hasSaveLogUnit(c.units)));
 
   const run=async(simulation=false,count=1)=>{
     if(running)return;
     setRunning(true);
     logDebug('info','job','run_start',{job:job.name,simulation,count});
-    try{setStatus('実行中');for(let i=0;i<count;i++){const r=await engine.run(job.id,simulation);await saveRun(r);setStatus(`${r.jobName}: ${r.judgement}`);logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement});if(r.judgement==='BUSY')break}}
+    try{
+      setStatus('実行中');
+      const needLog=hasSaveLogUnit(job.units);
+      for(let i=0;i<count;i++){
+        const session=needLog?await createRunLogSession(job.name,system.runLog):null;
+        activeLogSessionRef.current=session;
+        try{
+          const r=await engine.run(job.id,simulation);
+          if(session)r.logDir=await finalizeRunLog(session,r);
+          await saveRun(r);
+          setStatus(`${r.jobName}: ${r.judgement}`);
+          logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
+          if(r.judgement==='BUSY')break;
+        }finally{
+          activeLogSessionRef.current=null;
+        }
+      }
+    }
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false)}
   };
+
+  // Hidden USB-debugging-only bridge (never rendered in UI; only binds 127.0.0.1 when ADB_ENABLED == 1).
+  useEffect(()=>{
+    let sub:{remove:()=>void}|null=null;
+    try{
+      if(!isAdbEnabled())return;
+      if(!startAdbBridge(18765))return;
+      sub=addAdbRequestListener((event)=>{
+        void (async()=>{
+          const reply=(status:number,data:unknown)=>{
+            try{resolveAdbResponse(event.requestId,status,JSON.stringify(data))}catch{/* ignore */}
+          };
+          try{
+            const cur=stateRef.current;
+            if(event.method==='GET'&&event.path==='/health'){
+              reply(200,{ok:true,jsBuild:JS_BUILD,adbEnabled:true,externalFilesDir:getExternalFilesDir(),jobs:cur.jobs.map(j=>({id:j.id,name:j.name}))});
+              return;
+            }
+            if(event.method==='POST'&&event.path==='/import'){
+              const raw=JSON.parse(event.body||'{}');
+              const bytes=new TextEncoder().encode(JSON.stringify(raw));
+              const pkg=importPackage(bytes);
+              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;
+              if(pkg.kind==='job'){
+                importedJob=reassignIds(pkg.payload) as Job;
+                importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
+                const fix=(units:FlowUnit[])=>units.forEach(u=>{if(u.kind==='capture'&&!cur.system.captureUnits.some(c=>c.name===u.captureUnitName||c.id===u.captureUnitId)){u.captureUnitName=cur.system.captureUnits[0]?.name;u.captureUnitId=cur.system.captureUnits[0]?.id}fix(u.body??[]);(u.cases??[]).forEach(c=>fix(c.units))});
+                fix(importedJob.units);
+                let migrated=migrateInlinePreprocess(cur.system,[...cur.jobs,importedJob]);
+                migrated=migrateInlineRois(migrated.system,migrated.jobs);
+                migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+                pkg.payload=importedJob;
+              }else if(pkg.kind==='system'){
+                const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
+                candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+              }
+              const val=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+              if(val.errors.length){
+                reply(400,{ok:false,errors:val.errors});
+                return;
+              }
+              setSystem(candidateSystem);
+              setJobs(candidateJobs);
+              if(importedJob)setJobId(importedJob.id);
+              stateRef.current={system:candidateSystem,jobs:candidateJobs,jobId:importedJob?.id??cur.jobId};
+              reply(200,{ok:true,kind:pkg.kind,jobId:importedJob?.id,jobName:importedJob?.name,warnings:val.warnings});
+              return;
+            }
+            if(event.method==='POST'&&event.path==='/run'){
+              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean};
+              const target=cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName))??cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
+              if(!target){reply(404,{ok:false,error:'job not found'});return}
+              const forceSaveLog=req.forceSaveLog!==false;
+              const session=forceSaveLog||hasSaveLogUnit(target.units)?await createRunLogSession(target.name,cur.system.runLog):null;
+              const adbEngine=new ExecutionEngine(cur.system,cur.jobs,{
+                capture:async(captureUnitId,unit)=>{
+                  if(req.imagePath){
+                    const FileSystem=require('expo-file-system/legacy');
+                    const ext=(req.imagePath.split('?')[0].match(/\.([A-Za-z0-9]{1,5})$/)?.[1]||'png').toLowerCase();
+                    const cacheDest=`${FileSystem.cacheDirectory}adb-input-${Date.now()}.${ext}`;
+                    copyFile(req.imagePath,cacheDest);
+                    return captureFromSource({id:'adb-image',name:'adb-image',kind:'image-file',uri:cacheDest,capabilities:[]});
+                  }
+                  return capture(captureUnitId,unit);
+                },
+                inspectNative,
+                saveRegion:saveRegionFile,
+                saveRegions:saveRegionFiles,
+                loadRegion:loadRegionFile,
+                loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
+                onUnitLog:async(info)=>{if(session)await saveUnitLog(session,info)},
+              });
+              const r=await adbEngine.run(target.id,false,{forceSaveLog});
+              if(session)r.logDir=await finalizeRunLog(session,r);
+              await saveRun(r);
+              const totalMs=Math.max(0,Date.parse(r.finishedAt)-Date.parse(r.startedAt));
+              reply(200,{
+                ok:true,
+                runId:r.runId,
+                jobId:r.jobId,
+                jobName:r.jobName,
+                judgement:r.judgement,
+                totalMs,
+                logDir:r.logDir,
+                units:r.units.map(u=>{
+                  const o=u.outputs as Record<string,unknown>;
+                  return {
+                    unitName:u.unitName,
+                    judgement:u.judgement,
+                    ms:Math.max(0,Date.parse(u.finishedAt)-Date.parse(u.startedAt)),
+                    error:u.error,
+                    count:o.count,
+                    area:o.area,
+                    mean:o.mean,
+                    score:o.score,
+                  };
+                }),
+              });
+              return;
+            }
+            reply(404,{ok:false,error:`unknown endpoint: ${event.method} ${event.path}`});
+          }catch(e){
+            reply(500,{ok:false,error:e instanceof Error?e.message:String(e)});
+          }
+        })();
+      });
+    }catch{/* ignore bridge init errors */}
+    return ()=>{sub?.remove();stopAdbBridge()};
+  },[]);
   const addSource=()=>setSystem({...system,sources:[...system.sources,{id:uid('src'),name:(()=>{let n=1;while(system.sources.some(x=>x.name===`画像ソース${String(n).padStart(3,'0')}`))n++;return `画像ソース${String(n).padStart(3,'0')}`})(),kind:'phone-back',capabilities:['preview','capture','focus']}]});
   const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
     const id=uid('master');
@@ -281,9 +417,9 @@ function AppInner(){
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}><Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??'')).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
-                const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
+                const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,roiBlockName:u.roiBlockName===old?next.name:u.roiBlockName,maskInput1:u.maskInput1===old?next.name:u.maskInput1,maskInput2:u.maskInput2===old?next.name:u.maskInput2,maskBlockNames:u.maskBlockNames?.map(n=>n===old?next.name:n),targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
@@ -358,7 +494,7 @@ function AppInner(){
         {system.rois.filter(r=>!focusRoiId||r.id===focusRoiId).map((r,idx)=><View key={r.id} style={styles.card}>{header(r.id,r.name)}{openIds.has(r.id)&&<>
           {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
-          <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)});setJobs(prev=>{const fixExpr=(expr?:string)=>expr?expr.split(`.${r.name}.`).join(`.${name}.`):expr;const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>n===r.name?name:n),judgement:(u.judgement??[]).map(c=>c.roi===r.name?{...c,roi:name}:c),judgementExpression:u.judgementExpression?.startsWith(`${r.name}.`)?`${name}.${u.judgementExpression.slice(r.name.length+1)}`:fixExpr(u.judgementExpression),body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,condition:fixExpr(c.condition),units:fix(c.units)}))}));return prev.map(j=>({...j,finalJudgementExpression:fixExpr(j.finalJudgementExpression)??j.finalJudgementExpression,units:fix(j.units)}))})}}/>
+          <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)});setJobs(prev=>{const fixExpr=(expr?:string)=>expr?expr.split(`.${r.name}.`).join(`.${name}.`):expr;const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>n===r.name?name:n),maskInput1:u.maskInput1===r.name?name:u.maskInput1,maskInput2:u.maskInput2===r.name?name:u.maskInput2,judgementExpression:u.judgementExpression?.startsWith(`${r.name}.`)?`${name}.${u.judgementExpression.slice(r.name.length+1)}`:fixExpr(u.judgementExpression),body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,condition:fixExpr(c.condition),units:fix(c.units)}))}));return prev.map(j=>({...j,finalJudgementExpression:fixExpr(j.finalJudgementExpression)??j.finalJudgementExpression,units:fix(j.units)}))})}}/>
           <Text>撮像条件</Text>
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
             <Pressable style={[styles.chip,!r.captureConditionName&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:undefined,anchor:x.anchor??'full'}:x)})}><Text>選択しない</Text></Pressable>
@@ -428,6 +564,13 @@ function AppInner(){
         <Text style={styles.label}>世代数（1〜50）</Text>
         <TextInput key={`loggen-${system.debugLog?.generations??50}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.generations??50)} onEndEditing={e=>{const gen=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(gen)||gen<=0)return;const applied=setDebugLogConfig({generations:gen});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
         <Text>合計上限は約{Math.round((system.debugLog?.maxFileKiB??200)*(system.debugLog?.generations??50)/1024)}MiB。世代数を減らすと古い世代は削除されます。</Text>
+        <Text style={styles.section}>ブロックログ出力（オーバーレイ描画上限）</Text>
+        <Text style={styles.label}>最大マスク数（1〜200）</Text>
+        <TextInput key={`ovmasks-${system.runLog?.overlayMaxMasks??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.runLog?.overlayMaxMasks??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>200)return;setSystem({...system,runLog:{overlayMaxMasks:v,overlayMaxRunsPerMask:system.runLog?.overlayMaxRunsPerMask??3000,overlayMaxBlobs:system.runLog?.overlayMaxBlobs??500}})}}/>
+        <Text style={styles.label}>1マスクあたり最大ラン数（100〜50000）</Text>
+        <TextInput key={`ovruns-${system.runLog?.overlayMaxRunsPerMask??3000}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.runLog?.overlayMaxRunsPerMask??3000)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<100||v>50000)return;setSystem({...system,runLog:{overlayMaxMasks:system.runLog?.overlayMaxMasks??20,overlayMaxRunsPerMask:v,overlayMaxBlobs:system.runLog?.overlayMaxBlobs??500}})}}/>
+        <Text style={styles.label}>最大ブロブ描画数（1〜5000）</Text>
+        <TextInput key={`ovblobs-${system.runLog?.overlayMaxBlobs??500}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.runLog?.overlayMaxBlobs??500)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>5000)return;setSystem({...system,runLog:{overlayMaxMasks:system.runLog?.overlayMaxMasks??20,overlayMaxRunsPerMask:system.runLog?.overlayMaxRunsPerMask??3000,overlayMaxBlobs:v}})}}/>
         <Text style={styles.section}>ネイティブモジュール（個別読み込み確認）</Text>
         <Text>起動時には読み込みません。1つずつ確認すると、落ちるモジュールを特定できます。</Text>
         {NATIVE_MODULE_NAMES.map(name=><View key={name} style={styles.row}><Text>{name}: {nativeStates[name]}</Text><Button title="読み込む" onPress={()=>{checkNativeModule(name);setNativeStates(nativeModuleStates())}}/></View>)}

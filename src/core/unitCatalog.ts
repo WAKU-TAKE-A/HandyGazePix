@@ -287,6 +287,15 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   },
   { kind: 'inspection', label: '検査', implemented: 'js', note: 'inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。', params: [], outputs: [] },
   {
+    kind: 'mask-op', label: 'マスク演算', implemented: 'js',
+    note: 'ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)を実行し、RetRoi[i]として出力する。',
+    params: [
+      en('operation', '演算', ['union', 'intersection', 'difference', 'complement', 'connection'], { default: 'union', description: '結合(union)/交差(intersection)/差分(difference)/反転(complement)/分割(connection)' }),
+      en('connectivity', '連結性', ['4', '8'], { default: '8', description: '分割(connection)時の連結性' }),
+    ],
+    outputs: [out('count', 'マスク数', 'integer'), out('area', '面積', 'integer', 'px'), out('areas', '面積一覧', 'array'), out('RetRoi', 'マスク一覧（RetRoi[i]）', 'array'), out('rois', 'マスク一覧（RetRoiと同じ）', 'array')],
+  },
+  {
     kind: 'switch', label: '分岐', implemented: 'js',
     note: 'cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。',
     params: [],

@@ -14,7 +14,7 @@
 // only, never the full frame height, so many small components stay
 // cheap. Pixels are never expanded except when a mask is explicitly
 // requested for OpenCV / display.
-import type { RegionDescriptor, RunLengthRegion } from './types';
+import type { RegionDescriptor, Roi, RunLengthRegion } from './types';
 
 export type { RunLengthRegion };
 
@@ -669,4 +669,151 @@ export function regionTranslate(
     triples.push(region.runs[i] + dy, region.runs[i + 1] + dx, region.runs[i + 2] + dx);
   }
   return makeRegion(width, height, triples);
+}
+
+function pointInPolygonLocal(x: number, y: number, pts: { x: number; y: number }[]): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x, yi = pts[i].y;
+    const xj = pts[j].x, yj = pts[j].y;
+    const hit = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-9) + xi;
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInRoiLocal(x: number, y: number, roi: Roi): boolean {
+  const cx = roi.x + roi.width / 2;
+  const cy = roi.y + roi.height / 2;
+  let inside = false;
+  if (roi.shape === 'rect') {
+    inside = x >= roi.x && x < roi.x + roi.width && y >= roi.y && y < roi.y + roi.height;
+  } else if (roi.shape === 'rotated-rect') {
+    const a = (-(roi.angle ?? 0) * Math.PI) / 180;
+    const rx = (x - cx) * Math.cos(a) - (y - cy) * Math.sin(a) + cx;
+    const ry = (x - cx) * Math.sin(a) + (y - cy) * Math.cos(a) + cy;
+    inside = rx >= roi.x && rx < roi.x + roi.width && ry >= roi.y && ry < roi.y + roi.height;
+  } else if (roi.shape === 'circle' || roi.shape === 'annulus') {
+    const rx = roi.width / 2 || 1;
+    const ry = roi.height / 2 || 1;
+    const d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
+    inside = roi.shape === 'circle' ? d <= 1 : d <= 1 && d >= (roi.innerRadius ?? 0.5) ** 2;
+  } else if ((roi.shape === 'polygon' || roi.shape === 'free') && roi.points?.length) {
+    inside = pointInPolygonLocal(x, y, roi.points);
+  } else if (roi.shape === 'line' && roi.points && roi.points.length >= 2) {
+    const p1 = roi.points[0];
+    const p2 = roi.points[1];
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((x - p1.x) * dx + (y - p1.y) * dy) / len2));
+    const px = p1.x + t * dx;
+    const py = p1.y + t * dy;
+    const half = (roi.lineWidth ?? 8) / 2;
+    inside = (x - px) ** 2 + (y - py) ** 2 <= half * half;
+  }
+  return roi.maskMode === 'outside' ? !inside : inside;
+}
+
+/** Convert any ROI (system shape or run-length region) into a RunLengthRegion
+ * aligned to the given image size (width x height). */
+export function roiToRegion(roi: Roi, width: number, height: number): RunLengthRegion {
+  if (width <= 0 || height <= 0) return emptyRegion(Math.max(0, width), Math.max(0, height));
+  if (roi.shape === 'region' && roi.region) {
+    const base = roi.region.width === width && roi.region.height === height
+      ? roi.region
+      : regionTranslate(roi.region, 0, 0, width, height);
+    return roi.maskMode === 'outside' ? regionComplement(base) : base;
+  }
+  if (roi.shape === 'rect' && !roi.angle) {
+    const x0 = Math.max(0, Math.floor(roi.x));
+    const y0 = Math.max(0, Math.floor(roi.y));
+    const x1 = Math.min(width, Math.ceil(roi.x + roi.width));
+    const y1 = Math.min(height, Math.ceil(roi.y + roi.height));
+    const triples: number[] = [];
+    if (x1 > x0 && y1 > y0) {
+      for (let y = y0; y < y1; y++) triples.push(y, x0, x1);
+    }
+    const r = makeRegion(width, height, triples);
+    return roi.maskMode === 'outside' ? regionComplement(r) : r;
+  }
+  const triples: number[] = [];
+  const xStart = roi.maskMode === 'outside' ? 0 : Math.max(0, Math.floor(roi.x - roi.width));
+  const xEnd = roi.maskMode === 'outside' ? width : Math.min(width, Math.ceil(roi.x + roi.width * 2));
+  const yStart = roi.maskMode === 'outside' ? 0 : Math.max(0, Math.floor(roi.y - roi.height));
+  const yEnd = roi.maskMode === 'outside' ? height : Math.min(height, Math.ceil(roi.y + roi.height * 2));
+  for (let y = yStart; y < yEnd; y++) {
+    let runStart = -1;
+    for (let x = xStart; x < xEnd; x++) {
+      const hit = pointInRoiLocal(x, y, roi);
+      if (hit && runStart < 0) runStart = x;
+      else if (!hit && runStart >= 0) { triples.push(y, runStart, x); runStart = -1; }
+    }
+    if (runStart >= 0) triples.push(y, runStart, xEnd);
+  }
+  return makeRegion(width, height, triples);
+}
+
+export interface RegionSimilarity {
+  dx: number;
+  dy: number;
+  angleDeg: number;
+  scale: number;
+  referenceX: number;
+  referenceY: number;
+  centerX: number;
+  centerY: number;
+}
+
+/** Apply a similarity transform (translation + rotation + scale) to a
+ * RunLengthRegion by inverse mapping output pixels back to source runs. */
+export function regionTransform(
+  region: RunLengthRegion,
+  t: RegionSimilarity,
+  outWidth: number,
+  outHeight: number,
+): RunLengthRegion {
+  if (!region.runs.length || outWidth <= 0 || outHeight <= 0) {
+    return emptyRegion(Math.max(0, outWidth), Math.max(0, outHeight));
+  }
+  if (Math.abs(t.angleDeg) < 1e-6 && Math.abs(t.scale - 1) < 1e-6) {
+    return regionTranslate(region, Math.round(t.dx), Math.round(t.dy), outWidth, outHeight);
+  }
+  const st = regionStats(region);
+  const rad = (t.angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const fwd = (x: number, y: number) => {
+    const lx = (x - t.referenceX) * t.scale;
+    const ly = (y - t.referenceY) * t.scale;
+    return { x: t.centerX + lx * cos - ly * sin, y: t.centerY + lx * sin + ly * cos };
+  };
+  const corners = [
+    fwd(st.x, st.y),
+    fwd(st.x + st.width, st.y),
+    fwd(st.x, st.y + st.height),
+    fwd(st.x + st.width, st.y + st.height),
+  ];
+  const minX = Math.max(0, Math.floor(Math.min(...corners.map((c) => c.x))) - 1);
+  const maxX = Math.min(outWidth, Math.ceil(Math.max(...corners.map((c) => c.x))) + 1);
+  const minY = Math.max(0, Math.floor(Math.min(...corners.map((c) => c.y))) - 1);
+  const maxY = Math.min(outHeight, Math.ceil(Math.max(...corners.map((c) => c.y))) + 1);
+  if (maxX <= minX || maxY <= minY) return emptyRegion(outWidth, outHeight);
+
+  const invScale = t.scale > 1e-9 ? 1 / t.scale : 1;
+  const triples: number[] = [];
+  for (let oy = minY; oy < maxY; oy++) {
+    const dy = oy - t.centerY;
+    let runStart = -1;
+    for (let ox = minX; ox < maxX; ox++) {
+      const dx = ox - t.centerX;
+      const ix = Math.round((dx * cos + dy * sin) * invScale + t.referenceX);
+      const iy = Math.round((-dx * sin + dy * cos) * invScale + t.referenceY);
+      const hit = regionContains(region, ix, iy);
+      if (hit && runStart < 0) runStart = ox;
+      else if (!hit && runStart >= 0) { triples.push(oy, runStart, ox); runStart = -1; }
+    }
+    if (runStart >= 0) triples.push(oy, runStart, maxX);
+  }
+  return makeRegion(outWidth, outHeight, triples);
 }

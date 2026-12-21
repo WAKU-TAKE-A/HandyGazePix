@@ -92,3 +92,73 @@ export async function shapeMatch(
 ): Promise<ShapeResult> {
   return native.shapeMatch(templatePath, imagePath, options);
 }
+
+export interface AdbRequestEvent {
+  requestId: string;
+  method: string;
+  path: string;
+  body: string;
+}
+
+export function getExternalFilesDir(): string {
+  return typeof native.getExternalFilesDir === 'function' ? native.getExternalFilesDir() : '';
+}
+
+export function ensureDir(path: string): boolean {
+  return typeof native.ensureDir === 'function' ? Boolean(native.ensureDir(path)) : false;
+}
+
+export function writeTextFile(path: string, content: string): boolean {
+  return typeof native.writeTextFile === 'function' ? Boolean(native.writeTextFile(path, content)) : false;
+}
+
+export function copyFile(from: string, to: string): boolean {
+  return typeof native.copyFile === 'function' ? Boolean(native.copyFile(from, to)) : false;
+}
+
+export function listDir(path: string): string[] {
+  return typeof native.listDir === 'function' ? (native.listDir(path) as string[]) : [];
+}
+
+export function deletePath(path: string): boolean {
+  return typeof native.deletePath === 'function' ? Boolean(native.deletePath(path)) : false;
+}
+
+export function getImageDimensions(path: string): { width: number; height: number } {
+  if (typeof native.getImageDimensions === 'function') {
+    const res = native.getImageDimensions(path);
+    return { width: Number(res?.width ?? 0), height: Number(res?.height ?? 0) };
+  }
+  return { width: 0, height: 0 };
+}
+
+export function renderOverlayImage(srcPath: string, dstPath: string, overlayJson: string): boolean {
+  return typeof native.renderOverlayImage === 'function'
+    ? Boolean(native.renderOverlayImage(srcPath, dstPath, overlayJson))
+    : false;
+}
+
+export function isAdbEnabled(): boolean {
+  return typeof native.isAdbEnabled === 'function' ? Boolean(native.isAdbEnabled()) : false;
+}
+
+export function startAdbBridge(port = 18765): boolean {
+  return typeof native.startAdbBridge === 'function' ? Boolean(native.startAdbBridge(port)) : false;
+}
+
+export function stopAdbBridge(): void {
+  if (typeof native.stopAdbBridge === 'function') native.stopAdbBridge();
+}
+
+export function resolveAdbResponse(requestId: string, statusCode: number, jsonBody: string): void {
+  if (typeof native.resolveAdbResponse === 'function') {
+    native.resolveAdbResponse(requestId, statusCode, jsonBody);
+  }
+}
+
+export function addAdbRequestListener(cb: (event: AdbRequestEvent) => void): { remove: () => void } {
+  if (typeof native.addListener === 'function') {
+    return native.addListener('onAdbRequest', cb);
+  }
+  return { remove: () => {} };
+}

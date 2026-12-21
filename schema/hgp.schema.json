@@ -266,6 +266,69 @@
       "outputs": []
     },
     {
+      "kind": "mask-op",
+      "label": "マスク演算",
+      "implemented": "js",
+      "note": "ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)を実行し、RetRoi[i]として出力する。",
+      "params": [
+        {
+          "key": "operation",
+          "label": "演算",
+          "type": "enum",
+          "options": [
+            "union",
+            "intersection",
+            "difference",
+            "complement",
+            "connection"
+          ],
+          "effect": "processing",
+          "default": "union",
+          "description": "結合(union)/交差(intersection)/差分(difference)/反転(complement)/分割(connection)"
+        },
+        {
+          "key": "connectivity",
+          "label": "連結性",
+          "type": "enum",
+          "options": [
+            "4",
+            "8"
+          ],
+          "effect": "processing",
+          "default": "8",
+          "description": "分割(connection)時の連結性"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "マスク数",
+          "type": "integer"
+        },
+        {
+          "key": "area",
+          "label": "面積",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "areas",
+          "label": "面積一覧",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "マスク一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "マスク一覧（RetRoiと同じ）",
+          "type": "array"
+        }
+      ]
+    },
+    {
       "kind": "switch",
       "label": "分岐",
       "implemented": "js",
@@ -2940,25 +3003,10 @@
       "required": [
         "output"
       ],
-      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。",
+      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。",
       "properties": {
-        "roi": {
-          "type": "string",
-          "description": "対象ROI名（roiRefsで参照したシステムROI名、またはroiBlockName経由のRetRoi[i]）。複数ROIではROIごとに別々の判定を持つ。"
-        },
         "output": {
           "type": "string"
-        },
-        "aggregate": {
-          "enum": [
-            "all",
-            "any",
-            "max",
-            "min",
-            "mean",
-            "count"
-          ],
-          "description": "配列判定の集約。all=全要素、any=1つでも、max/min/mean/count=集約値で比較。空配列はcount以外NG、範囲外添字はNG。"
         },
         "min": {
           "type": "number"
@@ -3160,6 +3208,7 @@
             "position-correction",
             "logic",
             "inspection",
+            "mask-op",
             "switch",
             "repeat",
             "break",
@@ -3171,6 +3220,10 @@
             "communication",
             "plc"
           ]
+        },
+        "saveLog": {
+          "type": "boolean",
+          "description": "このブロックの実行結果（数値・途中画像）を実行日時フォルダへ保存する"
         },
         "inspectionType": {
           "enum": [
@@ -3220,6 +3273,21 @@
             "$ref": "#/$defs/name"
           },
           "description": "AND/OR判定ブロックの対象ブロック名一覧。先行ブロックのみ。"
+        },
+        "maskInput1": {
+          "$ref": "#/$defs/name",
+          "description": "マスク演算ブロックの第1入力（先行マスクブロック名またはシステムROI名）。差分演算では被減数。"
+        },
+        "maskInput2": {
+          "$ref": "#/$defs/name",
+          "description": "マスク演算ブロックの第2入力（先行マスクブロック名またはシステムROI名）。差分演算では減数。"
+        },
+        "maskBlockNames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "description": "マスク演算ブロックの入力マスクブロック名一覧（複数指定可）。先行ブロックのみ。"
         },
         "rois": {
           "type": "array",
@@ -3490,6 +3558,31 @@
               "minimum": 1,
               "maximum": 50,
               "default": 10
+            }
+          },
+          "additionalProperties": true
+        },
+        "runLog": {
+          "type": "object",
+          "description": "ブロックログ出力のオーバーレイ描画上限",
+          "properties": {
+            "overlayMaxMasks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20
+            },
+            "overlayMaxRunsPerMask": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 50000,
+              "default": 3000
+            },
+            "overlayMaxBlobs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "default": 500
             }
           },
           "additionalProperties": true

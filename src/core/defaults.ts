@@ -1,6 +1,6 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
-export const defaultSystem=():SystemDef=>({version:2,masterImages:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
+export const defaultSystem=():SystemDef=>({version:2,masterImages:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},runLog:{overlayMaxMasks:20,overlayMaxRunsPerMask:3000,overlayMaxBlobs:500},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
  captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center'}],
  rois:[{id:'roi-001',name:'ROI001',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'},{id:'roi-002',name:'ROI002',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],
  variables:[{id:'var-total-ng',name:'累計NG数',scope:'system',type:'number',initial:[0],persist:true}]});
@@ -141,7 +141,6 @@ export function migrateInlineRois(system:SystemDef,jobs:Job[]):{system:SystemDef
     for(const u of units){
       const local=localMaps.get(u);
       if(u.roiRefs)u.roiRefs=[...new Set(u.roiRefs.map((n:string)=>mapRef(n)))];
-      if(u.judgement)u.judgement=u.judgement.map((c:any)=>c?.roi?{...c,roi:mapRef(c.roi,local)}:c);
       if(typeof u.judgementExpression==='string'){
         let expr=fixMiddle(u.judgementExpression,local);
         // Direct output reference inside the block: gROI001.mean >= 10

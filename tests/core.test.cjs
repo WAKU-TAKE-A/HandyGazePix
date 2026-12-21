@@ -303,24 +303,46 @@ test('onnx input tensor: NCHW normalization on model-size data',()=>{
   assert.deepEqual([...t2],[1,-1, -1,1, -1,-1]);
   assert.throws(()=>buildInputTensor(new Uint8ClampedArray(4),2,1,[0,0,0],[1,1,1]),/不足/);
 });
-const {judgeCondition,parseSelector}=require('../.test-build/arrayJudgement.js');
 const {boundingRect,minAreaRect,minEnclosingCircle,inscribedRect,inscribedRotatedRect}=require('../.test-build/geometry.js');
 const {geometrySim}=require('../.test-build/image.js');
-test('array judgement selectors and aggregates',()=>{
-  const o={widths:[10,20,30,40],rois:[{width:5},{width:15}],empty:[]};
-  assert.equal(judgeCondition(o,{output:'widths[0]',min:5,max:15}),null);
-  assert.ok(judgeCondition(o,{output:'widths[9]',min:0}));
-  assert.equal(judgeCondition(o,{output:'widths[*]',min:10,max:40}),null);
-  assert.ok(judgeCondition(o,{output:'widths[1:3]',max:25}));
-  assert.equal(judgeCondition(o,{output:'widths[:2]',max:20}),null);
-  assert.equal(judgeCondition(o,{output:'widths[2:]',min:30}),null);
-  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'any',min:35}),null);
-  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'mean',min:25,max:25}),null);
-  assert.equal(judgeCondition(o,{output:'widths[*]',aggregate:'count',min:4,max:4}),null);
-  assert.equal(judgeCondition(o,{output:'empty[*]',aggregate:'count',max:0}),null);
-  assert.ok(judgeCondition(o,{output:'empty[*]',min:0}));
-  assert.equal(judgeCondition(o,{output:'rois[*].width',min:5,max:15}),null);
-  assert.equal(parseSelector('widths[1:5]').slice.end,5);
+test('regionTransform applies translation, rotation, and scale',()=>{
+  const {regionStats:rStats,regionTransform:rTransform,roiToRegion:rToReg}=require('../.test-build/region.js');
+  const r=rToReg({id:'r1',name:'R1',shape:'rect',x:10,y:20,width:30,height:10,maskMode:'inside'},200,200);
+  assert.equal(rStats(r).area,300);
+  const moved=rTransform(r,{dx:15,dy:35,angleDeg:0,scale:1,centerX:0,centerY:0,score:1},200,200);
+  const st=rStats(moved);
+  assert.equal(st.area,300);
+  assert.equal(st.x,25);
+  assert.equal(st.y,55);
+  const rot=rTransform(r,{dx:0,dy:0,angleDeg:90,scale:2,referenceX:25,referenceY:25,centerX:100,centerY:100},200,200);
+  assert.ok(rStats(rot).area>=1100&&rStats(rot).area<=1250,`expected ~1200, got ${rStats(rot).area}`);
+});
+test('mask-op explicit maskInput1/maskInput2 including order-sensitive difference',async()=>{
+  const sys={
+    version:2,sources:[],captureUnits:[{id:'c1',name:'cap1',sourceId:'s1',focusMode:'center'}],
+    rois:[
+      {id:'ra',name:'A',shape:'rect',x:0,y:0,width:10,height:10,maskMode:'inside'},
+      {id:'rb',name:'B',shape:'rect',x:5,y:0,width:15,height:10,maskMode:'inside'},
+    ],variables:[],
+  };
+  const job={
+    id:'jm',name:'maskJob',version:1,imageSave:'none',variables:[],
+    finalJudgementExpression:'u.判定 = OK and i.判定 = OK and dab.判定 = OK and dba.判定 = OK and c.判定 = OK and s.判定 = OK',
+    units:[
+      {id:'uc',name:'cap',kind:'capture',captureUnitId:'c1',captureUnitName:'cap1'},
+      {id:'uu',name:'u',kind:'mask-op',captureBlockName:'cap',maskInput1:'A',maskInput2:'B',params:{operation:'union'},judgement:[{output:'area',min:200,max:200}]},
+      {id:'ui',name:'i',kind:'mask-op',captureBlockName:'cap',maskInput1:'A',maskInput2:'B',params:{operation:'intersection'},judgement:[{output:'area',min:50,max:50}]},
+      {id:'ud1',name:'dab',kind:'mask-op',captureBlockName:'cap',maskInput1:'A',maskInput2:'B',params:{operation:'difference'},judgement:[{output:'area',min:50,max:50}]},
+      {id:'ud2',name:'dba',kind:'mask-op',captureBlockName:'cap',maskInput1:'B',maskInput2:'A',params:{operation:'difference'},judgement:[{output:'area',min:100,max:100}]},
+      {id:'ucp',name:'c',kind:'mask-op',captureBlockName:'cap',maskInput1:'A',params:{operation:'complement'},judgement:[{output:'area',min:900,max:900}]},
+      {id:'us',name:'s',kind:'mask-op',captureBlockName:'cap',maskInput1:'u',params:{operation:'connection',connectivity:'8'},judgement:[{output:'count',min:1,max:1}]},
+    ],
+  };
+  const eng=new ExecutionEngine(sys,[job],{capture:async()=>({id:'f1',sourceId:'s1',width:100,height:10,timestamp:'',orientation:0,mirrored:false})});
+  const res=await eng.run('jm',true);
+  assert.equal(res.judgement,'OK');
+  assert.equal(res.units.find(x=>x.unitName==='dab').outputs.area,50);
+  assert.equal(res.units.find(x=>x.unitName==='dba').outputs.area,100);
 });
 test('expression array slices and aggregates',()=>{
   const e=new ExpressionEvaluator(n=>({'検査.widths':[10,20,30,40],'検査.rois':[{width:5},{width:15}]})[n]);
@@ -482,15 +504,13 @@ test('ROI system-only: gROI rename, inline migration (nested), validator',()=>{
   assert.ok(!names.some(n=>/^gROI\d{3}$/.test(n)),'no gROI left: '+names);
   const mj=m.jobs[0];
   assert.deepEqual(mj.units[2].roiRefs,['ROI001']);
-  assert.equal(mj.units[2].judgement[0].roi,'ROI001');
   assert.equal(mj.units[2].judgementExpression,'ROI001.mean > 0');
   assert.equal(mj.finalJudgementExpression,'濃淡検査001.ROI001.mean > 0 && 濃淡検査001.ok');
-  // inline gROI001 collided with system ROI001 -> serial alternative, judgement follows
+  // inline gROI001 collided with system ROI001 -> serial alternative
   assert.equal(mj.units[3].rois,undefined);
   assert.equal(mj.units[3].roiRefs.length,1);
   assert.match(mj.units[3].roiRefs[0],/^ROI\d{3}$/);
   assert.notEqual(mj.units[3].roiRefs[0],'ROI001');
-  assert.equal(mj.units[3].judgement[0].roi,mj.units[3].roiRefs[0]);
   const inline=m.system.rois.find(r=>r.name===mj.units[3].roiRefs[0]);
   assert.equal(inline.width,30); assert.equal(inline.x,1);
   // nested inline ROIs migrated, custom name kept / collision serialised
@@ -499,7 +519,6 @@ test('ROI system-only: gROI rename, inline migration (nested), validator',()=>{
   assert.deepEqual(sw.cases[0].units[0].roiRefs,['検査領域']);
   assert.equal(rp.body[0].rois,undefined);
   assert.deepEqual(rp.body[0].roiRefs,['メインROI_2']);
-  assert.equal(rp.body[0].judgement[0].roi,'メインROI_2');
   // every roiRef resolves in system; migration is idempotent
   const allRefs=JSON.stringify(mj).match(/"roiRefs":\[([^\]]*)\]/g)??[];
   assert.ok(allRefs.length>=4);
@@ -697,7 +716,7 @@ test('engine: blob RetRoi feeds downstream inspection ROI',async()=>{
   const saved=[];
   job.units=[
     {id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
-    {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'count',min:1},{output:'RetRoi[0].area',min:100}]},
+    {id:'u-blob',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'count',min:1}],judgementExpression:'RetRoi[0].area >= 100'},
     {id:'u-gray',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiBlockName:'ブロブ検査001',judgement:[{output:'mean',max:120}]},
     {id:'u-area',name:'エリア抽出001',kind:'inspection',inspectionType:'area',captureBlockName:'撮像001',roiRefs:[system.rois[0].name],params:{threshold:120,minArea:10},judgement:[{output:'area',min:100}]},
   ];
@@ -720,7 +739,7 @@ test('validator: roiBlockName target and region system ROI',()=>{
   const system=defSys(); const job=defJob();
   job.units.push({id:'u-x',name:'濃淡検査002',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiBlockName:'濃淡検査001'});
   const r=validateJob(job,{system,jobs:[job]});
-  assert.ok(r.errors.some(e=>/ROIを出力しません/.test(e.message)));
+  assert.ok(r.errors.some(e=>/マスクを出力しません/.test(e.message)));
   const sys2=defSys();
   sys2.rois.push({id:'roi-reg',name:'ROI900',shape:'region',x:0,y:0,width:10,height:10,maskMode:'inside'});
   const {validateSystem}=require('../.test-build/validate.js');

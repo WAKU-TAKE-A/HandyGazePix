@@ -407,14 +407,20 @@ export async function inspectWithOpenCV(
     return result;
   }
   const roi = unit.rois?.[0];
-  const b = roiBounds(frame, roi);
   const base64 = await frameBase64(frame.uri);
-  let mat = cv.base64ToMat(base64); // BGR, full resolution
+  let mat = cv.base64ToMat(base64); // BGR or grayscale, full resolution
+  const matMeta = typeof cv.toJSValue === 'function' ? cv.toJSValue(mat) : null;
+  const actualW = Number(matMeta?.cols ?? 0) > 0 ? Number(matMeta.cols) : frame.width;
+  const actualH = Number(matMeta?.rows ?? 0) > 0 ? Number(matMeta.rows) : frame.height;
+  const effectiveFrame: FrameRef = actualW !== frame.width || actualH !== frame.height
+    ? { ...frame, width: actualW, height: actualH }
+    : frame;
+  const b = roiBounds(effectiveFrame, roi);
   // Preprocess first on the full frame: a preprocess block without ROI is
   // full-frame, with ROI it applies only inside that ROI. Then crop to the
   // inspection ROI for measurement.
-  mat = applyGroups(cv, mat, groupsOf(unit), frame.width, frame.height);
-  if (b.x1 - b.x0 < frame.width || b.y1 - b.y0 < frame.height) {
+  mat = applyGroups(cv, mat, groupsOf(unit), effectiveFrame.width, effectiveFrame.height);
+  if (b.x1 - b.x0 < effectiveFrame.width || b.y1 - b.y0 < effectiveFrame.height) {
     const cropped = cv.createObject('mat', 0, 0, CV_8UC3);
     cv.invoke('crop', mat, cropped, cv.createObject('rect', b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0));
     mat = cropped;
@@ -472,19 +478,16 @@ export async function inspectWithOpenCV(
     }
     breadcrumb('native', `${type}:runlength`);
     const binaryBuf = cv.matToBuffer(binary, 'uint8').buffer as Uint8Array;
-    const whole = regionFromMask(binaryBuf, width, height, b.x0, b.y0, frame.width, frame.height);
+    const whole = regionFromMask(binaryBuf, width, height, b.x0, b.y0, effectiveFrame.width, effectiveFrame.height);
     // meanGray per component from an OpenCV integral image: each run's
     // sum is O(1) in JS (data), no foreground-pixel loop. If integral is
     // unavailable on device, fall back to summing the gray buffer over
     // runs (same values, slower) rather than failing the inspection.
-    let integral: Float64Array | null = null;
-    try {
-      const sumMat = cv.createObject('mat', 0, 0, CV_64FC1);
-      cv.invoke('integral', grayMat, sumMat);
-      const buf = cv.matToBuffer(sumMat, 'float64');
-      if (buf.cols === width + 1 && buf.rows === height + 1) integral = buf.buffer as Float64Array;
-    } catch { integral = null; }
-    const grayBuf = integral ? null : (cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array);
+    // Note: react-native-fast-opencv 0.4.8 crashes (SIGSEGV in TypedArray<Float64Array>::updateUnsafe)
+    // when calling cv.matToBuffer(sumMat, 'float64') on Pixel 6a / Android 17.
+    // Use uint8 grayBuf summing until the native buffer copy bug is fixed.
+    const integral: Float64Array | null = null;
+    const grayBuf = cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array;
     const runSum = (y: number, x0: number, x1: number): number => {
       const ly = y - b.y0;
       if (integral) {

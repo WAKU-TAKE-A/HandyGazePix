@@ -24,19 +24,19 @@ export interface PreprocessDef { id:string; name:string; steps:PreprocessStep[];
  * resolved system ROIs they apply inside (undefined = full frame).
  * Never written to setting JSON; blocks carry roiRefs names instead. */
 export interface PreprocessGroup { steps:PreprocessStep[]; rois?:Roi[]; }
-export type UnitKind = 'capture'|'preprocess'|'position-correction'|'inspection'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
-export interface JudgementCondition { roi?:string; output:string; aggregate?:'all'|'any'|'max'|'min'|'mean'|'count'; min?:number; max?:number; equals?:Scalar; }
+export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'inspection'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
+export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }
 /** Job block. ROI/preprocess editing lives only in the system tabs: blocks
  * reference system definitions by name (roiRefs / preprocessRefName).
  * `rois` / `preprocess` are abolished in setting JSON (validator errors;
  * load/import migrates them); `rois` remains only as the internal runtime
  * carrier of the single resolved ROI handed to native inspectors. */
-export interface FlowUnit { id:string; name:string; kind:UnitKind; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; captureBlockName?:string; targetBlockNames?:string[]; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; roiRefs?:string[]; roiBlockName?:string; preprocess?:PreprocessStep[]; preprocessRefName?:string; preprocessGroups?:PreprocessGroup[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
+export interface FlowUnit { id:string; name:string; kind:UnitKind; saveLog?:boolean; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; captureBlockName?:string; targetBlockNames?:string[]; maskInput1?:string; maskInput2?:string; maskBlockNames?:string[]; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; roiRefs?:string[]; roiBlockName?:string; preprocess?:PreprocessStep[]; preprocessRefName?:string; preprocessGroups?:PreprocessGroup[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }
-export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; }
+export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; runLog?:{overlayMaxMasks:number; overlayMaxRunsPerMask:number; overlayMaxBlobs:number}; }
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; }
-export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; }
+export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }
