@@ -22,7 +22,7 @@
 - react-native-fast-opencv: 濃淡、エリア＋色、ブロブ、プロファイル、NCCマッチング、アナログメーター、前処理
 - modules/mlkit（自前Kotlinモジュール）: 文字認識、コード読取、物体検出、姿勢検出、顔検出
 - modules/hgp-vision（自前Kotlin+C++モジュール）: 特徴点マッチングORB。形状マッチングは未実装スタブ
-- onnxruntime-react-native: セッション作成まで。前後処理未実装
+- onnxruntime-react-native: ONNX物体検出・分類・セグメンテーションの推論前後処理（推測契約・判断待ち、実機・実モデル未確認）
 - ネイティブモジュールは遅延読み込み。読み込み直前に節目（breadcrumb）を同期書き込みし、クラッシュ時に最後の節目が分かる
 
 ## 3. JSON契約
@@ -350,39 +350,75 @@ ML Kitを使用。引数なし・固定。
 
 ### ONNX物体検出（onnx-detection）
 
-実装状態: partial
+実装状態: native
 
-モデルの読み込み確認まで。前処理・後処理契約はモデル登録時に検証する。
+推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
 | modelUri | モデルURI | string |  |  |  |
+| contract | 出力契約 | enum | rf-detr | rf-detr / yolox |  |
+| inputWidth | モデル入力幅 | integer | 640 | 1〜4096 | px |
+| inputHeight | モデル入力高さ | integer | 640 | 1〜4096 | px |
+| meanR | 正規化mean R | number | 0.485 | -2〜2 |  |
+| meanG | 正規化mean G | number | 0.456 | -2〜2 |  |
+| meanB | 正規化mean B | number | 0.406 | -2〜2 |  |
+| stdR | 正規化std R | number | 0.229 | 0.0001〜10 |  |
+| stdG | 正規化std G | number | 0.224 | 0.0001〜10 |  |
+| stdB | 正規化std B | number | 0.225 | 0.0001〜10 |  |
+| labels | クラス名（カンマ区切り） | string |  |  |  |
+| scoreThreshold | スコアしきい値 | number | 0.5 | 0〜1 |  |
+| nmsThreshold | NMS IoUしきい値 | number | 0.5 | 0〜1 |  |
+| maxDetections | 最大検出数 | integer | 100 | 1〜10000 |  |
 
-出力: modelLoaded（モデル読込）、inputs（入力名一覧）、outputs（出力名一覧）
+出力: count（検出数）、bestScore（最高スコア）、bestLabel（最高スコアのクラス名）、detections（検出一覧（label/score/x/y/width/height、元画像座標px））
 
 ### セグメンテーション（onnx-segmentation）
 
-実装状態: partial
+実装状態: native
 
-モデルの読み込み確認まで。マスク面積判定は未実装。
+推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
 | modelUri | モデルURI | string |  |  |  |
+| contract | 出力契約 | enum | rf-detr-seg | rf-detr-seg / generic |  |
+| inputWidth | モデル入力幅 | integer | 640 | 1〜4096 | px |
+| inputHeight | モデル入力高さ | integer | 640 | 1〜4096 | px |
+| meanR | 正規化mean R | number | 0.485 | -2〜2 |  |
+| meanG | 正規化mean G | number | 0.456 | -2〜2 |  |
+| meanB | 正規化mean B | number | 0.406 | -2〜2 |  |
+| stdR | 正規化std R | number | 0.229 | 0.0001〜10 |  |
+| stdG | 正規化std G | number | 0.224 | 0.0001〜10 |  |
+| stdB | 正規化std B | number | 0.225 | 0.0001〜10 |  |
+| labels | クラス名（カンマ区切り） | string |  |  |  |
+| scoreThreshold | スコアしきい値 | number | 0.5 | 0〜1 |  |
+| maskThreshold | マスクしきい値 | number | 0.5 | 0〜1 |  |
 
-出力: modelLoaded（モデル読込）、inputs（入力名一覧）、outputs（出力名一覧）
+出力: count（セグメント数）、bestLabel（最良セグメントのクラス名）、bestScore（最良スコア（genericでは最大面積比））、maskAreaRatio（最良マスク面積比（ROI比））、centroidX（最良マスク重心X、px）、centroidY（最良マスク重心Y、px）、segments（セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等））
 
 ### ONNX分類（onnx-classification）
 
-実装状態: partial
+実装状態: native
 
-モデルの読み込み確認まで。
+推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
 | modelUri | モデルURI | string |  |  |  |
+| contract | 出力契約 | enum | generic | generic |  |
+| inputWidth | モデル入力幅 | integer | 224 | 1〜4096 | px |
+| inputHeight | モデル入力高さ | integer | 224 | 1〜4096 | px |
+| meanR | 正規化mean R | number | 0.485 | -2〜2 |  |
+| meanG | 正規化mean G | number | 0.456 | -2〜2 |  |
+| meanB | 正規化mean B | number | 0.406 | -2〜2 |  |
+| stdR | 正規化std R | number | 0.229 | 0.0001〜10 |  |
+| stdG | 正規化std G | number | 0.224 | 0.0001〜10 |  |
+| stdB | 正規化std B | number | 0.225 | 0.0001〜10 |  |
+| labels | クラス名（カンマ区切り） | string |  |  |  |
+| topK | topK件数 | integer | 5 | 1〜1000 |  |
 
-出力: modelLoaded（モデル読込）、inputs（入力名一覧）、outputs（出力名一覧）
+出力: label（分類クラス名）、score（分類スコア）、index（分類クラス番号）、topK（上位一覧（label/score/index））
 
 ## 7. 前処理仕様
 

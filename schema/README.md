@@ -5,7 +5,7 @@
 ## ファイル
 
 - `hgp.schema.json` — JSON Schema＋拡張項目（`x-unitTypes` に全ユニット種別のパラメータ・出力項目・実装状態、`x-preprocessTypes` に前処理種別）。`src/core/unitCatalog.ts` から `npm run generate:schema` で生成される。手で編集しない。
-- `examples/job-gray-blob.json` — 撮像→濃淡→ブロブ→待機の最小ジョブ例。
+- `examples/job-gray-blob.json` — 撮像→前処理（システム前処理「前処理定義001」を参照）→濃淡→ブロブ→待機の最小ジョブ例。前処理の手順はジョブ内には書かず、システム側の前処理定義に置く。
 
 ## ジョブの書き方
 
@@ -14,7 +14,7 @@
 ```json
 {
   "format": "handygazepix",
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "job",
   "payload": {
     "id": "job-example",

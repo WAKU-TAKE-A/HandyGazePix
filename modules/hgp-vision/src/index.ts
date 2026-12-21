@@ -34,21 +34,39 @@ export interface OrbResult {
 }
 
 export interface ShapeOptions {
+  /** Search angle range in degrees, clockwise positive. Default -30..30. */
   angleStartDeg?: number;
   angleEndDeg?: number;
+  /** Coarse angle grid step in degrees; refinement goes finer. Default 5. */
   angleStepDeg?: number;
+  /** Template size multiplier range in the search image. Default 0.9..1.1. */
   scaleMin?: number;
   scaleMax?: number;
+  /** Coarse scale grid step; refinement goes finer. Default 0.05. */
+  scaleStep?: number;
+  /** Minimum mean gradient-direction cosine (0..1) to accept. Default 0.7. */
   scoreThreshold?: number;
+  /**
+   * Template edge strength threshold, in normalized Sobel gradient
+   * magnitude (Sobel magnitude / 4 after 3x3 blur, roughly the gray-level
+   * step across an edge). Lower it for low-contrast templates. Default 10.
+   */
+  gradientThreshold?: number;
+  /** Cap on scattered template edge points used. Default 128. */
+  maxFeatures?: number;
 }
 
 export interface ShapeResult {
   ok: boolean;
   error?: string;
+  /** Mean max(0, cos(gradient direction difference)), 0..1. */
   score?: number;
+  /** Matched template center in search-image pixels. */
   x?: number;
   y?: number;
+  /** Template rotation in the image, degrees clockwise positive. */
   angleDeg?: number;
+  /** Template size multiplier in the search image. */
   scale?: number;
   stages: LogStage[];
 }
