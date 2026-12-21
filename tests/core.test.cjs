@@ -609,7 +609,7 @@ test('mean filter removed: steps migrate to blur, validator errors',()=>{
   assert.ok(validateSystem(system).errors.some(e=>e.message.includes('平均化フィルター（mean）は廃止')));
 });
 
-const {makeRegion,regionFromMask,regionToMask,regionUnion,regionUnionAll,regionIntersection,regionDifference,regionComplement,regionConnection,regionStats,regionPerimeter,regionHoles,regionContains,serializeRegion,deserializeRegion,regionDescriptor}=require('../.test-build/region.js');
+const {makeRegion,regionFromMask,regionToMask,regionUnion,regionUnionAll,regionIntersection,regionDifference,regionComplement,regionConnection,labelRegionRuns,regionStats,regionMoments,regionPerimeter,regionHoles,regionContains,serializeRegion,deserializeRegion,regionDescriptor}=require('../.test-build/region.js');
 const {extractRegions,extractAreaRegion}=require('../.test-build/image.js');
 test('region run-length ops',()=>{
   // two separated rects + overlap checks
@@ -644,6 +644,44 @@ test('region connection and holes',()=>{
   const comps4=regionConnection(ring,4);
   assert.equal(comps4.length,3);
   assert.equal(regionHoles(comps8[0]),1);
+});
+test('bandit labeling: connectivity param and neighbor chain closure',()=>{
+  // diagonal touch: separate at 4-connectivity, one component at 8
+  const diag=makeRegion(4,4,[0,0,1, 1,1,2]);
+  assert.equal(regionConnection(diag,4).length,2);
+  assert.equal(regionConnection(diag,8).length,1);
+  assert.equal(regionConnection(diag).length,1); // default 8
+  // extraction path honours connectivity (simulation)
+  const data=new Uint8ClampedArray(4*4*4).fill(255);
+  for(const [x,y] of [[0,0],[1,1]]){const i=(y*4+x)*4;data[i]=data[i+1]=data[i+2]=0}
+  const im={width:4,height:4,data};
+  assert.equal(extractRegions(im,{threshold:128,invert:true,minArea:1,connectivity:4}).length,2);
+  assert.equal(extractRegions(im,{threshold:128,invert:true,minArea:1,connectivity:8}).length,1);
+  assert.equal(extractRegions(im,{threshold:128,invert:true,minArea:1}).length,1);
+  // Neighbor-chain regression: this pattern merges components through a
+  // chain of Neighbor pairs; a single-pass relabel (original BanditImPrc
+  // ReLabeling) counts 18, the transitive closure counts 17 (BFS-checked).
+  const rows=[
+    '.#.#...#..#.....','.###.#.......#..','......##...#.#..','..#...........#.',
+    '.#..#...........','...#...##..#....','. #.....#....####'.replace(' ',''),
+    '...#...#.#.##...','..#.....#.###...','.............##.',
+    '....#.....#.#...','.........#.#..#.','.......#..##.#..','...#......#####.',
+    '.#.#....##......','#....#....##...#'];
+  const triples=[];
+  rows.forEach((row,y)=>{let x0=-1;for(let x=0;x<=16;x++){const fg=x<16&&row[x]==='#';if(fg&&x0<0)x0=x;else if(!fg&&x0>=0){triples.push(y,x0,x);x0=-1}}});
+  const whole=makeRegion(16,16,triples);
+  assert.equal(labelRegionRuns(whole,8).count,17);
+  assert.equal(regionConnection(whole,8).length,17);
+  // one-pass stats/moments equal per-region computation
+  const labeled=labelRegionRuns(whole,8);
+  const comps=regionConnection(whole,8);
+  comps.forEach((comp,i)=>{
+    assert.deepEqual(labeled.stats[i],regionStats(comp));
+    const m=regionMoments(comp);
+    assert.ok(Math.abs(labeled.moments[i].mu20-m.mu20)<1e-9);
+    assert.ok(Math.abs(labeled.moments[i].mu02-m.mu02)<1e-9);
+    assert.ok(Math.abs(labeled.moments[i].mu11-m.mu11)<1e-9);
+  });
 });
 test('area and blob extraction produce regions (simulation)',()=>{
   const im=demoRaster(); // dark circle + bright bar on mid gray

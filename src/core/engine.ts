@@ -210,7 +210,7 @@ export class ExecutionEngine{
   const raster=applyPreprocessGroups(source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480)),groups);const type=unit.inspectionType??'gray';
   if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
   if(type==='blob'||type==='area'){
-    const opts={threshold:Number(unit.params?.threshold??128),invert:unit.params?.invert!==false,minArea:Math.max(1,Number(unit.params?.minArea??(type==='blob'?3:1))),maxArea:Math.max(0,Number(unit.params?.maxArea??0))};
+    const opts={threshold:Number(unit.params?.threshold??128),invert:unit.params?.invert!==false,minArea:Math.max(1,Number(unit.params?.minArea??(type==='blob'?3:1))),maxArea:Math.max(0,Number(unit.params?.maxArea??0)),connectivity:(String(unit.params?.connectivity??'8')==='4'?4:8) as 4|8};
     const back=(region:RunLengthRegion)=>(offsetX||offsetY)?regionTranslate(region,offsetX,offsetY,frame.width,frame.height):region;
     if(type==='area'){
       const {region,components}=extractAreaRegion(raster,opts,roi);

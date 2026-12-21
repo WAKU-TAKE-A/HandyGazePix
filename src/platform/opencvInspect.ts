@@ -1,6 +1,6 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
-import { regionConnection, regionFromMask, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnionAll } from '../core/region';
+import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
 
@@ -452,7 +452,8 @@ export async function inspectWithOpenCV(
     };
   } else if (type === 'blob' || type === 'area') {
     // Extraction: threshold in OpenCV, then run-length encode the binary
-    // mask and take 8-connected components as regions (RetRoi[i]).
+    // mask and take connected components (connectivity param, default 8)
+    // as regions (RetRoi[i]) via the BanditImPrc labeling core.
     // Image-scale work stays in OpenCV; JS handles runs (data) only.
     // The binary/gray buffers come back once; region extraction from
     // runs replaces the old connectedComponents + contour matching.
@@ -460,6 +461,7 @@ export async function inspectWithOpenCV(
     const invert = unit.params?.invert !== false; // default: dark foreground
     const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? (type === 'blob' ? 3 : 1))));
     const maxArea = type === 'blob' ? Math.max(0, Math.round(Number(unit.params?.maxArea ?? 0))) : 0;
+    const connectivity = String(unit.params?.connectivity ?? '8') === '4' ? 4 : 8;
     breadcrumb('native', `${type}:threshold`);
     let binary = cv.createObject('mat', 0, 0, CV_8UC1);
     cv.invoke('threshold', grayMat, binary, thresholdValue, 255, invert ? THRESH_BINARY_INV : THRESH_BINARY);
@@ -497,21 +499,40 @@ export async function inspectWithOpenCV(
       for (let x = x0; x < x1; x++) sum += grayBuf![rowBase + x];
       return sum;
     };
-    type Comp = { region: RunLengthRegion; area: number; meanGray: number };
+    // Label runs once (BanditImPrc core); statistics come from that
+    // same pass, and only kept components are materialized as regions.
+    const labeled = labelRegionRuns(whole, connectivity);
+    const graySums = new Float64Array(labeled.count);
+    for (let i = 0; i < labeled.labels.length; i++) {
+      graySums[labeled.labels[i]] += runSum(whole.runs[i * 3], whole.runs[i * 3 + 1], whole.runs[i * 3 + 2]);
+    }
+    const keep = labeled.stats.map((st) => st.area >= minArea && !(maxArea > 0 && st.area > maxArea));
+    const keptRegions = materializeComponents(whole, labeled, keep);
+    type Comp = {
+      region: RunLengthRegion;
+      area: number;
+      meanGray: number;
+      stats: (typeof labeled.stats)[number];
+      moments: (typeof labeled.moments)[number];
+    };
     const comps: Comp[] = [];
-    for (const region of regionConnection(whole, 8)) {
-      const st = regionStats(region);
-      if (st.area < minArea || (maxArea > 0 && st.area > maxArea)) continue;
-      let sum = 0;
-      const runs = region.runs;
-      for (let i = 0; i < runs.length; i += 3) sum += runSum(runs[i], runs[i + 1], runs[i + 2]);
-      comps.push({ region, area: st.area, meanGray: st.area ? sum / st.area : 0 });
+    let ri = 0;
+    for (let c = 0; c < labeled.count; c++) {
+      if (!keep[c]) continue;
+      const st = labeled.stats[c];
+      comps.push({
+        region: keptRegions[ri++],
+        area: st.area,
+        meanGray: st.area ? graySums[c] / st.area : 0,
+        stats: st,
+        moments: labeled.moments[c],
+      });
     }
     comps.sort((a, c) => c.area - a.area);
     breadcrumb('native', `${type}:components_done`, { n: comps.length });
     if (type === 'area') {
       // Union state: disconnected parts stay ONE region, even when empty.
-      const union = regionUnionAll(comps.map((c) => c.region), frame.width, frame.height);
+      const union = filterRegionRuns(whole, labeled, keep);
       const st = regionStats(union);
       const meanGray = st.area ? comps.reduce((a, c) => a + c.meanGray * c.area, 0) / st.area : 0;
       result = {
@@ -525,9 +546,9 @@ export async function inspectWithOpenCV(
       } as unknown as Record<string, Value>;
     } else {
       const blobRows = comps.map((c) => {
-        const st = regionStats(c.region);
+        const st = c.stats;
         const perimeter = regionPerimeter(c.region);
-        const m = regionMoments(c.region);
+        const m = c.moments;
         return {
           area: st.area,
           perimeter,

@@ -19,7 +19,20 @@ import type { RegionDescriptor, RunLengthRegion } from './types';
 export type { RunLengthRegion };
 
 function finish(width: number, height: number, triples: number[]): RunLengthRegion {
-  const runs = Int32Array.from(triples);
+  return finishRuns(width, height, Int32Array.from(triples));
+}
+
+/** Build a region from runs already sorted by (y, x0), merged and clipped
+ * to the frame (no re-sort, no re-merge). Callers must guarantee that. */
+export function regionFromSortedRuns(
+  width: number,
+  height: number,
+  runs: Int32Array,
+): RunLengthRegion {
+  return finishRuns(width, height, runs);
+}
+
+function finishRuns(width: number, height: number, runs: Int32Array): RunLengthRegion {
   const n = runs.length / 3;
   const rowYs: number[] = [];
   const rowStarts: number[] = [];
@@ -89,7 +102,12 @@ export function regionFromMask(
   frameWidth = offsetX + maskWidth,
   frameHeight = offsetY + maskHeight,
 ): RunLengthRegion {
-  const out: number[] = [];
+  // Write triples straight into a growable typed array; runs come out
+  // sorted and maximal, so no makeRegion re-sort is needed. Only an
+  // offset/frame that would clip falls back to makeRegion.
+  let cap = 3 * 1024;
+  let buf = new Int32Array(cap);
+  let len = 0;
   for (let y = 0; y < maskHeight; y++) {
     const row = y * maskWidth;
     let x = 0;
@@ -97,10 +115,21 @@ export function regionFromMask(
       if (!mask[row + x]) { x++; continue; }
       const x0 = x;
       while (x < maskWidth && mask[row + x]) x++;
-      out.push(y + offsetY, x0 + offsetX, x + offsetX);
+      if (len + 3 > cap) {
+        const grown = new Int32Array(cap * 2);
+        grown.set(buf);
+        buf = grown;
+        cap *= 2;
+      }
+      buf[len++] = y + offsetY;
+      buf[len++] = x0 + offsetX;
+      buf[len++] = x + offsetX;
     }
   }
-  return makeRegion(frameWidth, frameHeight, out);
+  const runs = buf.slice(0, len);
+  const clips = offsetX < 0 || offsetY < 0
+    || offsetX + maskWidth > frameWidth || offsetY + maskHeight > frameHeight;
+  return clips ? makeRegion(frameWidth, frameHeight, runs) : finishRuns(frameWidth, frameHeight, runs);
 }
 
 /** Expand to a 0/255 mask of the region's frame size (for OpenCV/display). */
@@ -193,8 +222,8 @@ export function regionPerimeter(region: RunLengthRegion): number {
 }
 
 /** Second central moments from runs (exact sums), for orientation angle. */
-export function regionMoments(region: RunLengthRegion): { mu20: number; mu02: number; mu11: number } {
-  const s = regionStats(region);
+export function regionMoments(region: RunLengthRegion, known?: RegionStats): { mu20: number; mu02: number; mu11: number } {
+  const s = known ?? regionStats(region);
   if (!s.area) return { mu20: 0, mu02: 0, mu11: 0 };
   const { runs } = region;
   let sxx = 0, syy = 0, sxy = 0;
@@ -214,6 +243,216 @@ export function regionMoments(region: RunLengthRegion): { mu20: number; mu02: nu
     mu02: syy / s.area - s.centroidY ** 2,
     mu11: sxy / s.area - s.centroidX * s.centroidY,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// Labeling core, derived from BanditImPrc (the user's own run-length
+// library): TmpLabeling scans each run against the previous row's runs
+// only, takes the smallest provisional label among the overlapping ones
+// (interval expanded by rngX: 0 = 4-connectivity, 1 = 8-connectivity),
+// and records the other labels as Neighbor pairs. Two fixes over the
+// original: the per-run memset of the matched-label buffer is omitted
+// (only the matched count is ever read), and ReLabeling's Neighbor
+// resolution is a union-find transitive closure (the original single
+// pass miscounted merging components by one in measured cases).
+// ---------------------------------------------------------------------------
+export interface LabeledRegionRuns {
+  /** Final component label per run, 0..count-1 in first-run scan order. */
+  labels: Int32Array;
+  count: number;
+  /** Per-component area / bounding box / centroid, one pass over runs. */
+  stats: RegionStats[];
+  /** Per-component second central moments, same pass. */
+  moments: { mu20: number; mu02: number; mu11: number }[];
+}
+
+export function labelRegionRuns(
+  region: RunLengthRegion,
+  connectivity: 4 | 8 = 8,
+): LabeledRegionRuns {
+  const { runs, rowYs, rowStarts } = region;
+  const n = runs.length / 3;
+  if (!n) return { labels: new Int32Array(0), count: 0, stats: [], moments: [] };
+  const slack = connectivity === 8 ? 1 : 0;
+  const provisional = new Int32Array(n);
+  // Neighbor pairs (minLabel, otherLabel), growable typed array.
+  let pairCap = 2 * 256;
+  let pairs = new Int32Array(pairCap);
+  let pairLen = 0;
+  // Matched previous-row labels for the current run; reused, never
+  // zero-filled wholesale (the BanditImPrc memset fix).
+  let matchCap = 64;
+  let matched = new Int32Array(matchCap);
+  let labelCount = 0;
+  for (let k = 0; k < rowYs.length; k++) {
+    const hasPrev = k > 0 && rowYs[k] === rowYs[k - 1] + 1;
+    let prevPtr = hasPrev ? rowStarts[k - 1] : 0;
+    const prevEnd = hasPrev ? rowStarts[k] : 0;
+    for (let i = rowStarts[k]; i < rowStarts[k + 1]; i++) {
+      const x0 = runs[i * 3 + 1];
+      const x1 = runs[i * 3 + 2];
+      let matchCount = 0;
+      let minLabel = Infinity;
+      if (hasPrev) {
+        while (prevPtr < prevEnd && runs[prevPtr * 3 + 2] <= x0 - slack) prevPtr++;
+        for (let q = prevPtr; q < prevEnd && runs[q * 3 + 1] < x1 + slack; q++) {
+          if (matchCount === matchCap) {
+            const grown = new Int32Array(matchCap * 2);
+            grown.set(matched);
+            matched = grown;
+            matchCap *= 2;
+          }
+          const lab = provisional[q];
+          matched[matchCount++] = lab;
+          if (lab < minLabel) minLabel = lab;
+        }
+      }
+      if (!matchCount) {
+        provisional[i] = labelCount++;
+      } else {
+        provisional[i] = minLabel;
+        for (let m = 0; m < matchCount; m++) {
+          if (matched[m] === minLabel) continue;
+          if (pairLen + 2 > pairCap) {
+            const grown = new Int32Array(pairCap * 2);
+            grown.set(pairs);
+            pairs = grown;
+            pairCap *= 2;
+          }
+          pairs[pairLen++] = minLabel;
+          pairs[pairLen++] = matched[m];
+        }
+      }
+    }
+  }
+  // ReLabeling: union-find over provisional labels (transitive closure).
+  const parent = new Int32Array(labelCount);
+  for (let i = 0; i < labelCount; i++) parent[i] = i;
+  const find = (i: number): number => {
+    let root = i;
+    while (parent[root] !== root) root = parent[root];
+    while (parent[i] !== root) { const next = parent[i]; parent[i] = root; i = next; }
+    return root;
+  };
+  for (let p = 0; p < pairLen; p += 2) {
+    const ra = find(pairs[p]);
+    const rb = find(pairs[p + 1]);
+    if (ra !== rb) parent[Math.max(ra, rb)] = Math.min(ra, rb);
+  }
+  // Compact final labels in first-run scan order (component order kept).
+  const compact = new Int32Array(labelCount).fill(-1);
+  const labels = new Int32Array(n);
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const root = find(provisional[i]);
+    if (compact[root] < 0) compact[root] = count++;
+    labels[i] = compact[root];
+  }
+  // One pass over labeled runs: area / bbox / centroid / moments.
+  const area = new Int32Array(count);
+  const runCount = new Int32Array(count);
+  const minX = new Int32Array(count).fill(region.width);
+  const minY = new Int32Array(count).fill(region.height);
+  const maxX = new Int32Array(count).fill(-1);
+  const maxY = new Int32Array(count).fill(-1);
+  const sumX = new Float64Array(count);
+  const sumY = new Float64Array(count);
+  const sxx = new Float64Array(count);
+  const syy = new Float64Array(count);
+  const sxy = new Float64Array(count);
+  const sq = (v: number) => (v * (v + 1) * (2 * v + 1)) / 6; // sum 0..v
+  for (let i = 0; i < n; i++) {
+    const c = labels[i];
+    const y = runs[i * 3], x0 = runs[i * 3 + 1], x1 = runs[i * 3 + 2];
+    const len = x1 - x0;
+    const runSumX = (len * (x0 + x1 - 1)) / 2;
+    area[c] += len;
+    runCount[c]++;
+    sumX[c] += runSumX;
+    sumY[c] += len * y;
+    sxx[c] += sq(x1 - 1) - sq(x0 - 1);
+    syy[c] += len * y * y;
+    sxy[c] += y * runSumX;
+    if (x0 < minX[c]) minX[c] = x0;
+    if (x1 - 1 > maxX[c]) maxX[c] = x1 - 1;
+    if (y < minY[c]) minY[c] = y;
+    if (y > maxY[c]) maxY[c] = y;
+  }
+  const stats: RegionStats[] = new Array(count);
+  const moments: LabeledRegionRuns['moments'] = new Array(count);
+  for (let c = 0; c < count; c++) {
+    const centroidX = sumX[c] / area[c];
+    const centroidY = sumY[c] / area[c];
+    stats[c] = {
+      area: area[c],
+      x: minX[c], y: minY[c],
+      width: maxX[c] - minX[c] + 1, height: maxY[c] - minY[c] + 1,
+      centroidX, centroidY,
+      runCount: runCount[c],
+    };
+    moments[c] = {
+      mu20: sxx[c] / area[c] - centroidX ** 2,
+      mu02: syy[c] / area[c] - centroidY ** 2,
+      mu11: sxy[c] / area[c] - centroidX * centroidY,
+    };
+  }
+  return { labels, count, stats, moments };
+}
+
+/** Materialize component regions for the kept labels only (all labels
+ * when keep is omitted), in label order. Counting sort of run indices
+ * by label; runs stay in scan order inside each component. */
+export function materializeComponents(
+  region: RunLengthRegion,
+  labeled: LabeledRegionRuns,
+  keep?: boolean[],
+): RunLengthRegion[] {
+  const { labels, count, stats } = labeled;
+  const offsets = new Int32Array(count + 1);
+  for (let c = 0; c < count; c++) {
+    offsets[c + 1] = offsets[c] + (!keep || keep[c] ? stats[c].runCount : 0);
+  }
+  const order = new Int32Array(offsets[count]);
+  const cursor = Int32Array.from(offsets.subarray(0, count));
+  for (let i = 0; i < labels.length; i++) {
+    const c = labels[i];
+    if (!keep || keep[c]) order[cursor[c]++] = i;
+  }
+  const out: RunLengthRegion[] = [];
+  for (let c = 0; c < count; c++) {
+    if (keep && !keep[c]) continue;
+    const triples = new Int32Array(stats[c].runCount * 3);
+    for (let j = offsets[c]; j < offsets[c + 1]; j++) {
+      const i = order[j];
+      const o = (j - offsets[c]) * 3;
+      triples[o] = region.runs[i * 3];
+      triples[o + 1] = region.runs[i * 3 + 1];
+      triples[o + 2] = region.runs[i * 3 + 2];
+    }
+    out.push(finishRuns(region.width, region.height, triples));
+  }
+  return out;
+}
+
+/** The union-state region of the kept components: their runs in scan
+ * order (already sorted and merged, components are disjoint). */
+export function filterRegionRuns(
+  region: RunLengthRegion,
+  labeled: LabeledRegionRuns,
+  keep: boolean[],
+): RunLengthRegion {
+  let total = 0;
+  for (let c = 0; c < labeled.count; c++) if (keep[c]) total += labeled.stats[c].runCount;
+  const triples = new Int32Array(total * 3);
+  let pos = 0;
+  for (let i = 0; i < labeled.labels.length; i++) {
+    if (!keep[labeled.labels[i]]) continue;
+    triples[pos++] = region.runs[i * 3];
+    triples[pos++] = region.runs[i * 3 + 1];
+    triples[pos++] = region.runs[i * 3 + 2];
+  }
+  return finishRuns(region.width, region.height, triples);
 }
 
 function assertSameFrame(a: RunLengthRegion, b: RunLengthRegion, op: string): void {
@@ -329,51 +568,14 @@ export function regionComplement(a: RunLengthRegion): RunLengthRegion {
   return finish(a.width, a.height, out);
 }
 
-/** Connected components (connection) over runs: two runs on adjacent rows
- * connect when their x intervals overlap (4-connectivity) or overlap
- * expanded by one pixel (8-connectivity). Union-find over runs; each
- * component comes back as its own region, in scan order of first run. */
+/** Connected components (connection) over runs, via the BanditImPrc
+ * labeling core above. Each component comes back as its own region, in
+ * scan order of first run. */
 export function regionConnection(
   region: RunLengthRegion,
   connectivity: 4 | 8 = 8,
 ): RunLengthRegion[] {
-  const n = region.runs.length / 3;
-  if (!n) return [];
-  const parent = new Int32Array(n);
-  for (let i = 0; i < n; i++) parent[i] = i;
-  const find = (i: number): number => {
-    let root = i;
-    while (parent[root] !== root) root = parent[root];
-    while (parent[i] !== root) { const next = parent[i]; parent[i] = root; i = next; }
-    return root;
-  };
-  const slack = connectivity === 8 ? 1 : 0;
-  for (let k = 1; k < region.rowYs.length; k++) {
-    if (region.rowYs[k] !== region.rowYs[k - 1] + 1) continue;
-    let j = region.rowStarts[k - 1];
-    const jEnd = region.rowStarts[k];
-    for (let i = region.rowStarts[k]; i < region.rowStarts[k + 1]; i++) {
-      const x0 = region.runs[i * 3 + 1] - slack;
-      const x1 = region.runs[i * 3 + 2] + slack;
-      while (j < jEnd && region.runs[j * 3 + 2] <= x0) j++;
-      for (let k = j; k < jEnd && region.runs[k * 3 + 1] < x1; k++) {
-        const ri = find(i);
-        const rk = find(k);
-        if (ri !== rk) parent[Math.max(ri, rk)] = Math.min(ri, rk);
-      }
-    }
-  }
-  const groups = new Map<number, number[]>();
-  for (let i = 0; i < n; i++) {
-    const root = find(i);
-    const g = groups.get(root);
-    if (g) g.push(i); else groups.set(root, [i]);
-  }
-  return [...groups.values()].map((indices) => {
-    const triples: number[] = [];
-    for (const i of indices) triples.push(region.runs[i * 3], region.runs[i * 3 + 1], region.runs[i * 3 + 2]);
-    return finish(region.width, region.height, triples);
-  });
+  return materializeComponents(region, labelRegionRuns(region, connectivity));
 }
 
 /** Hole count: background components (4-connected) inside the bounding
@@ -386,8 +588,7 @@ export function regionHoles(region: RunLengthRegion): number {
     region,
   );
   let holes = 0;
-  for (const comp of regionConnection(bg, 4)) {
-    const cs = regionStats(comp);
+  for (const cs of labelRegionRuns(bg, 4).stats) {
     const touches = cs.x <= s.x || cs.y <= s.y || cs.x + cs.width >= s.x + s.width || cs.y + cs.height >= s.y + s.height;
     if (!touches) holes++;
   }
