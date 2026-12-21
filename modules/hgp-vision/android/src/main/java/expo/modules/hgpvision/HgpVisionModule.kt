@@ -26,7 +26,19 @@ class HgpVisionModule : Module() {
     ratioThreshold: Double,
     ransacThreshold: Double
   ): String
-  private external fun nativeShapeMatch(templatePath: String, imagePath: String): String
+  private external fun nativeShapeMatch(
+    templatePath: String,
+    imagePath: String,
+    angleStartDeg: Double,
+    angleEndDeg: Double,
+    angleStepDeg: Double,
+    scaleMin: Double,
+    scaleMax: Double,
+    scaleStep: Double,
+    scoreThreshold: Double,
+    gradientThreshold: Double,
+    maxFeatures: Int
+  ): String
 
   override fun definition() = ModuleDefinition {
     Name("HgpVision")
@@ -48,7 +60,21 @@ class HgpVisionModule : Module() {
     }
 
     AsyncFunction("shapeMatch") { templatePath: String, imagePath: String, options: Map<String, Any?> ->
-      jsonToMap(nativeShapeMatch(stripFileScheme(templatePath), stripFileScheme(imagePath)))
+      jsonToMap(
+        nativeShapeMatch(
+          stripFileScheme(templatePath),
+          stripFileScheme(imagePath),
+          (options["angleStartDeg"] as? Number)?.toDouble() ?: -30.0,
+          (options["angleEndDeg"] as? Number)?.toDouble() ?: 30.0,
+          (options["angleStepDeg"] as? Number)?.toDouble() ?: 5.0,
+          (options["scaleMin"] as? Number)?.toDouble() ?: 0.9,
+          (options["scaleMax"] as? Number)?.toDouble() ?: 1.1,
+          (options["scaleStep"] as? Number)?.toDouble() ?: 0.05,
+          (options["scoreThreshold"] as? Number)?.toDouble() ?: 0.7,
+          (options["gradientThreshold"] as? Number)?.toDouble() ?: 10.0,
+          (options["maxFeatures"] as? Number)?.toInt() ?: 128
+        )
+      )
     }
   }
 
