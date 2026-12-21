@@ -2,6 +2,7 @@ import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { NativeModules } from 'react-native';
 import { breadcrumb, logDebug } from './logger';
 import { inspectWithOpenCV } from './opencvInspect';
+import { inspectWithOnnx } from './onnxInspect';
 
 // Native modules are loaded lazily, one at a time, only when actually used.
 // A breadcrumb is persisted before each require(), so if a module crashes the
@@ -134,16 +135,14 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     return mlkit.analyze(type, frame.uri);
   }
   if (type.startsWith('onnx')) {
-    const ort = loadNativeModule('onnx');
-    const modelUri = String(unit.params?.modelUri ?? '');
-    if (!ort || !modelUri) return null;
-    const session = await ort.InferenceSession.create(modelUri);
-    return {
-      modelLoaded: true,
-      inputs: session.inputNames as unknown as Value,
-      outputs: session.outputNames as unknown as Value,
-      note: '前処理・後処理契約はモデル登録時に検証',
-    };
+    // No null return: model unspecified / load failure / shape mismatch are
+    // reasoned errors from inspectWithOnnx, never a silent JS fallback.
+    return inspectWithOnnx(
+      unit,
+      frame,
+      loadNativeModule('onnx'),
+      loadNativeModule('image-manipulator'),
+    );
   }
   if (type === 'feature-matching' || type === 'shape-matching') {
     const vision = loadNativeModule('hgp-vision');

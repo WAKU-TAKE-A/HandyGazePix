@@ -46,6 +46,7 @@ const SHAPE_LABELS: Record<Roi['shape'], string> = {
   annulus: '円環',
   free: 'フリーハンド',
   line: '直線',
+  region: 'region（ファイル参照）',
 };
 
 const MIN_SIZE = 4; // image px
@@ -109,6 +110,7 @@ function hitRoi(roi: Roi, p: Point, toleranceImg: number): boolean {
   const c = centerOf(roi);
   switch (roi.shape) {
     case 'rect':
+    case 'region': // file-referenced region: hit by bounding box
       return p.x >= roi.x - toleranceImg && p.x <= roi.x + roi.width + toleranceImg &&
         p.y >= roi.y - toleranceImg && p.y <= roi.y + roi.height + toleranceImg;
     case 'rotated-rect': {
@@ -400,7 +402,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
       backgroundColor: fill,
     };
     let shapeView: React.ReactNode = null;
-    if (roi.shape === 'rect' || roi.shape === 'rotated-rect') {
+    if (roi.shape === 'rect' || roi.shape === 'rotated-rect' || roi.shape === 'region') { // region: bounding box only (runs not drawn)
       shapeView = (
         <View
           pointerEvents="none"

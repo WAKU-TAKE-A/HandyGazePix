@@ -44,7 +44,8 @@ const schema = {
       properties: {
         id: { type: 'string' },
         name: { $ref: '#/$defs/name' },
-        shape: { enum: ['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line'] },
+        shape: { enum: ['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line', 'region'], description: 'region=ランレングスregion（HALCON region的ROI）。実体はファイルに保存し、regionFileで参照する。円・矩形等のシステムROIはJSON管理。' },
+        regionFile: { type: 'string', description: 'shape=regionのとき必須。保存済みランレングスregionファイル（hgp-region-v1）への参照。ラン実体はJSONに書かない。' },
         x: { type: 'number' }, y: { type: 'number' },
         width: { type: 'number', exclusiveMinimum: 0 },
         height: { type: 'number', exclusiveMinimum: 0 },
@@ -75,7 +76,7 @@ const schema = {
       required: ['output'],
       description: '出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。',
       properties: {
-        roi: { $ref: '#/$defs/name', description: '対象ROI名（roiRefsで参照したシステムROI名）。複数ROIではROIごとに別々の判定を持つ。' },
+        roi: { type: 'string', description: '対象ROI名（roiRefsで参照したシステムROI名、またはroiBlockName経由のRetRoi[i]）。複数ROIではROIごとに別々の判定を持つ。' },
         output: { type: 'string' },
         aggregate: { enum: ['all', 'any', 'max', 'min', 'mean', 'count'], description: '配列判定の集約。all=全要素、any=1つでも、max/min/mean/count=集約値で比較。空配列はcount以外NG、範囲外添字はNG。' },
         min: { type: 'number' },
@@ -147,7 +148,7 @@ const schema = {
         captureBlockName: { $ref: '#/$defs/name', description: '検査対象の撮像／前処理／位置補正ブロック名。直前前提にしない。' },
         targetBlockNames: { type: 'array', items: { $ref: '#/$defs/name' }, description: 'AND/OR判定ブロックの対象ブロック名一覧。先行ブロックのみ。' },
         rois: { type: 'array', items: { $ref: '#/$defs/roi' }, description: '廃止。旧形式のブロック内ROIで、読み込み・インポート時にシステムROIへ移行されroiRefs参照に付け替えられる。新規作成では書かない（検証器がエラーにする）。' },
-        roiBlockName: { $ref: '#/$defs/name', description: 'ROIを出力する先行ブロック名。そのrois出力をこのブロックのROIとして使う（検査・前処理・位置補正ブロック）。' },
+        roiBlockName: { $ref: '#/$defs/name', description: 'ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円のみ）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正ブロック）。全regionが対象で、個別選択は未対応。' },
         roiRefs: { type: 'array', items: { $ref: '#/$defs/name' }, description: 'システムROIへの名前参照（初期名ROI001形式）。編集はROIタブのみで、ジョブのブロックでは選択（参照）だけ。参照先を直すと全ジョブに効く。検査ブロックは必須でROI内を計測、前処理ブロックは任意でROI内だけに適用（未設定は全画面、複数指定時は順に適用）、位置補正ブロックは任意で探索範囲（未設定は全画面）。撮像・非画像ブロックでは使えない（検証器がエラー）。' },
         masterImageId: { type: 'string' },
         masterImageName: { $ref: '#/$defs/name', description: 'マスター画像名での参照。ROIはこのマスター画像に対して定義される。' },
