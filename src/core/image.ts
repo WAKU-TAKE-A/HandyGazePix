@@ -1,5 +1,5 @@
 import type { PreprocessGroup, PreprocessStep, RasterImage, Roi, RunLengthRegion } from './types';
-import { makeRegion, regionConnection, regionContains, regionHoles, regionMoments, regionPerimeter, regionStats, regionUnionAll } from './region';
+import { filterRegionRuns, labelRegionRuns, materializeComponents, regionContains, regionFromSortedRuns, regionHoles, regionPerimeter } from './region';
 export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data)});
 export const grayAt=(im:RasterImage,x:number,y:number)=>{const i=(y*im.width+x)*4;return (im.data[i]+im.data[i+1]+im.data[i+2])/3};
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
@@ -109,42 +109,49 @@ export interface ExtractedRegion { region:RunLengthRegion; area:number; perimete
 /** Threshold extraction shared by area / blob (simulation path; native path
  * thresholds in OpenCV and run-length encodes the binary mask the same
  * way). Foreground: invert=true -> gray <= threshold (dark), else
- * gray > threshold. Components are 8-connected run-length regions,
- * filtered by area, sorted by area descending. */
-export function extractRegions(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number;maxArea?:number}={},roi?:Roi):ExtractedRegion[]{
+ * gray > threshold. Components are run-length regions labeled by the
+ * run-length labeling core (connectivity 4 or 8, default 8), filtered by area,
+ * sorted by area descending. */
+function extractInternal(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number;maxArea?:number;connectivity?:4|8}={},roi?:Roi):{list:ExtractedRegion[];union:RunLengthRegion}{
   const threshold=opts.threshold??128; const invert=opts.invert!==false;
   const minArea=Math.max(1,opts.minArea??1); const maxArea=opts.maxArea??0;
   const b=roiBounds(im,roi);
   // Accumulate each foreground run's gray sum during the threshold scan
-  // itself, so meanGray later is O(runs), not a second foreground-pixel
-  // loop. Segment triples are maximal per row, so makeRegion does not
-  // merge them and each component run maps back to its segment sum.
-  const triples:number[]=[]; const runSums=new Map<string,number>();
+  // itself, aligned with the run index, so meanGray later is O(runs),
+  // not a second foreground-pixel loop. Runs come out sorted and
+  // maximal per row, so regionFromSortedRuns needs no re-sort.
+  const triples:number[]=[]; const runSums:number[]=[];
   for(let y=b.y0;y<b.y1;y++){let x0=-1;let segSum=0;
     for(let x=b.x0;x<=b.x1;x++){
       const fg=x<b.x1&&(!roi||pointInRoi(x,y,roi))&&(invert?grayAt(im,x,y)<=threshold:grayAt(im,x,y)>threshold);
       if(fg){if(x0<0){x0=x;segSum=0}segSum+=grayAt(im,x,y)}
-      else if(x0>=0){triples.push(y,x0,x);runSums.set(`${y},${x0}`,segSum);x0=-1}
+      else if(x0>=0){triples.push(y,x0,x);runSums.push(segSum);x0=-1}
     }}
-  const whole=makeRegion(im.width,im.height,triples);
-  const out:ExtractedRegion[]=[];
-  for(const region of regionConnection(whole,8)){
-    const st=regionStats(region);
-    if(st.area<minArea||(maxArea>0&&st.area>maxArea))continue;
-    let sum=0; const runs=region.runs;
-    for(let i=0;i<runs.length;i+=3){const seg=runSums.get(`${runs[i]},${runs[i+1]}`);if(seg!==undefined)sum+=seg;else for(let x=runs[i+1];x<runs[i+2];x++)sum+=grayAt(im,x,runs[i])}
-    const perimeter=regionPerimeter(region); const m=regionMoments(region);
-    out.push({region,area:st.area,perimeter,centroidX:st.centroidX,centroidY:st.centroidY,x:st.x,y:st.y,width:st.width,height:st.height,circularity:perimeter?4*Math.PI*st.area/(perimeter*perimeter):0,aspectRatio:st.width/Math.max(1,st.height),angle:(0.5*Math.atan2(2*m.mu11,m.mu20-m.mu02)*180)/Math.PI,holes:regionHoles(region),meanGray:st.area?sum/st.area:0});
+  const whole=regionFromSortedRuns(im.width,im.height,Int32Array.from(triples));
+  const labeled=labelRegionRuns(whole,opts.connectivity??8);
+  const graySums=new Float64Array(labeled.count);
+  for(let i=0;i<labeled.labels.length;i++)graySums[labeled.labels[i]]+=runSums[i];
+  const keep=labeled.stats.map(st=>st.area>=minArea&&!(maxArea>0&&st.area>maxArea));
+  const regions=materializeComponents(whole,labeled,keep);
+  const out:ExtractedRegion[]=[]; let ri=0;
+  for(let c=0;c<labeled.count;c++){
+    if(!keep[c])continue;
+    const region=regions[ri++]; const st=labeled.stats[c]; const m=labeled.moments[c];
+    const perimeter=regionPerimeter(region);
+    out.push({region,area:st.area,perimeter,centroidX:st.centroidX,centroidY:st.centroidY,x:st.x,y:st.y,width:st.width,height:st.height,circularity:perimeter?4*Math.PI*st.area/(perimeter*perimeter):0,aspectRatio:st.width/Math.max(1,st.height),angle:(0.5*Math.atan2(2*m.mu11,m.mu20-m.mu02)*180)/Math.PI,holes:regionHoles(region),meanGray:st.area?graySums[c]/st.area:0});
   }
-  return out.sort((a,c)=>c.area-a.area);
+  out.sort((a,c)=>c.area-a.area);
+  return{list:out,union:filterRegionRuns(whole,labeled,keep)};
+}
+export function extractRegions(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number;maxArea?:number;connectivity?:4|8}={},roi?:Roi):ExtractedRegion[]{
+  return extractInternal(im,opts,roi).list;
 }
 /** Area extraction: all extracted components unioned into ONE region
  * (disconnected parts stay one region, single-region union state), even when
  * empty. Components below minArea are dropped before the union. */
-export function extractAreaRegion(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number}={},roi?:Roi):{region:RunLengthRegion;components:ExtractedRegion[]}{
-  const components=extractRegions(im,{...opts,minArea:opts.minArea??1},roi);
-  const region=regionUnionAll(components.map(c=>c.region),im.width,im.height);
-  return{region,components};
+export function extractAreaRegion(im:RasterImage,opts:{threshold?:number;invert?:boolean;minArea?:number;connectivity?:4|8}={},roi?:Roi):{region:RunLengthRegion;components:ExtractedRegion[]}{
+  const {list,union}=extractInternal(im,{...opts,minArea:opts.minArea??1},roi);
+  return{region:union,components:list};
 }
 export function blobs(im:RasterImage,threshold=128,roi?:Roi){return extractRegions(im,{threshold,invert:true,minArea:3},roi).map(({region,...rest})=>rest)}
 export function profile(im:RasterImage,roi?:Roi,direction:'x'|'y'='x'){const b=roiBounds(im,roi);const size=direction==='x'?im.width:im.height;const sums=new Float64Array(size),counts=new Float64Array(size);for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const k=direction==='x'?x:y;sums[k]+=grayAt(im,x,y);counts[k]++}const arr:{pos:number;value:number}[]=[];for(let k=0;k<size;k++)if(counts[k])arr.push({pos:k,value:sums[k]/counts[k]});let edge=arr[0],maxDiff=0;for(let i=1;i<arr.length;i++){const d=Math.abs(arr[i].value-arr[i-1].value);if(d>maxDiff){maxDiff=d;edge=arr[i]}}const vals=arr.map(a=>a.value);return{points:arr,edgePosition:edge?.pos??0,edgeWidth:maxDiff?Math.abs((Math.max(...vals)-Math.min(...vals))/maxDiff):0,peak:arr.reduce((a,b)=>b.value>a.value?b:a,arr[0]),valley:arr.reduce((a,b)=>b.value<a.value?b:a,arr[0]),mean:vals.reduce((a,b)=>a+b,0)/Math.max(1,vals.length),min:Math.min(...vals),max:Math.max(...vals)}}
