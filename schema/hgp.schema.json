@@ -767,6 +767,18 @@
           "default": 1,
           "unit": "px",
           "description": "この面積未満の連結成分はunion前に除く"
+        },
+        {
+          "key": "connectivity",
+          "label": "連結性",
+          "type": "enum",
+          "options": [
+            "4",
+            "8"
+          ],
+          "effect": "processing",
+          "default": "8",
+          "description": "連結成分の判定。4=辺で接する画素のみ連結、8=斜め接触も連結"
         }
       ],
       "outputs": [
@@ -839,7 +851,7 @@
       "inspectionType": "blob",
       "label": "ブロブ",
       "implemented": "native",
-      "note": "2値化（OpenCV）したマスクをランレングス化し、8連結の連結成分（connection）を各ブロブのregionとして出力する（RetRoi[0]…、面積順）。regionはファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。perimeterは露出辺長、angleは2次モーメント、holesは背景成分、meanGrayはregion内平均。面積は画素数。",
+      "note": "2値化（OpenCV）したマスクをランレングス化し、連結成分（connection、連結性パラメータで4/8を選択、既定8）を各ブロブのregionとして出力する（RetRoi[0]…、面積順）。regionはファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。perimeterは露出辺長、angleは2次モーメント、holesは背景成分、meanGrayはregion内平均。面積は画素数。",
       "params": [
         {
           "key": "threshold",
@@ -875,6 +887,18 @@
           "min": 0,
           "default": 0,
           "unit": "px"
+        },
+        {
+          "key": "connectivity",
+          "label": "連結性",
+          "type": "enum",
+          "options": [
+            "4",
+            "8"
+          ],
+          "effect": "processing",
+          "default": "8",
+          "description": "連結成分の判定。4=辺で接する画素のみ連結、8=斜め接触も連結"
         }
       ],
       "outputs": [
