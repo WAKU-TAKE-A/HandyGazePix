@@ -7,7 +7,7 @@ import { defaultJob, defaultSystem, migrateInlinePreprocess, migrateInlineRois, 
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
-import { exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
+import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
 import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
 import { preprocessPreview } from './src/platform/opencvInspect';
@@ -69,7 +69,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-22.4';
+const JS_BUILD='2026-12-22.5';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -144,18 +144,24 @@ function AppInner(){
 
   const updateJob=(next:Job)=>setJobs(prev=>prev.map(j=>j.id===next.id?next:j));
   const updateUnits=(units:FlowUnit[])=>updateJob({...job,units});
-  const capture=async(captureUnitId:string,unit?:FlowUnit):Promise<FrameRef>=>{
+  const capture=async(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean}):Promise<FrameRef>=>{
     const cap=system.captureUnits.find(c=>c.name===unit?.captureUnitName||c.id===captureUnitId);
     if(!cap)throw new Error(`撮像条件が見つかりません: ${unit?.captureUnitName??captureUnitId}`);
     const source=system.sources.find(s=>s.id===cap.sourceId||s.name===cap.sourceName);
     if(!source)throw new Error(`画像ソースが見つかりません: ${cap.sourceName??cap.sourceId}`);
     logDebug('info','camera','capture_start',{source:source.name,kind:source.kind,focusMode:cap.focusMode});
     if(source.kind==='axis-vapix'||source.kind==='onvif'||source.kind==='image-file'||source.kind==='folder'){
-      const frame=await captureFromSource(source);
+      const frame=await captureFromSource(source,{simulation:options?.simulation});
       if(frame.uri){setLastFrameUri(frame.uri);setLastFrameSize({width:frame.width,height:frame.height})}
       return frame;
     }
     if(source.kind==='phone-back'||source.kind==='phone-front'||source.kind==='usb-uvc'){
+      if(options?.simulation){
+        // Simulation never takes a real photo: reuse the last captured
+        // (saved) frame, or say plainly that there is none.
+        if(lastFrameUri)return{id:uid('frame'),sourceId:source.id,uri:lastFrameUri,width:lastFrameSize.width,height:lastFrameSize.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:source.kind==='phone-front'};
+        throw new Error('シミュレーションでは実撮像しません。先に通常実行で保存画像を作るか、画像ファイル／フォルダ撮像条件を使ってください');
+      }
       const pos=source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back';setCameraPosition(pos);
       if(!hasPermission)await cameraRef.current?.requestPermission();
       if(cap.focusMode==='manual-distance')throw new Error('手動距離フォーカスは未対応です。撮像条件のフォーカスを tap / center / continuous にしてください');
@@ -254,7 +260,7 @@ function AppInner(){
                 const targetJob=cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
                 if(!targetJob)throw new Error('追加先ジョブがありません');
                 const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
-                const mergedJob:Job={...targetJob,units:[...targetJob.units,...appended]};
+                const mergedJob:Job=appendUnits(targetJob,appended).job;
                 let migrated=migrateInlinePreprocess(cur.system,cur.jobs.map(j=>j.id===targetJob.id?mergedJob:j));
                 migrated=migrateInlineRois(migrated.system,migrated.jobs);
                 migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
@@ -263,6 +269,7 @@ function AppInner(){
                 pkg.payload=importedJob?.units.slice(targetJob.units.length)??appended;
               }
               const val=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+              if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});val.errors.push(...merged.errors);val.warnings.push(...merged.warnings);val.needsReassign.push(...merged.needsReassign)}
               if(val.errors.length){
                 reply(400,{ok:false,errors:val.errors});
                 return;
@@ -289,7 +296,7 @@ function AppInner(){
                     copyFile(req.imagePath,cacheDest);
                     return captureFromSource({id:'adb-image',name:'adb-image',kind:'image-file',uri:cacheDest,capabilities:[]});
                   }
-                  return captureRef.current(captureUnitId,unit);
+                  return captureRef.current(captureUnitId,unit,{simulation:Boolean(req.simulation)});
                 },
                 wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
                 communicate:(unit)=>communicate(unit),
@@ -419,32 +426,15 @@ function AppInner(){
       }else if(pkg.kind==='units'){
         if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
         const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
-        const existingNames=new Set(collectUnits(job.units).map(u=>u.name));
-        const renameMap=new Map<string,string>();
-        const dedup=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>{
-          let name=u.name;
-          if(existingNames.has(name)){let n=2;while(existingNames.has(`${u.name}_${n}`))n++;name=`${u.name}_${n}`;renameMap.set(u.name,name)}
-          existingNames.add(name);
-          return {...u,name,body:u.body?dedup(u.body):u.body,cases:u.cases?.map(c=>({...c,units:dedup(c.units)}))};
-        });
-        const cleanUnits=dedup(appended);
-        const fixRefs=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({
-          ...u,
-          captureBlockName:u.captureBlockName&&renameMap.has(u.captureBlockName)?renameMap.get(u.captureBlockName):u.captureBlockName,
-          roiBlockName:u.roiBlockName&&renameMap.has(u.roiBlockName)?renameMap.get(u.roiBlockName):u.roiBlockName,
-          maskInput1:u.maskInput1&&renameMap.has(u.maskInput1)?renameMap.get(u.maskInput1):u.maskInput1,
-          maskInput2:u.maskInput2&&renameMap.has(u.maskInput2)?renameMap.get(u.maskInput2):u.maskInput2,
-          body:u.body?fixRefs(u.body):u.body,
-          cases:u.cases?.map(c=>({...c,units:fixRefs(c.units)})),
-        }));
-        const mergedJob:Job={...job,units:[...job.units,...fixRefs(cleanUnits)]};
+        const mergedJob:Job=appendUnits(job,appended).job;
         let migrated=migrateInlinePreprocess(system,jobs.map(j=>j.id===job.id?mergedJob:j));
         migrated=migrateInlineRois(migrated.system,migrated.jobs);
         migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs.find(j=>j.id===job.id);
-        pkg.payload=importedJob?.units.slice(job.units.length)??cleanUnits;
+        pkg.payload=importedJob?.units.slice(job.units.length)??appended;
       }
       const result=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+      if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});result.errors.push(...merged.errors);result.warnings.push(...merged.warnings);result.needsReassign.push(...merged.needsReassign)}
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
       const notes=[...result.warnings,...result.needsReassign].map(e=>`${e.path}: ${e.message}`);
