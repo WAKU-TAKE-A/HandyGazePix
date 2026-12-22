@@ -825,3 +825,38 @@ test('engine: saveRegions batch hook receives all regions once',async()=>{
   assert.equal(blobOut.RetRoi.length,batches[0].regions.length);
   assert.match(blobOut.RetRoi[0].file,/RetRoi0\.hgr$/);
 });
+
+const {shouldKeepSavedImages}=require('../.test-build/log.js');
+test('imageSave mode vs final judgement',()=>{
+  assert.equal(shouldKeepSavedImages('all','OK'),true);
+  assert.equal(shouldKeepSavedImages('all','NG'),true);
+  assert.equal(shouldKeepSavedImages('none','OK'),false);
+  assert.equal(shouldKeepSavedImages('OK','OK'),true);
+  assert.equal(shouldKeepSavedImages('OK','NG'),false);
+  assert.equal(shouldKeepSavedImages('NG','NG'),true);
+  assert.equal(shouldKeepSavedImages('NG','OK'),false);
+});
+test('engine: persistent variable starts from saved value',async()=>{
+  const system=defSys(); const job=defJob();
+  job.units=[{id:'u-arith',name:'計算001',kind:'arithmetic',
+    params:{expression:'system.累計NG数 = system.累計NG数 + 1'}}];
+  job.finalJudgementExpression='system.累計NG数 = 42';
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')}});
+  const r=await engine.run(job.id,false,{initialVariables:{'system.累計NG数':41,'job.未知':9}});
+  assert.equal(r.judgement,'OK');
+  assert.equal(r.variables['system.累計NG数'],42);
+  assert.equal(r.variables['job.未知'],undefined);
+});
+test('engine: expression runtime error is NG and later blocks still run',async()=>{
+  const system=defSys(); const job=defJob();
+  job.variables=[{id:'v1',name:'結果',scope:'job',type:'number',initial:[0]}];
+  job.units=[
+    {id:'u1',name:'計算001',kind:'arithmetic',params:{expression:'job.結果 = 1 / 0'}},
+    {id:'u2',name:'計算002',kind:'arithmetic',params:{expression:'job.結果 = 7'}},
+  ];
+  job.finalJudgementExpression='計算001.判定 = NG and job.結果 = 7';
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')}});
+  const r=await engine.run(job.id,false);
+  assert.equal(r.judgement,'OK');
+  assert.match(r.units[0].error,/ゼロ除算/);
+});

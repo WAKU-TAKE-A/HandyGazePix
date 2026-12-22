@@ -19,7 +19,7 @@ import { SelectionPicker } from './src/ui/SelectionPicker';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri } from './src/platform/storage';
+import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
 import { saveCredential } from './src/platform/credentials';
@@ -69,7 +69,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-22.3';
+const JS_BUILD='2026-12-22.4';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -158,7 +158,10 @@ function AppInner(){
     if(source.kind==='phone-back'||source.kind==='phone-front'||source.kind==='usb-uvc'){
       const pos=source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back';setCameraPosition(pos);
       if(!hasPermission)await cameraRef.current?.requestPermission();
+      if(cap.focusMode==='manual-distance')throw new Error('手動距離フォーカスは未対応です。撮像条件のフォーカスを tap / center / continuous にしてください');
       if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
+      // tap: focus point is set by tapping the preview (CameraPanel).
+      // continuous: no one-shot focus call; the device keeps autofocusing.
       const photo=await cameraRef.current?.takePhoto();
       if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:pos==='front'}};
     }
@@ -180,6 +183,11 @@ function AppInner(){
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission]);
 
+  // Persistent variables (persist:true): start from the saved value,
+  // write back after a real run. Simulation expands the saved value
+  // but never writes back.
+  const persistentValues=async(sys:SystemDef,j:Job)=>{const saved=await loadPersistentVariables();const out:Record<string,any>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in saved)out[`${v.scope}.${v.name}`]=saved[`${v.scope}.${v.name}`];return out};
+  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];await savePersistentVariables(out)};
   const hasSaveLogUnit=(units:FlowUnit[]):boolean=>units.some(u=>u.saveLog||hasSaveLogUnit(u.body??[])||(u.cases??[]).some(c=>hasSaveLogUnit(c.units)));
 
   const run=async(simulation=false,count=1)=>{
@@ -188,14 +196,15 @@ function AppInner(){
     logDebug('info','job','run_start',{job:job.name,simulation,count});
     try{
       setStatus('実行中');
-      const needLog=hasSaveLogUnit(job.units);
+      const needLog=hasSaveLogUnit(job.units)||job.imageSave!=='none';
       for(let i=0;i<count;i++){
-        const session=needLog?await createRunLogSession(job.name,system.runLog):null;
+        const session=needLog?await createRunLogSession(job.name,system.runLog,job.imageSave):null;
         activeLogSessionRef.current=session;
         try{
-          const r=await engine.run(job.id,simulation);
+          const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables:await persistentValues(system,job)});
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
+          if(!simulation)await storePersistentValues(system,job,r.variables);
           setStatus(`${r.jobName}: ${r.judgement}`);
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
           if(r.judgement==='BUSY')break;
@@ -232,8 +241,6 @@ function AppInner(){
               if(pkg.kind==='job'){
                 importedJob=reassignIds(pkg.payload) as Job;
                 importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
-                const fix=(units:FlowUnit[])=>units.forEach(u=>{if(u.kind==='capture'&&!cur.system.captureUnits.some(c=>c.name===u.captureUnitName||c.id===u.captureUnitId)){u.captureUnitName=cur.system.captureUnits[0]?.name;u.captureUnitId=cur.system.captureUnits[0]?.id}fix(u.body??[]);(u.cases??[]).forEach(c=>fix(c.units))});
-                fix(importedJob.units);
                 let migrated=migrateInlinePreprocess(cur.system,[...cur.jobs,importedJob]);
                 migrated=migrateInlineRois(migrated.system,migrated.jobs);
                 migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
@@ -264,7 +271,7 @@ function AppInner(){
               setJobs(candidateJobs);
               if(importedJob)setJobId(importedJob.id);
               stateRef.current={system:candidateSystem,jobs:candidateJobs,jobId:importedJob?.id??cur.jobId};
-              reply(200,{ok:true,kind:pkg.kind,jobId:importedJob?.id,jobName:importedJob?.name,warnings:val.warnings});
+              reply(200,{ok:true,kind:pkg.kind,jobId:importedJob?.id,jobName:importedJob?.name,warnings:val.warnings,needsReassign:val.needsReassign});
               return;
             }
             if(event.method==='POST'&&event.path==='/run'){
@@ -272,7 +279,7 @@ function AppInner(){
               const target=(req.jobId||req.jobName)?cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName)):cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
               if(!target){reply(404,{ok:false,error:'job not found'});return}
               const forceSaveLog=req.forceSaveLog!==false;
-              const session=forceSaveLog||hasSaveLogUnit(target.units)?await createRunLogSession(target.name,cur.system.runLog):null;
+              const session=forceSaveLog||hasSaveLogUnit(target.units)||target.imageSave!=='none'?await createRunLogSession(target.name,cur.system.runLog,target.imageSave):null;
               const adbEngine=new ExecutionEngine(cur.system,cur.jobs,{
                 capture:async(captureUnitId,unit)=>{
                   if(req.imagePath){
@@ -293,9 +300,10 @@ function AppInner(){
                 loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
                 onUnitLog:async(info)=>{if(session)await saveUnitLog(session,info)},
               });
-              const r=await adbEngine.run(target.id,Boolean(req.simulation),{forceSaveLog});
+              const r=await adbEngine.run(target.id,Boolean(req.simulation),{forceSaveLog,initialVariables:await persistentValues(cur.system,target)});
               if(session)r.logDir=await finalizeRunLog(session,r);
               await saveRun(r);
+              if(!req.simulation)await storePersistentValues(cur.system,target,r.variables);
               const totalMs=Math.max(0,Date.parse(r.finishedAt)-Date.parse(r.startedAt));
               reply(200,{
                 ok:true,
@@ -400,8 +408,6 @@ function AppInner(){
       if(pkg.kind==='job'){
         importedJob=reassignIds(pkg.payload) as Job;
         importedJob.name=uniqueJobName(importedJob.name,jobs.map(j=>j.name));
-        const fix=(units:FlowUnit[])=>units.forEach(u=>{if(u.kind==='capture'&&!system.captureUnits.some(c=>c.name===u.captureUnitName||c.id===u.captureUnitId)){u.captureUnitName=system.captureUnits[0]?.name;u.captureUnitId=system.captureUnits[0]?.id}fix(u.body??[]);(u.cases??[]).forEach(c=>fix(c.units))});
-        fix(importedJob.units);
         let migrated=migrateInlinePreprocess(system,[...jobs,importedJob]);
         migrated=migrateInlineRois(migrated.system,migrated.jobs);
         migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
@@ -672,7 +678,7 @@ function AppInner(){
     <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertAt!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const t=unitTemplates.find(x=>x.label===label);if(!t)return;const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}} onCancel={()=>setInsertAt(null)}/>
-    <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:`${unit.name} コピー`});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
+    <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
 }

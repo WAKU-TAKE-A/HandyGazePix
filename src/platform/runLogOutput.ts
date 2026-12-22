@@ -2,6 +2,7 @@ import type { FlowUnit, FrameRef, PreprocessGroup, Roi, RunLengthRegion, RunResu
 import { copyFile, deletePath, ensureDir, getExternalFilesDir, listDir, renderOverlayImage, writeTextFile } from '../../modules/hgp-vision';
 import { loadNativeModule } from './nativeAdapters';
 import { preprocessPreview } from './opencvInspect';
+import { shouldKeepSavedImages } from '../core/log';
 import { logDebug } from './logger';
 
 export interface RunLogLimits {
@@ -22,6 +23,7 @@ export interface RunLogSession {
   jobName: string;
   files: string[];
   limits: RunLogLimits;
+  imageSave: string;
 }
 
 export interface UnitLogInfo {
@@ -107,7 +109,7 @@ function pruneOldRunDirs(baseDirPath: string): void {
   }
 }
 
-export async function createRunLogSession(jobName: string, limits?: Partial<RunLogLimits>): Promise<RunLogSession> {
+export async function createRunLogSession(jobName: string, limits?: Partial<RunLogLimits>, imageSave = 'all'): Promise<RunLogSession> {
   const extDir = getExternalFilesDir();
   const baseDirPath = (extDir ? `${stripScheme(extDir)}/run_logs` : `${stripScheme(fs().documentDirectory)}run_logs`).replace(/\/+$/, '');
   ensureDir(baseDirPath);
@@ -121,6 +123,7 @@ export async function createRunLogSession(jobName: string, limits?: Partial<RunL
     dirPath,
     jobName,
     files: [],
+    imageSave,
     limits: {
       overlayMaxMasks: limits?.overlayMaxMasks ?? DEFAULT_RUN_LOG_LIMITS.overlayMaxMasks,
       overlayMaxRunsPerMask: limits?.overlayMaxRunsPerMask ?? DEFAULT_RUN_LOG_LIMITS.overlayMaxRunsPerMask,
@@ -255,6 +258,18 @@ export async function saveUnitLog(session: RunLogSession, info: UnitLogInfo): Pr
 }
 
 export async function finalizeRunLog(session: RunLogSession, run: RunResult): Promise<string> {
+  // imageSave (OK/NG/all/none): images are written per unit during the
+  // run, then removed here when the final judgement does not match the
+  // mode. result.json / summary stay regardless.
+  if (!shouldKeepSavedImages(session.imageSave, run.judgement)) {
+    const kept: string[] = [];
+    for (const f of session.files) {
+      if (/_image\.|_overlay\./.test(f)) {
+        try { deletePath(`${session.dirPath}/${f}`); } catch { /* already gone */ }
+      } else kept.push(f);
+    }
+    session.files = kept;
+  }
   const totalMs = Math.max(0, Date.parse(run.finishedAt) - Date.parse(run.startedAt));
   const summary = {
     runId: run.runId,

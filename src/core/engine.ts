@@ -30,7 +30,7 @@ export interface EngineHooks{
 }
 export class RunContext{
  variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
- constructor(public system:SystemDef,public job:Job,public simulation=false){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial])}
+ constructor(public system:SystemDef,public job:Job,public simulation=false,initialVariables?:Record<string,Value>){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial]);for(const [k,v] of Object.entries(initialVariables??{}))if(this.variables.has(k))this.variables.set(k,v)}
  resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定;if(key==='ok'&&out)return out.判定==='OK';if(key==='ng'&&out)return out.判定==='NG'}throw new Error(`参照できません: ${name}`)};
  eval=(expr:string)=>new ExpressionEvaluator(this.resolve).evaluate(expr);
 }
@@ -48,9 +48,9 @@ export class ExecutionEngine{
  private busy=false;
  constructor(private system:SystemDef,private jobs:Job[],private hooks:EngineHooks){}
  get isBusy(){return this.busy}
- async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog))}finally{this.busy=false}}
+ async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean;initialVariables?:Record<string,Value>}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog),options?.initialVariables)}finally{this.busy=false}}
  async runMany(jobIds:string[],simulation=false){const out:RunResult[]=[];for(const id of jobIds)out.push(await this.run(id,simulation));return out}
- private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
+ private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false,initialVariables?:Record<string,Value>):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation,initialVariables);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
