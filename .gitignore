@@ -47,3 +47,10 @@ dist-check/
 
 # PNG assets are materialized from assets-src/*.b64 on install
 assets/*.png
+
+# local temporary files
+_tmp/
+
+# module native build outputs
+modules/*/android/build/
+modules/*/android/.cxx/

@@ -1,5 +1,4 @@
 import { ExpressionEvaluator } from './expression';
-import { parseSelector, AGGREGATES } from './arrayJudgement';
 import type { FlowUnit, Job, SystemDef } from './types';
 import { LEGACY_JUDGEMENT_PARAMS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
 
@@ -174,12 +173,11 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           unit.judgement.forEach((cond: any, j: number) => {
             const jp = `${p}.judgement[${j}]`;
             if (!cond || typeof cond.output !== 'string') c.error(jp, 'judgement条件にはoutputが必要です');
-            else if (def && outputKeys.size > 0) {
-              const sel = parseSelector(cond.output);
-              if (!sel) c.error(`${jp}.output`, `出力指定「${cond.output}」が不正です（例: area、widths[0]、widths[*]、widths[1:5]、rois[*].width）`);
-              else if (!outputKeys.has(sel.base)) c.error(`${jp}.output`, `出力「${sel.base}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}）`, 'broken-reference');
+            else if (def && outputKeys.size > 0 && !outputKeys.has(cond.output)) {
+              c.error(`${jp}.output`, `出力「${cond.output}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}）`, 'broken-reference');
             }
-            if (cond?.aggregate !== undefined && !AGGREGATES.includes(cond.aggregate)) c.error(`${jp}.aggregate`, `aggregateは${AGGREGATES.join(' / ')}のいずれかです`);
+            if (cond?.aggregate !== undefined) c.error(`${jp}.aggregate`, 'aggregate（all/any/count等）は廃止されました。マスク演算を使ってください');
+            if (cond?.roi !== undefined) c.error(`${jp}.roi`, '判定条件のroi指定は廃止されました');
             if (cond?.min !== undefined && typeof cond.min !== 'number') c.error(`${jp}.min`, 'minは数値でなければなりません');
             if (cond?.max !== undefined && typeof cond.max !== 'number') c.error(`${jp}.max`, 'maxは数値でなければなりません');
             if (typeof cond?.min === 'number' && typeof cond?.max === 'number' && cond.min > cond.max) c.error(jp, 'minがmaxより大きくなっています');
@@ -199,8 +197,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (targetIdx >= idx) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」は先行ブロックでなければなりません`, 'broken-reference');
           const target = units[targetIdx];
           const roiProducers = ['area', 'blob', 'geometry'];
-          if (target && !(target.kind === 'inspection' && roiProducers.includes(String(target.inspectionType)))) {
-            c.error(p, `ROI出力ブロック「${unit.roiBlockName}」はROIを出力しません（エリア抽出・ブロブ・最小矩形/円のみ）`, 'broken-reference');
+          if (target && !(target.kind === 'mask-op' || (target.kind === 'inspection' && roiProducers.includes(String(target.inspectionType))))) {
+            c.error(p, `ROI出力ブロック「${unit.roiBlockName}」はマスクを出力しません（エリア抽出・ブロブ・最小矩形/円・マスク演算のみ）`, 'broken-reference');
           }
         }
       }
@@ -269,9 +267,37 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       // frame); position-correction searches inside it (unset = full frame).
       // Capture and non-image blocks have no region to act on, so an ROI
       // there would silently do nothing and is an error.
-      const roiKinds = ['inspection', 'preprocess', 'position-correction'];
-      if ((unit.roiRefs?.length || unit.roiBlockName) && !roiKinds.includes(unit.kind)) {
-        c.error(p, `ROI設定（roiRefs / roiBlockName）は検査・前処理・位置補正ブロックでのみ使えます（kind: ${unit.kind}）`);
+      const roiKinds = ['inspection', 'preprocess', 'position-correction', 'mask-op'];
+      if ((unit.roiRefs?.length || unit.roiBlockName || unit.maskBlockNames?.length) && !roiKinds.includes(unit.kind)) {
+        c.error(p, `ROI設定（roiRefs / roiBlockName / maskBlockNames）は検査・前処理・位置補正・マスク演算ブロックでのみ使えます（kind: ${unit.kind}）`);
+      }
+      if ((unit.maskInput1 !== undefined || unit.maskInput2 !== undefined) && unit.kind !== 'mask-op') {
+        c.error(p, 'maskInput1 / maskInput2はマスク演算ブロック（mask-op）でのみ使えます');
+      }
+      if (unit.kind === 'mask-op') {
+        const roiProducers = ['area', 'blob', 'geometry'];
+        const selfIdx = units.findIndex((u) => u.name === unit.name);
+        const checkMaskInput = (field: 'maskInput1' | 'maskInput2', refName: string) => {
+          const targetIdx = units.findIndex((u) => u.name === refName);
+          const isBlock = targetIdx >= 0;
+          const isSysRoi = Boolean(ctx.system?.rois.some((r: any) => r.name === refName));
+          if (isBlock) {
+            if (targetIdx >= selfIdx) c.error(`${p}.${field}`, `マスク入力「${refName}」は先行ブロックでなければなりません`, 'broken-reference');
+            const target = units[targetIdx];
+            if (target && !(target.kind === 'mask-op' || (target.kind === 'inspection' && roiProducers.includes(String(target.inspectionType))))) {
+              c.error(`${p}.${field}`, `マスク入力ブロック「${refName}」はマスクを出力しません（エリア抽出・ブロブ・最小矩形/円・マスク演算のみ）`, 'broken-reference');
+            }
+          } else if (ctx.system && !isSysRoi) {
+            c.reassign(`${p}.${field}`, `マスク入力「${refName}」が先行マスクブロックにもシステムROIにもありません`);
+          }
+        };
+        if (unit.maskInput1 !== undefined) checkMaskInput('maskInput1', unit.maskInput1);
+        if (unit.maskInput2 !== undefined) checkMaskInput('maskInput2', unit.maskInput2);
+        const op = String(unit.params?.operation ?? 'union');
+        const legacyCount = (unit.roiBlockName ? 1 : 0) + (unit.maskBlockNames?.length ?? 0) + (unit.roiRefs?.length ?? 0);
+        if (op === 'difference' && (!unit.maskInput1 || !unit.maskInput2) && legacyCount < 2) {
+          c.error(p, '差分（difference）には第1入力（maskInput1）と第2入力（maskInput2）の両方が必要です');
+        }
       }
       if (unit.kind === 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName) {
         c.error(p, '検査ブロックにはシステムROI（roiRefs）が必要です。ROIタブで定義して選択してください');
@@ -283,11 +309,6 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         const roi = ctx.system?.rois.find((r: any) => r.name === ref);
         if (ctx.system && !roi) c.reassign(p, `システムROI「${ref}」がシステムにありません。再割り当てが必要です`);
         else if (roi?.masterImageId && unit.masterImageId && roi.masterImageId !== unit.masterImageId) c.error(p, `システムROI「${ref}」は別マスター画像用です`, 'master-mismatch');
-      }
-      for (const [j, cond] of (unit.judgement ?? []).entries()) {
-        if (!cond?.roi) continue;
-        if (unit.kind !== 'inspection') c.error(`${p}.judgement[${j}].roi`, '判定条件のroiは検査ブロックでのみ使えます（ROI別出力は検査のみ）');
-        else if (!unit.roiBlockName && !(unit.roiRefs ?? []).includes(cond.roi)) c.error(`${p}.judgement[${j}].roi`, `判定対象ROI「${cond.roi}」がroiRefsにありません`, 'broken-reference');
       }
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
@@ -403,6 +424,12 @@ export function validateSystem(system: any): ValidationResult {
     const { maxFileKiB, generations } = system.debugLog;
     if (typeof maxFileKiB !== 'number' || maxFileKiB < 64 || maxFileKiB > 16384) c.error('system.debugLog.maxFileKiB', '64〜16384の範囲でなければなりません');
     if (typeof generations !== 'number' || generations < 1 || generations > 50) c.error('system.debugLog.generations', '1〜50の範囲でなければなりません');
+  }
+  if (system.runLog) {
+    const { overlayMaxMasks, overlayMaxRunsPerMask, overlayMaxBlobs } = system.runLog;
+    if (typeof overlayMaxMasks !== 'number' || overlayMaxMasks < 1 || overlayMaxMasks > 200) c.error('system.runLog.overlayMaxMasks', '1〜200の範囲でなければなりません');
+    if (typeof overlayMaxRunsPerMask !== 'number' || overlayMaxRunsPerMask < 100 || overlayMaxRunsPerMask > 50000) c.error('system.runLog.overlayMaxRunsPerMask', '100〜50000の範囲でなければなりません');
+    if (typeof overlayMaxBlobs !== 'number' || overlayMaxBlobs < 1 || overlayMaxBlobs > 5000) c.error('system.runLog.overlayMaxBlobs', '1〜5000の範囲でなければなりません');
   }
   return c.result();
 }

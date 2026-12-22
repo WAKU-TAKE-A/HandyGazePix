@@ -13,6 +13,7 @@ import type { FrameRef, ImageSource } from '../core/types';
 import { loadCredential } from './credentials';
 import { logDebug } from './logger';
 import { loadConsumed, markConsumed, resetConsumed } from './storage';
+import { getImageDimensions } from '../../modules/hgp-vision';
 
 /** ImageSource plus the network/folder fields (types.ts carries the same). */
 export type CaptureSource = ImageSource & {
@@ -55,6 +56,14 @@ function frame(source: CaptureSource, uri: string, width: number, height: number
 }
 
 function imageSize(uri: string): Promise<{ width: number; height: number }> {
+  if (uri.startsWith('file://') || uri.startsWith('/')) {
+    try {
+      const dims = getImageDimensions(uri);
+      if (dims.width > 0 && dims.height > 0) return Promise.resolve(dims);
+    } catch {
+      // fall back to Image.getSize
+    }
+  }
   return new Promise((resolve, reject) => {
     Image.getSize(
       uri,
@@ -391,7 +400,7 @@ async function captureFolder(source: CaptureSource, opts?: CaptureOptions): Prom
   const entry = cursor.next(entries);
   if (!entry) {
     throw new Error(
-      `「${source.name}」のフォルダの画像は全て読み込み済みです（${entries.length}件）。消費済み記録をリセットするか、新しい画像を追加してください`,
+      `「${source.name}」のフォルダの画像は全て読み込み済みです（${entries.length}件）。処理済みリストをリセットするか、新しい画像を追加してください`,
     );
   }
   let size: { width: number; height: number };

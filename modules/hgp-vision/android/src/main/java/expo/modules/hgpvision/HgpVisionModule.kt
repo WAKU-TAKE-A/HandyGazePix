@@ -1,9 +1,29 @@
 package expo.modules.hgpvision
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.provider.Settings
+import android.util.Log
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Bridge to the C++ core (hgpvision.cpp). The C++ side returns a JSON
 // string that always contains the stage log; it is converted to a
@@ -17,6 +37,11 @@ class HgpVisionModule : Module() {
       System.loadLibrary("hgpvision")
     }
   }
+
+  private val bridgeRunning = AtomicBoolean(false)
+  private var serverSocket: ServerSocket? = null
+  private var serverThread: Thread? = null
+  private val pendingResponses = ConcurrentHashMap<String, CompletableFuture<Pair<Int, String>>>()
 
   private external fun nativePing(): String
   private external fun nativeOrbMatch(
@@ -42,6 +67,144 @@ class HgpVisionModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("HgpVision")
+    Events("onAdbRequest")
+
+    OnDestroy {
+      stopBridgeInternal()
+    }
+
+    Function("getExternalFilesDir") {
+      appContext.reactContext?.getExternalFilesDir(null)?.absolutePath ?: ""
+    }
+
+    Function("ensureDir") { path: String ->
+      val f = File(stripFileScheme(path))
+      f.mkdirs() || f.isDirectory
+    }
+
+    Function("writeTextFile") { path: String, content: String ->
+      val f = File(stripFileScheme(path))
+      f.parentFile?.mkdirs()
+      f.writeText(content, StandardCharsets.UTF_8)
+      true
+    }
+
+    Function("copyFile") { from: String, to: String ->
+      val src = File(stripFileScheme(from))
+      val dst = File(stripFileScheme(to))
+      dst.parentFile?.mkdirs()
+      src.copyTo(dst, overwrite = true)
+      true
+    }
+
+    Function("listDir") { path: String ->
+      File(stripFileScheme(path)).list()?.toList() ?: emptyList<String>()
+    }
+
+    Function("deletePath") { path: String ->
+      File(stripFileScheme(path)).deleteRecursively()
+    }
+
+    Function("getImageDimensions") { path: String ->
+      val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(stripFileScheme(path), opts)
+      mapOf("width" to opts.outWidth, "height" to opts.outHeight)
+    }
+
+    Function("renderOverlayImage") { srcPath: String, dstPath: String, overlayJson: String ->
+      val src = File(stripFileScheme(srcPath))
+      val dst = File(stripFileScheme(dstPath))
+      if (!src.exists()) return@Function false
+      val decoded = BitmapFactory.decodeFile(src.absolutePath) ?: return@Function false
+      val bitmap = decoded.copy(Bitmap.Config.ARGB_8888, true)
+      if (decoded !== bitmap) decoded.recycle()
+      val canvas = Canvas(bitmap)
+      val spec = JSONObject(overlayJson)
+
+      // Semi-transparent cyan fill for run-length masks
+      val masks = spec.optJSONArray("masks")
+      if (masks != null && masks.length() > 0) {
+        val maskPaint = Paint().apply {
+          color = Color.argb(105, 0, 220, 255)
+          style = Paint.Style.FILL
+        }
+        for (mi in 0 until masks.length()) {
+          val runs = masks.optJSONObject(mi)?.optJSONArray("runs") ?: continue
+          var i = 0
+          while (i + 2 < runs.length()) {
+            val y = runs.optInt(i).toFloat()
+            val x0 = runs.optInt(i + 1).toFloat()
+            val x1 = runs.optInt(i + 2).toFloat()
+            if (x1 > x0) {
+              canvas.drawRect(x0, y, x1, y + 1f, maskPaint)
+            }
+            i += 3
+          }
+        }
+      }
+
+      // Blue outline for ROIs
+      val rois = spec.optJSONArray("rois")
+      if (rois != null && rois.length() > 0) {
+        val roiPaint = Paint().apply {
+          color = Color.rgb(0, 140, 255)
+          style = Paint.Style.STROKE
+          strokeWidth = 3f
+        }
+        for (ri in 0 until rois.length()) {
+          val r = rois.optJSONObject(ri) ?: continue
+          val x = r.optDouble("x", 0.0).toFloat()
+          val y = r.optDouble("y", 0.0).toFloat()
+          val w = r.optDouble("width", 0.0).toFloat()
+          val h = r.optDouble("height", 0.0).toFloat()
+          if (w > 0f && h > 0f) {
+            canvas.drawRect(x, y, x + w, y + h, roiPaint)
+          }
+        }
+      }
+
+      // Green outline for detected blobs (up to 500)
+      val blobs = spec.optJSONArray("blobs")
+      if (blobs != null && blobs.length() > 0) {
+        val blobPaint = Paint().apply {
+          color = Color.rgb(0, 230, 60)
+          style = Paint.Style.STROKE
+          strokeWidth = 2f
+        }
+        val limit = minOf(500, blobs.length())
+        for (bi in 0 until limit) {
+          val b = blobs.optJSONObject(bi) ?: continue
+          val x = b.optDouble("x", 0.0).toFloat()
+          val y = b.optDouble("y", 0.0).toFloat()
+          val w = maxOf(1.0, b.optDouble("width", 1.0)).toFloat()
+          val h = maxOf(1.0, b.optDouble("height", 1.0)).toFloat()
+          canvas.drawRect(x, y, x + w, y + h, blobPaint)
+        }
+      }
+
+      dst.parentFile?.mkdirs()
+      dst.outputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+      }
+      bitmap.recycle()
+      true
+    }
+
+    Function("isAdbEnabled") {
+      isAdbEnabledInternal()
+    }
+
+    Function("startAdbBridge") { port: Int ->
+      startBridgeInternal(port)
+    }
+
+    Function("stopAdbBridge") {
+      stopBridgeInternal()
+    }
+
+    Function("resolveAdbResponse") { requestId: String, statusCode: Int, jsonBody: String ->
+      pendingResponses.remove(requestId)?.complete(Pair(statusCode, jsonBody))
+    }
 
     AsyncFunction("ping") {
       jsonToMap(nativePing())
@@ -76,6 +239,184 @@ class HgpVisionModule : Module() {
         )
       )
     }
+  }
+
+  private fun isAdbEnabledInternal(): Boolean {
+    return try {
+      val ctx = appContext.reactContext ?: run {
+        Log.w("HgpAdbBridge", "reactContext is null")
+        return false
+      }
+      val settingEnabled = Settings.Global.getInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+      val intentEnabled = appContext.currentActivity?.intent?.getBooleanExtra("hgp_adb_bridge", false) == true
+      val flagFile = ctx.getExternalFilesDir(null)?.let { File(it, ".adb_bridge") }
+      val fileEnabled = flagFile?.exists() == true
+      val enabled = settingEnabled || intentEnabled || fileEnabled
+      Log.i("HgpAdbBridge", "isAdbEnabled=$enabled (setting=$settingEnabled, intent=$intentEnabled, file=$fileEnabled, path=${flagFile?.absolutePath})")
+      enabled
+    } catch (e: Throwable) {
+      Log.e("HgpAdbBridge", "isAdbEnabled error", e)
+      false
+    }
+  }
+
+  @Synchronized
+  private fun startBridgeInternal(port: Int): Boolean {
+    if (!isAdbEnabledInternal()) return false
+    if (bridgeRunning.get()) return true
+    bridgeRunning.set(true)
+    val thread = Thread({
+      try {
+        val socket = ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
+        serverSocket = socket
+        Log.i("HgpAdbBridge", "listening on 127.0.0.1:$port")
+        while (bridgeRunning.get()) {
+          val client = try {
+            socket.accept()
+          } catch (_: SocketException) {
+            break
+          } catch (_: Throwable) {
+            continue
+          }
+          Thread({ handleBridgeClient(client) }, "HgpAdbClient").apply {
+            isDaemon = true
+            start()
+          }
+        }
+      } catch (e: Throwable) {
+        Log.e("HgpAdbBridge", "startBridge error on port $port", e)
+        stopBridgeInternal()
+      }
+    }, "HgpAdbBridge").apply {
+      isDaemon = true
+      start()
+    }
+    serverThread = thread
+    return true
+  }
+
+  @Synchronized
+  private fun stopBridgeInternal() {
+    bridgeRunning.set(false)
+    try {
+      serverSocket?.close()
+    } catch (_: Throwable) {
+    }
+    serverSocket = null
+    serverThread = null
+    for ((id, future) in pendingResponses) {
+      pendingResponses.remove(id)
+      future.complete(Pair(503, """{"ok":false,"error":"bridge stopped"}"""))
+    }
+  }
+
+  private fun handleBridgeClient(client: Socket) {
+    client.use { sock ->
+      try {
+        sock.soTimeout = 15000
+        val input = BufferedInputStream(sock.getInputStream())
+        val headerBytes = ByteArrayOutputStream()
+        var state = 0
+        while (true) {
+          val b = input.read()
+          if (b == -1) return
+          headerBytes.write(b)
+          state = when {
+            state == 0 && b == '\r'.code -> 1
+            state == 1 && b == '\n'.code -> 2
+            state == 2 && b == '\r'.code -> 3
+            state == 3 && b == '\n'.code -> 4
+            b == '\r'.code -> 1
+            else -> 0
+          }
+          if (state == 4) break
+          if (headerBytes.size() > 65536) {
+            writeHttpResponse(sock, 431, """{"ok":false,"error":"header too large"}""")
+            return
+          }
+        }
+
+        val headerText = headerBytes.toString(StandardCharsets.UTF_8.name())
+        val lines = headerText.split("\r\n")
+        if (lines.isEmpty()) return
+        val reqParts = lines[0].split(" ")
+        if (reqParts.size < 2) return
+        val method = reqParts[0].uppercase()
+        val rawPath = reqParts[1].substringBefore("?")
+
+        var contentLength = 0
+        for (i in 1 until lines.size) {
+          val line = lines[i]
+          val colon = line.indexOf(':')
+          if (colon > 0 && line.substring(0, colon).trim().equals("content-length", ignoreCase = true)) {
+            contentLength = line.substring(colon + 1).trim().toIntOrNull() ?: 0
+          }
+        }
+
+        val bodyBytes = if (contentLength > 0) {
+          val buf = ByteArray(contentLength)
+          var read = 0
+          while (read < contentLength) {
+            val n = input.read(buf, read, contentLength - read)
+            if (n == -1) break
+            read += n
+          }
+          if (read == contentLength) buf else buf.copyOf(read)
+        } else {
+          ByteArray(0)
+        }
+        val body = String(bodyBytes, StandardCharsets.UTF_8)
+
+        val requestId = UUID.randomUUID().toString()
+        val future = CompletableFuture<Pair<Int, String>>()
+        pendingResponses[requestId] = future
+
+        sendEvent(
+          "onAdbRequest",
+          mapOf(
+            "requestId" to requestId,
+            "method" to method,
+            "path" to rawPath,
+            "body" to body
+          )
+        )
+
+        val (status, respBody) = try {
+          future.get(120, TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+          pendingResponses.remove(requestId)
+          Pair(504, """{"ok":false,"error":"JS handler timeout"}""")
+        }
+        writeHttpResponse(sock, status, respBody)
+      } catch (_: Throwable) {
+        try {
+          writeHttpResponse(sock, 500, """{"ok":false,"error":"bridge internal error"}""")
+        } catch (_: Throwable) {
+        }
+      }
+    }
+  }
+
+  private fun writeHttpResponse(sock: Socket, status: Int, jsonBody: String) {
+    val reason = when (status) {
+      200 -> "OK"
+      400 -> "Bad Request"
+      404 -> "Not Found"
+      503 -> "Service Unavailable"
+      504 -> "Gateway Timeout"
+      else -> "Error"
+    }
+    val bodyBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+    val header = (
+      "HTTP/1.1 $status $reason\r\n" +
+        "Content-Type: application/json; charset=utf-8\r\n" +
+        "Content-Length: ${bodyBytes.size}\r\n" +
+        "Connection: close\r\n\r\n"
+      ).toByteArray(StandardCharsets.US_ASCII)
+    val out = sock.getOutputStream()
+    out.write(header)
+    out.write(bodyBytes)
+    out.flush()
   }
 
   private fun stripFileScheme(path: String): String =

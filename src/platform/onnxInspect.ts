@@ -10,6 +10,8 @@ import {
   type OnnxTensor,
 } from '../core/onnx';
 import { logDebug } from './logger';
+import { preprocessPreview } from './opencvInspect';
+import { loadNativeModule } from './nativeAdapters';
 
 // ONNX inference (推測契約・判断待ち, 2026-12-19). Preprocessing is an
 // explicit model-contract resize, not a silent shrink of the inspection
@@ -81,11 +83,18 @@ export async function inspectWithOnnx(
   if (!frame.uri) {
     throw new Error('撮像画像URIがありません（ONNX推論には実画像ファイルが必要です）');
   }
-  if ((unit.preprocess ?? []).some((s: any) => s.enabled !== false)) {
-    // Honest error instead of silently ignoring the preprocess steps.
-    throw new Error(
-      'ONNXブロックでは前処理ブロックの手順は未対応です（黙って無視しないためエラーにします）。前処理なしの撮像ブロックを参照してください',
-    );
+  let inputUri = frame.uri;
+  const activeGroups = unit.preprocessGroups?.filter((g) => g.steps.some((s) => s.enabled !== false)) ?? [];
+  if (activeGroups.length) {
+    inputUri = await preprocessPreview(frame.uri, activeGroups, loadNativeModule('opencv'), {
+      width: frame.width,
+      height: frame.height,
+    });
+  } else if ((unit.preprocess ?? []).some((s: any) => s.enabled !== false)) {
+    inputUri = await preprocessPreview(frame.uri, unit.preprocess ?? [], loadNativeModule('opencv'), {
+      width: frame.width,
+      height: frame.height,
+    });
   }
 
   const roi = unit.rois?.[0];
@@ -107,7 +116,7 @@ export async function inspectWithOnnx(
   actions.push({ resize: { width: params.inputWidth, height: params.inputHeight } });
   let manipulated: any;
   try {
-    manipulated = await manipulator.manipulateAsync(frame.uri, actions, {
+    manipulated = await manipulator.manipulateAsync(inputUri, actions, {
       compress: 1,
       format: manipulator.SaveFormat.JPEG,
       base64: true,

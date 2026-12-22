@@ -210,7 +210,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxCommonParams(
       ['rf-detr', 'yolox'],
       'rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力',
@@ -225,7 +225,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxCommonParams(
       ['rf-detr-seg', 'generic'],
       'rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax',
@@ -239,7 +239,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxCommonParams(
       ['generic'],
       'generic=[1,C]または[C]のlogitsをsoftmax',
@@ -286,6 +286,16 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     outputs: [out('okCount', 'OK数', 'integer'), out('ngCount', 'NG数', 'integer'), out('total', '対象数', 'integer')],
   },
   { kind: 'inspection', label: '検査', implemented: 'js', note: 'inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。', params: [], outputs: [] },
+  {
+    kind: 'mask-op', label: 'マスク演算', implemented: 'js',
+    note: 'ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)・穴埋め(fill-holes)・膨張(dilation)・収縮(erosion)・オープニング(opening)・クロージング(closing)を実行し、RetRoi[i]として出力する。',
+    params: [
+      en('operation', '演算', ['union', 'intersection', 'difference', 'complement', 'connection', 'fill-holes', 'dilation', 'erosion', 'opening', 'closing'], { default: 'union', description: '結合/交差/差分/反転/分割/穴埋め/膨張/収縮/オープニング/クロージング' }),
+      en('connectivity', '連結性', ['4', '8'], { default: '8', description: '分割(connection)時の連結性' }),
+      int('radius', '半径（膨張/収縮/開閉）', { min: 1, max: 100, default: 3, unit: 'px', description: 'dilation/erosion/opening/closingで使用する構造要素の半径' }),
+    ],
+    outputs: [out('count', 'マスク数', 'integer'), out('area', '面積', 'integer', 'px'), out('areas', '面積一覧', 'array'), out('RetRoi', 'マスク一覧（RetRoi[i]）', 'array'), out('rois', 'マスク一覧（RetRoiと同じ）', 'array')],
+  },
   {
     kind: 'switch', label: '分岐', implemented: 'js',
     note: 'cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。',

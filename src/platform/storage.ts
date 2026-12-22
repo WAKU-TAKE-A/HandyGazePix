@@ -90,6 +90,17 @@ export async function writeTextFile(name: string, content: string) {
 /** Let the user pick a folder (SAF) and write the file there so it is
  * visible outside the app-private directory. Returns the SAF uri, or
  * null when the user cancels. */
+/** Folder selection dialog (Android SAF). Returns the granted directory
+ * URI, or null when the user cancels / SAF is unavailable. */
+export async function pickDirectoryUri(): Promise<string | null> {
+  const saf = fs().StorageAccessFramework;
+  if (!saf?.requestDirectoryPermissionsAsync) return null;
+  const perm = await saf.requestDirectoryPermissionsAsync();
+  if (!perm.granted) return null;
+  logDebug('info', 'storage', 'pick_directory', { uri: perm.directoryUri });
+  return perm.directoryUri;
+}
+
 export async function exportTextFile(name: string, content: string, mimeType = 'text/plain'): Promise<string | null> {
   const saf = fs().StorageAccessFramework;
   if (!saf?.requestDirectoryPermissionsAsync) return null;

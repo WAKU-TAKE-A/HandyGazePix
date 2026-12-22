@@ -266,6 +266,85 @@
       "outputs": []
     },
     {
+      "kind": "mask-op",
+      "label": "マスク演算",
+      "implemented": "js",
+      "note": "ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)・穴埋め(fill-holes)・膨張(dilation)・収縮(erosion)・オープニング(opening)・クロージング(closing)を実行し、RetRoi[i]として出力する。",
+      "params": [
+        {
+          "key": "operation",
+          "label": "演算",
+          "type": "enum",
+          "options": [
+            "union",
+            "intersection",
+            "difference",
+            "complement",
+            "connection",
+            "fill-holes",
+            "dilation",
+            "erosion",
+            "opening",
+            "closing"
+          ],
+          "effect": "processing",
+          "default": "union",
+          "description": "結合/交差/差分/反転/分割/穴埋め/膨張/収縮/オープニング/クロージング"
+        },
+        {
+          "key": "connectivity",
+          "label": "連結性",
+          "type": "enum",
+          "options": [
+            "4",
+            "8"
+          ],
+          "effect": "processing",
+          "default": "8",
+          "description": "分割(connection)時の連結性"
+        },
+        {
+          "key": "radius",
+          "label": "半径（膨張/収縮/開閉）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 3,
+          "unit": "px",
+          "description": "dilation/erosion/opening/closingで使用する構造要素の半径"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "マスク数",
+          "type": "integer"
+        },
+        {
+          "key": "area",
+          "label": "面積",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "areas",
+          "label": "面積一覧",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "マスク一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "マスク一覧（RetRoiと同じ）",
+          "type": "array"
+        }
+      ]
+    },
+    {
       "kind": "switch",
       "label": "分岐",
       "implemented": "js",
@@ -1716,7 +1795,7 @@
       "inspectionType": "onnx-detection",
       "label": "ONNX物体検出",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
@@ -1880,7 +1959,7 @@
       "inspectionType": "onnx-segmentation",
       "label": "セグメンテーション",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
@@ -2052,7 +2131,7 @@
       "inspectionType": "onnx-classification",
       "label": "ONNX分類",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順は未対応（指定時はエラー）。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
@@ -2940,25 +3019,10 @@
       "required": [
         "output"
       ],
-      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。outputはキー単体か配列セレクタ（widths[0]、widths[*]、widths[1:5]、widths[:10]、widths[5:]、rois[*].width）。aggregate既定はall。",
+      "description": "出力値ごとの上下限。min/max/equalsのいずれかが必要。",
       "properties": {
-        "roi": {
-          "type": "string",
-          "description": "対象ROI名（roiRefsで参照したシステムROI名、またはroiBlockName経由のRetRoi[i]）。複数ROIではROIごとに別々の判定を持つ。"
-        },
         "output": {
           "type": "string"
-        },
-        "aggregate": {
-          "enum": [
-            "all",
-            "any",
-            "max",
-            "min",
-            "mean",
-            "count"
-          ],
-          "description": "配列判定の集約。all=全要素、any=1つでも、max/min/mean/count=集約値で比較。空配列はcount以外NG、範囲外添字はNG。"
         },
         "min": {
           "type": "number"
@@ -3160,6 +3224,7 @@
             "position-correction",
             "logic",
             "inspection",
+            "mask-op",
             "switch",
             "repeat",
             "break",
@@ -3171,6 +3236,10 @@
             "communication",
             "plc"
           ]
+        },
+        "saveLog": {
+          "type": "boolean",
+          "description": "このブロックの実行結果（数値・途中画像）を実行日時フォルダへ保存する"
         },
         "inspectionType": {
           "enum": [
@@ -3220,6 +3289,21 @@
             "$ref": "#/$defs/name"
           },
           "description": "AND/OR判定ブロックの対象ブロック名一覧。先行ブロックのみ。"
+        },
+        "maskInput1": {
+          "$ref": "#/$defs/name",
+          "description": "マスク演算ブロックの第1入力（先行マスクブロック名またはシステムROI名）。差分演算では被減数。"
+        },
+        "maskInput2": {
+          "$ref": "#/$defs/name",
+          "description": "マスク演算ブロックの第2入力（先行マスクブロック名またはシステムROI名）。差分演算では減数。"
+        },
+        "maskBlockNames": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/name"
+          },
+          "description": "マスク演算ブロックの入力マスクブロック名一覧（複数指定可）。先行ブロックのみ。"
         },
         "rois": {
           "type": "array",
@@ -3490,6 +3574,31 @@
               "minimum": 1,
               "maximum": 50,
               "default": 10
+            }
+          },
+          "additionalProperties": true
+        },
+        "runLog": {
+          "type": "object",
+          "description": "ブロックログ出力のオーバーレイ描画上限",
+          "properties": {
+            "overlayMaxMasks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 20
+            },
+            "overlayMaxRunsPerMask": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 50000,
+              "default": 3000
+            },
+            "overlayMaxBlobs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5000,
+              "default": 500
             }
           },
           "additionalProperties": true
