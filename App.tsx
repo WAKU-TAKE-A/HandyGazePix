@@ -24,7 +24,7 @@ import { rasterizePhotoRegion } from './src/platform/rasterize';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
 import { saveCredential } from './src/platform/credentials';
 import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
-import { addAdbRequestListener, copyFile, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
+import { addAdbRequestListener, copyFile, deletePath, ensureDir, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
@@ -352,6 +352,24 @@ function AppInner(){
               if(targets.length===0){reply(404,{ok:false,error:'folder source not found'});return}
               for(const source of targets)await resetFolderConsumed(source);
               reply(200,{ok:true,reset:targets.map(s=>({id:s.id,name:s.name}))});
+              return;
+            }
+            if(event.method==='POST'&&event.path==='/stage-folder'){
+              const req=JSON.parse(event.body||'{}') as {dirName?:string;files?:{srcPath?:string;name?:string}[];clean?:boolean};
+              const safeName=/^[A-Za-z0-9._-]+$/;
+              if(typeof req.dirName!=='string'||!safeName.test(req.dirName)||req.dirName.includes('..')){
+                reply(400,{ok:false,error:'invalid dirName'});return;
+              }
+              if(!Array.isArray(req.files)||req.files.some(f=>!f||typeof f.name!=='string'||!safeName.test(f.name)||f.name.includes('..')||typeof f.srcPath!=='string'||!f.srcPath)){
+                reply(400,{ok:false,error:'invalid files'});return;
+              }
+              const extDir=getExternalFilesDir();
+              if(!extDir){reply(500,{ok:false,error:'externalFilesDir unavailable'});return}
+              const destDir=`${extDir}/${req.dirName}`;
+              if(req.clean!==false)deletePath(destDir);
+              ensureDir(destDir);
+              for(const f of req.files)copyFile(f.srcPath!,`${destDir}/${f.name!}`);
+              reply(200,{ok:true,dir:destDir,count:req.files.length});
               return;
             }
             reply(404,{ok:false,error:`unknown endpoint: ${event.method} ${event.path}`});
