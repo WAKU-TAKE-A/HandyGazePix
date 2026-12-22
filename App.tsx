@@ -266,7 +266,7 @@ function AppInner(){
               return;
             }
             if(event.method==='POST'&&event.path==='/run'){
-              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean};
+              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean;simulation?:boolean};
               const target=(req.jobId||req.jobName)?cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName)):cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
               if(!target){reply(404,{ok:false,error:'job not found'});return}
               const forceSaveLog=req.forceSaveLog!==false;
@@ -291,7 +291,7 @@ function AppInner(){
                 loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
                 onUnitLog:async(info)=>{if(session)await saveUnitLog(session,info)},
               });
-              const r=await adbEngine.run(target.id,false,{forceSaveLog});
+              const r=await adbEngine.run(target.id,Boolean(req.simulation),{forceSaveLog});
               if(session)r.logDir=await finalizeRunLog(session,r);
               await saveRun(r);
               const totalMs=Math.max(0,Date.parse(r.finishedAt)-Date.parse(r.startedAt));

@@ -93,7 +93,7 @@ export class ExecutionEngine{
   // Legacy judgement params (pre-judgement-list jobs)
   if(typeof o.mean==='number'&&(o.mean<Number(p.minMean??0)||o.mean>Number(p.maxMean??255)))reasons.push('meanが旧判定範囲外です');
   if(typeof o.count==='number'&&p.minCount!==undefined&&o.count<Number(p.minCount))reasons.push('countが旧判定下限未満です');
-  if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
+  if(unit.kind!=='position-correction'&&typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
  /** Resolve a block's ROI setting (roiRefs names + roiBlockName produced
   * ROIs) to concrete ROIs: anchor resolved against the frame, system
@@ -261,11 +261,24 @@ export class ExecutionEngine{
   const probeBase:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...unit.params,templateUri},preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
   // Multiple search ROIs: probe each, keep the best score (推測・判断待ち).
   let native:Record<string,Value>|null=null;
+  let probeError:string|undefined;
   for(const roi of searchRois.length?searchRois:[undefined]){
-    const found=await this.hooks.inspectNative?.({...probeBase,rois:roi?[roi]:[]},frame);
-    if(found&&(!native||Number(found.score??0)>Number(native.score??0)))native=found;
+    try{
+      const found=await this.hooks.inspectNative?.({...probeBase,rois:roi?[roi]:[]},frame);
+      if(found&&(!native||Number(found.score??0)>Number(native.score??0)))native=found;
+    }catch(e){
+      probeError=e instanceof Error?e.message:String(e);
+    }
   }
-  if(!native)throw new Error('位置補正のネイティブ経路が使えません（実機・テンプレートを確認してください）');
+  if(!native){
+    if(unit.params?.allowFailure===true){
+      ctx.frameByBlock.set(unit.name,frame);
+      ctx.preprocessByBlock.set(unit.name,ctx.preprocessByBlock.get(unit.captureBlockName)??[]);
+      ctx.correctionByBlock.set(unit.name,null);
+      return{score:0,roiCount:searchRois.length,roiNames:searchRois.map(r=>r.name),positionCorrectionError:probeError??'基準未検出'};
+    }
+    throw new Error(probeError??'位置補正のネイティブ経路が使えません（実機・テンプレートを確認してください）');
+  }
   // NCC returns top-left; convert to template centre.
   const raw={score:Number(native.score??0),centerX:method==='ncc'?Number(native.x??0)+reference.x:Number(native.x??native.centerX??0),centerY:method==='ncc'?Number(native.y??0)+reference.y:Number(native.y??native.centerY??0),angleDeg:Number(native.angle??0),scale:Number(native.scale??1),matches:native.matches!==undefined?Number(native.matches):undefined,inliers:native.inliers!==undefined?Number(native.inliers):undefined};
   const classified=classifyCorrection(raw,reference,{minScore:Number(unit.params?.minScore??0.3),maxAngleDeg:Number(unit.params?.maxAngleDeg??45),minScale:Number(unit.params?.minScale??0.5),maxScale:Number(unit.params?.maxScale??2)});

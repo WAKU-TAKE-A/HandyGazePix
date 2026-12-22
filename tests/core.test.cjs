@@ -711,13 +711,15 @@ test('run-length labeling: connectivity param and neighbor chain closure',()=>{
   assert.equal(regionConnection(whole,8).length,17);
   // one-pass stats/moments equal per-region computation
   const labeled=labelRegionRuns(whole,8);
+  const order=labeled.stats.map((_,i)=>i).sort((a,b)=>labeled.stats[b].area-labeled.stats[a].area);
   const comps=regionConnection(whole,8);
   comps.forEach((comp,i)=>{
-    assert.deepEqual(labeled.stats[i],regionStats(comp));
+    const k=order[i];
+    assert.deepEqual(labeled.stats[k],regionStats(comp));
     const m=regionMoments(comp);
-    assert.ok(Math.abs(labeled.moments[i].mu20-m.mu20)<1e-9);
-    assert.ok(Math.abs(labeled.moments[i].mu02-m.mu02)<1e-9);
-    assert.ok(Math.abs(labeled.moments[i].mu11-m.mu11)<1e-9);
+    assert.ok(Math.abs(labeled.moments[k].mu20-m.mu20)<1e-9);
+    assert.ok(Math.abs(labeled.moments[k].mu02-m.mu02)<1e-9);
+    assert.ok(Math.abs(labeled.moments[k].mu11-m.mu11)<1e-9);
   });
 });
 test('area and blob extraction produce regions (simulation)',()=>{

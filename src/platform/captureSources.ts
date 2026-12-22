@@ -13,7 +13,7 @@ import type { FrameRef, ImageSource } from '../core/types';
 import { loadCredential } from './credentials';
 import { logDebug } from './logger';
 import { loadConsumed, markConsumed, resetConsumed } from './storage';
-import { getImageDimensions } from '../../modules/hgp-vision';
+import { copyFile, getImageDimensions, listDir } from '../../modules/hgp-vision';
 
 /** ImageSource plus the network/folder fields (types.ts carries the same). */
 export type CaptureSource = ImageSource & {
@@ -318,12 +318,35 @@ async function captureNetwork(source: CaptureSource, opts?: CaptureOptions): Pro
 
 // ---- image file / folder ----
 
+function normalizeLocalUri(uri: string): string {
+  const trimmed = uri.trim();
+  if (trimmed.startsWith('/')) return `file://${trimmed}`;
+  return trimmed;
+}
+
 async function captureImageFile(source: CaptureSource): Promise<FrameRef> {
-  const uri = source.uri?.trim();
-  if (!uri) throw new Error(`「${source.name}」に画像ファイル（uri）が設定されていません`);
+  const rawUri = source.uri?.trim();
+  if (!rawUri) throw new Error(`「${source.name}」に画像ファイル（uri）が設定されていません`);
+  const uri = normalizeLocalUri(rawUri);
   if (/^(file|content):/i.test(uri)) {
     const info = await fs().getInfoAsync(uri).catch(() => null);
-    if (!info?.exists) throw new Error(`画像ファイルが存在しません: ${uri}`);
+    if (!info?.exists) {
+      // Fallback: copy unreadable Android/data file path via native helper into cache
+      if (/^file:\/\//i.test(uri)) {
+        try {
+          const rawPath = uri.replace(/^file:\/\//i, '');
+          const ext = (rawPath.split('?')[0].match(/\.([A-Za-z0-9]{1,5})$/)?.[1] || 'png').toLowerCase();
+          const cacheDest = `${fs().cacheDirectory}src-input-${Date.now()}.${ext}`;
+          copyFile(rawPath, cacheDest);
+          const { width, height } = await imageSize(cacheDest);
+          logDebug('info', 'capture', 'image_file_ok', { source: source.name, width, height, via: 'native-copy' });
+          return frame(source, cacheDest, width, height);
+        } catch {
+          // fall through to original error
+        }
+      }
+      throw new Error(`画像ファイルが存在しません: ${uri}`);
+    }
     if (info.isDirectory) throw new Error(`uriはフォルダです（画像ファイルを指定してください）: ${uri}`);
   }
   const { width, height } = await imageSize(uri);
@@ -353,8 +376,9 @@ function extensionOf(path: string): string {
 }
 
 async function listFolderEntries(source: CaptureSource): Promise<FolderEntry[]> {
-  const uri = source.uri?.trim();
-  if (!uri) throw new Error(`「${source.name}」にフォルダ（uri）が設定されていません`);
+  const rawUri = source.uri?.trim();
+  if (!rawUri) throw new Error(`「${source.name}」にフォルダ（uri）が設定されていません`);
+  const uri = normalizeLocalUri(rawUri);
   const allowed = new Set(
     (source.fileExtensions?.length ? source.fileExtensions : DEFAULT_EXTENSIONS).map((e) =>
       e.replace(/^\./, '').toLowerCase(),
@@ -364,16 +388,31 @@ async function listFolderEntries(source: CaptureSource): Promise<FolderEntry[]> 
   try {
     names = await fs().readDirectoryAsync(uri);
   } catch (e) {
-    throw new Error(
-      `フォルダを読み取れませんでした: ${uri} (${String((e as Error)?.message ?? e)})。フォルダの選択とアクセス許可を確認してください`,
-    );
+    if (/^file:\/\//i.test(uri)) {
+      try {
+        names = listDir(uri.replace(/^file:\/\//i, ''));
+      } catch {
+        throw new Error(
+          `フォルダを読み取れませんでした: ${uri} (${String((e as Error)?.message ?? e)})。フォルダの選択とアクセス許可を確認してください`,
+        );
+      }
+    } else {
+      throw new Error(
+        `フォルダを読み取れませんでした: ${uri} (${String((e as Error)?.message ?? e)})。フォルダの選択とアクセス許可を確認してください`,
+      );
+    }
   }
   const entries: FolderEntry[] = [];
   for (const name of names) {
     const path = joinUri(uri, name);
     if (!allowed.has(extensionOf(path))) continue;
     const info = await fs().getInfoAsync(path).catch(() => null);
-    if (!info?.exists || info.isDirectory) continue;
+    if (!info?.exists || info.isDirectory) {
+      if (/^file:\/\//i.test(path)) {
+        entries.push({ path, size: 0, modified: 0 });
+      }
+      continue;
+    }
     entries.push({ path, size: Number(info.size ?? 0), modified: Number(info.modificationTime ?? 0) });
   }
   return entries;

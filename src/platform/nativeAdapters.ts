@@ -168,16 +168,25 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     for (const st of result.stages ?? []) {
       logDebug(result.ok ? 'info' : 'warn', 'native', `${type}:${st.stage}`, { ms: st.ms, detail: st.detail });
     }
-    if (!result.ok) throw new Error(result.error ?? `${type} failed`);
-    return {
+    if (!result.ok) {
+      const errMsg = String(result.error ?? `${type} failed`);
+      if (type === 'feature-matching' && /no descriptors extracted|not enough good matches|homography estimation failed/i.test(errMsg)) {
+        return { score: 0, x: 0, y: 0, angle: 0, scale: 1, matches: 0, inliers: 0 };
+      }
+      throw new Error(errMsg);
+    }
+    const base: Record<string, Value> = {
       score: result.score ?? 0,
       x: result.center?.x ?? result.x ?? 0,
       y: result.center?.y ?? result.y ?? 0,
       angle: result.angleDeg ?? 0,
       scale: result.scale ?? 1,
-      matches: result.matches ?? 0,
-      inliers: result.inliers ?? 0,
     };
+    if (type === 'feature-matching') {
+      base.matches = result.matches ?? 0;
+      base.inliers = result.inliers ?? 0;
+    }
+    return base;
   }
   const opencv = loadNativeModule('opencv');
   if (opencv) {

@@ -169,8 +169,11 @@ std::string orbMatchImpl(const std::string& templatePath,
     center *= 0.25f;
     double angleDeg = std::atan2(mapped[1].y - mapped[0].y,
                                  mapped[1].x - mapped[0].x) * 180.0 / CV_PI;
+    double scaleX = templ.cols > 0 ? std::hypot(mapped[1].x - mapped[0].x, mapped[1].y - mapped[0].y) / (double)templ.cols : 1.0;
+    double scaleY = templ.rows > 0 ? std::hypot(mapped[3].x - mapped[0].x, mapped[3].y - mapped[0].y) / (double)templ.rows : 1.0;
+    double scale = 0.5 * (scaleX + scaleY);
     double score = good.empty() ? 0.0 : (double)inliers / (double)good.size();
-    log.mark("result", "score=" + std::to_string(score));
+    log.mark("result", "score=" + std::to_string(score) + " scale=" + std::to_string(scale));
 
     std::ostringstream os;
     os << "{\"ok\":true"
@@ -179,6 +182,7 @@ std::string orbMatchImpl(const std::string& templatePath,
        << ",\"matches\":" << good.size()
        << ",\"inliers\":" << inliers
        << ",\"score\":" << score
+       << ",\"scale\":" << scale
        << ",\"center\":{\"x\":" << center.x << ",\"y\":" << center.y << "}"
        << ",\"angleDeg\":" << angleDeg
        << ",\"corners\":[";

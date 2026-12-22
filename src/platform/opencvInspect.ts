@@ -273,6 +273,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         cv.invoke('inRange', gray, cv.createObject('scalar', Number(p.min ?? 0)), cv.createObject('scalar', Number(p.max ?? 128)), mask);
         const outside = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('bitwise_not', mask, outside);
+        cv.invoke('bitwise_and', mask, mask, dst);
         cv.invoke('setTo', dst, cv.createObject('scalar', Number(p.outsideValue ?? 0)), outside);
         cv.invoke('setTo', dst, cv.createObject('scalar', Number(p.insideValue ?? 255)), mask);
         break;
@@ -283,7 +284,7 @@ function applySteps(cv: any, matIn: any, steps: any[]): any {
         const ky = Math.max(1, Math.round(Number(p.ksize_y ?? 3)));
         const kernel = cv.invoke('getStructuringElement', 0, cv.createObject('size', kx, ky));
         const iterations = Math.max(1, Math.round(Number(p.iterations ?? 1)));
-        cv.invoke(step.type === 'min-filter' ? 'erode' : 'dilate', mat, dst, kernel, cv.createObject('point', -1, -1), iterations);
+        cv.invoke(step.type === 'min-filter' ? 'erode' : 'dilate', mat, dst, kernel, cv.createObject('point', -1, -1), iterations, 1, cv.createObject('scalar', 0)); // BORDER_REPLICATE=1
         break;
       }
       case 'grayscale': {
@@ -446,15 +447,16 @@ export async function inspectWithOpenCV(
     const minMax = mask ? cv.invoke('minMaxLoc', grayMat, mask) : cv.invoke('minMaxLoc', grayMat);
     const meanColor = cv.toJSValue(mask ? cv.invoke('mean', mat, mask) : cv.invoke('mean', mat));
     const count = mask ? cv.invoke('countNonZero', mask).value : width * height;
+    const clamp255 = (v: number) => Math.min(255, Math.max(0, v));
     result = {
       count,
-      mean: meanGray.a,
+      mean: clamp255(meanGray.a),
       min: minMax.minVal,
       max: minMax.maxVal,
       // Mat is BGR.
-      meanB: meanColor.a,
-      meanG: meanColor.b ?? meanColor.a,
-      meanR: meanColor.c ?? meanColor.a,
+      meanB: clamp255(meanColor.a),
+      meanG: clamp255(meanColor.b ?? meanColor.a),
+      meanR: clamp255(meanColor.c ?? meanColor.a),
     };
   } else if (type === 'blob' || type === 'area') {
     // Extraction: threshold in OpenCV, then run-length encode the binary
@@ -585,7 +587,7 @@ export async function inspectWithOpenCV(
     let field = grayMat;
     if (String(unit.params?.edgeMode ?? 'none') === 'laplacian') {
       const lap = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('Laplacian', grayMat, lap, CV_8UC1, 3, 1, 0);
+      cv.invoke('Laplacian', grayMat, lap, CV_8UC1, 3, 1, 0, 4); // BORDER_DEFAULT=4
       const absLap = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('convertScaleAbs', lap, absLap, 1, 0);
       field = absLap;
@@ -704,18 +706,27 @@ export async function inspectWithOpenCV(
       pos: pos + (direction === 'x' ? b.x0 : b.y0),
       value,
     }));
-    let edge = points[0];
     let maxDiff = 0;
+    let firstPeak = 0;
     for (let i = 1; i < points.length; i++) {
       const d = Math.abs(points[i].value - points[i - 1].value);
-      if (d > maxDiff) {
-        maxDiff = d;
-        edge = points[i];
+      if (d > maxDiff) { maxDiff = d; firstPeak = i; }
+    }
+    let edgePos = points[0]?.pos ?? 0;
+    if (maxDiff > 0 && firstPeak > 0) {
+      let startPeak = firstPeak;
+      while (startPeak > 1 && Math.abs(points[startPeak - 1].value - points[startPeak - 2].value) >= maxDiff - 1e-6) {
+        startPeak--;
       }
+      let endPeak = firstPeak;
+      while (endPeak + 1 < points.length && Math.abs(points[endPeak + 1].value - points[endPeak].value) >= maxDiff - 1e-6) {
+        endPeak++;
+      }
+      edgePos = Math.round((points[startPeak].pos + points[endPeak].pos) / 2);
     }
     const vals = points.map((p) => p.value);
     result = {
-      edgePosition: edge?.pos ?? 0,
+      edgePosition: edgePos,
       edgeWidth: maxDiff ? Math.abs((Math.max(...vals) - Math.min(...vals)) / maxDiff) : 0,
       peak: Math.max(...vals),
       valley: Math.min(...vals),
@@ -819,12 +830,15 @@ async function inspectAnalogMeter(
   cv.invoke('reduce', band, reduced, 1, 1, -1); // per-row (per-angle) mean, dtype = same
   const profileBuf = cv.matToBuffer(reduced, 'uint8').buffer as Uint8Array;
 
-  // 1-D angular profile over the sweep range, in sweep order.
+  // 1-D angular profile padded past both ends so needles at 0% / 100% still
+  // expose both rising and falling edges inside the search window.
   const sweepSign = sweepAngleDeg < 0 ? -1 : 1;
   const sweepSteps = Math.max(2, Math.round(Math.abs(sweepAngleDeg) * stepsPerDeg));
-  const values = new Float64Array(sweepSteps + 1);
-  for (let i = 0; i <= sweepSteps; i++) {
-    const angle = startAngleDeg + (sweepSign * i) / stepsPerDeg;
+  const padSteps = Math.max(2, Math.ceil((needleWidthMaxDeg + filterWidthDeg) * stepsPerDeg));
+  const totalLen = sweepSteps + 1 + padSteps * 2;
+  const values = new Float64Array(totalLen);
+  for (let i = 0; i < totalLen; i++) {
+    const angle = startAngleDeg + (sweepSign * (i - padSteps)) / stepsPerDeg;
     const row = ((Math.round(angle * stepsPerDeg) % rows) + rows) % rows;
     values[i] = profileBuf[row];
   }
@@ -847,11 +861,11 @@ async function inspectAnalogMeter(
   const deriv = new Float64Array(smoothed.length - 1);
   for (let i = 0; i < deriv.length; i++) deriv[i] = smoothed[i + 1] - smoothed[i];
 
+  const minCenter = padSteps - 0.5 * stepsPerDeg;
+  const maxCenter = padSteps + sweepSteps + 0.5 * stepsPerDeg;
   let bestIndex = -1;
   let bestStrength = 0;
   if (edgeDirection === 'center-dark' || edgeDirection === 'center-light') {
-    // Needle centre: a falling+rising edge pair (dark needle) or the
-    // reverse (light needle), separated by the needle width range.
     const minSteps = Math.max(1, Math.round(needleWidthMinDeg * stepsPerDeg));
     const maxSteps = Math.max(minSteps, Math.round(needleWidthMaxDeg * stepsPerDeg));
     const dark = edgeDirection === 'center-dark';
@@ -859,16 +873,20 @@ async function inspectAnalogMeter(
       const first = dark ? -deriv[i] : deriv[i];
       if (first <= 0) continue;
       for (let w = minSteps; w <= maxSteps && i + w < deriv.length; w++) {
+        const center = i + w / 2;
+        if (center < minCenter || center > maxCenter) continue;
         const second = dark ? deriv[i + w] : -deriv[i + w];
         const strength = Math.min(first, second);
         if (strength > bestStrength) {
           bestStrength = strength;
-          bestIndex = i + w / 2;
+          bestIndex = center;
         }
       }
     }
   } else {
     for (let i = 0; i < deriv.length; i++) {
+      const center = i + 0.5;
+      if (center < minCenter || center > maxCenter) continue;
       const strength =
         edgeDirection === 'dark-to-light'
           ? deriv[i]
@@ -877,7 +895,7 @@ async function inspectAnalogMeter(
             : Math.abs(deriv[i]);
       if (strength > bestStrength) {
         bestStrength = strength;
-        bestIndex = i + 0.5;
+        bestIndex = center;
       }
     }
   }
@@ -885,8 +903,9 @@ async function inspectAnalogMeter(
   if (bestIndex < 0 || bestStrength < edgeThreshold) {
     return { value: 0, angleDeg: 0, edgeStrength: bestStrength, count: 0 };
   }
+  const relIndex = Math.min(sweepSteps, Math.max(0, bestIndex - padSteps));
   const needleAngleDeg =
-    startAngleDeg + (sweepSign * bestIndex) / stepsPerDeg + centerCorrectionDeg;
+    startAngleDeg + (sweepSign * relIndex) / stepsPerDeg + centerCorrectionDeg;
   // Angular travel from the minimum position, measured along the sweep.
   const travel = (((needleAngleDeg - minAngleDeg) * sweepSign) % 360 + 360) % 360;
   const totalTravel = Math.abs(maxAngleDeg) || Math.abs(sweepAngleDeg);

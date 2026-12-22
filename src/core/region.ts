@@ -575,7 +575,12 @@ export function regionConnection(
   region: RunLengthRegion,
   connectivity: 4 | 8 = 8,
 ): RunLengthRegion[] {
-  return materializeComponents(region, labelRegionRuns(region, connectivity));
+  const labeled = labelRegionRuns(region, connectivity);
+  const comps = materializeComponents(region, labeled);
+  return comps
+    .map((r, i) => ({ r, area: labeled.stats[i].area }))
+    .sort((a, b) => b.area - a.area)
+    .map((x) => x.r);
 }
 
 /** Hole count: background components (4-connected) inside the bounding

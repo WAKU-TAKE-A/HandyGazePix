@@ -61,7 +61,10 @@ export function minAreaRect(points: Pt[]): RectGeom {
       const cxr = (minX + maxX) / 2; const cyr = (minY + maxY) / 2;
       const ca = Math.cos(angle); const sa = Math.sin(angle);
       const centerX = cxr * ca - cyr * sa; const centerY = cxr * sa + cyr * ca;
-      best = { x: centerX - width / 2, y: centerY - height / 2, width, height, centerX, centerY, angle: (angle * 180) / Math.PI, area };
+      let deg = (angle * 180) / Math.PI;
+      while (deg < -90) deg += 180;
+      while (deg >= 90) deg -= 180;
+      best = { x: centerX - width / 2, y: centerY - height / 2, width, height, centerX, centerY, angle: deg, area };
     }
   }
   return best!;
@@ -115,11 +118,45 @@ export function inscribedCircleFromDistance(
   return { centerX: bx + offsetX, centerY: by + offsetY, radius: best, area: Math.PI * best * best };
 }
 
+function simplifyPolygon(points: Pt[], eps: number): Pt[] {
+  if (points.length <= 8) return points;
+  const distToSeg = (p: Pt, a: Pt, b: Pt): number => {
+    const dx = b.x - a.x; const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy;
+    if (len2 === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+    return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+  };
+  const rdp = (pts: Pt[], start: number, end: number, out: Pt[]) => {
+    let maxDist = 0; let idx = start;
+    for (let i = start + 1; i < end; i++) {
+      const d = distToSeg(pts[i], pts[start], pts[end]);
+      if (d > maxDist) { maxDist = d; idx = i; }
+    }
+    if (maxDist > eps && idx > start && idx < end) {
+      rdp(pts, start, idx, out);
+      out.push(pts[idx]);
+      rdp(pts, idx, end, out);
+    }
+  };
+  const out: Pt[] = [points[0]];
+  rdp(points, 0, points.length - 1, out);
+  out.push(points[points.length - 1]);
+  return out.length >= 3 ? out : points;
+}
+
+function normalizeRectAngle(deg: number): number {
+  let d = deg;
+  while (d < -90) d += 180;
+  while (d >= 90) d -= 180;
+  return d;
+}
+
 /** Largest axis-aligned rectangle inside the contour polygon.
- * Candidate top/bottom are vertex y's; width is the common cross-section
- * interval over the span (checked at every vertex y inside the span),
- * which is exact for polygons including slanted edges. */
-export function inscribedRect(poly: Pt[]): RectGeom {
+ * Simplifies dense staircase contours and caps candidate Y values so
+ * rotated-edge polygons stay fast in JS. */
+export function inscribedRect(polyIn: Pt[]): RectGeom {
+  const poly = polyIn.length > 32 ? simplifyPolygon(polyIn, 1.5) : polyIn;
   const crossSection = (y: number): [number, number][] => {
     const xs: number[] = [];
     for (let e = 0; e < poly.length; e++) {
@@ -132,9 +169,13 @@ export function inscribedRect(poly: Pt[]): RectGeom {
     return out;
   };
   const ys = [...new Set(poly.map((p) => p.y))].sort((a, b) => a - b);
-  // Candidate spans: vertex pairs plus half-way spans (triangle optimum
-  // sits at half height, which is not a vertex y).
-  const candY = [...new Set([...ys, ...ys.flatMap((y, i) => ys.slice(i + 1).map((z) => (y + z) / 2))])].sort((a, b) => a - b);
+  let candY: number[];
+  if (ys.length <= 20) {
+    candY = [...new Set([...ys, ...ys.flatMap((y, i) => ys.slice(i + 1).map((z) => (y + z) / 2))])].sort((a, b) => a - b);
+  } else {
+    const step = Math.max(1, Math.ceil(ys.length / 24));
+    candY = ys.filter((_, i) => i % step === 0 || i === ys.length - 1);
+  }
   let best: RectGeom = { x: 0, y: 0, width: 0, height: 0, centerX: 0, centerY: 0, angle: 0, area: 0 };
   for (let ti = 0; ti < candY.length; ti++) {
     for (let bi = ti + 1; bi < candY.length; bi++) {
@@ -166,24 +207,31 @@ export function inscribedRect(poly: Pt[]): RectGeom {
   return best;
 }
 
-/** Largest inscribed rotated rectangle; candidate angles from hull edges. */
+/** Largest inscribed rotated rectangle; candidate angles from simplified hull edges. */
 export function inscribedRotatedRect(points: Pt[]): RectGeom {
-  const hull = convexHull(points);
+  const simplified = points.length > 32 ? simplifyPolygon(points, 1.5) : points;
+  const hull = convexHull(simplified);
   let best: RectGeom | null = null;
-  const angles = new Set<number>([0]);
+  const seenDeg = new Set<number>([0]);
+  const angles: number[] = [0];
   for (let i = 0; i < hull.length; i++) {
     const a = hull[i]; const b = hull[(i + 1) % hull.length];
-    angles.add(Math.atan2(b.y - a.y, b.x - a.x));
+    const rad = Math.atan2(b.y - a.y, b.x - a.x);
+    const bin = Math.round(normalizeRectAngle((rad * 180) / Math.PI) * 2); // 0.5 deg bins
+    if (!seenDeg.has(bin)) {
+      seenDeg.add(bin);
+      angles.push(rad);
+    }
   }
   for (const angle of angles) {
     const cos = Math.cos(-angle); const sin = Math.sin(-angle);
-    const rotated = points.map((p) => ({ x: p.x * cos - p.y * sin, y: p.x * sin + p.y * cos }));
+    const rotated = simplified.map((p) => ({ x: p.x * cos - p.y * sin, y: p.x * sin + p.y * cos }));
     const r = inscribedRect(rotated);
     if (!best || r.area > best.area) {
       const ca = Math.cos(angle); const sa = Math.sin(angle);
       const centerX = r.centerX * ca - r.centerY * sa;
       const centerY = r.centerX * sa + r.centerY * ca;
-      best = { ...r, x: centerX - r.width / 2, y: centerY - r.height / 2, centerX, centerY, angle: (angle * 180) / Math.PI };
+      best = { ...r, x: centerX - r.width / 2, y: centerY - r.height / 2, centerX, centerY, angle: normalizeRectAngle((angle * 180) / Math.PI) };
     }
   }
   return best!;
