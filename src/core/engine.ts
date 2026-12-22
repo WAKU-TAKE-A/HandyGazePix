@@ -7,7 +7,7 @@ import { collectUnitNames } from './validate';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
 export interface EngineHooks{
- capture:(captureUnitId:string,unit?:FlowUnit)=>Promise<FrameRef>;
+ capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<'pressed'|'timeout'|'cancelled'>;
  communicate?:(unit:FlowUnit,ctx:RunContext)=>Promise<Record<string,Value>>;
  inspectNative?:(unit:FlowUnit,frame:FrameRef)=>Promise<Record<string,Value>|null>;
@@ -31,7 +31,19 @@ export interface EngineHooks{
 export class RunContext{
  variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
  constructor(public system:SystemDef,public job:Job,public simulation=false,initialVariables?:Record<string,Value>){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial]);for(const [k,v] of Object.entries(initialVariables??{}))if(this.variables.has(k))this.variables.set(k,v)}
- resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定;if(key==='ok'&&out)return out.判定==='OK';if(key==='ng'&&out)return out.判定==='NG'}throw new Error(`参照できません: ${name}`)};
+ resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;
+  // Longest unit-name prefix wins: multi-ROI outputs are stored under
+  // dotted keys ("ROI左半分.mean"), so 濃淡検査001.ROI左半分.mean must
+  // split after the unit name, not at the last dot.
+  for(const unit of [...this.outputs.keys()].sort((a,b)=>b.length-a.length)){
+    if(!name.startsWith(unit+'.'))continue;
+    const key=name.slice(unit.length+1);const out=this.outputs.get(unit)!;
+    if(key in out)return out[key];
+    if(key==='判定')return out.判定;
+    if(key==='ok')return out.判定==='OK';
+    if(key==='ng')return out.判定==='NG';
+  }
+  throw new Error(`参照できません: ${name}`)};
  eval=(expr:string)=>new ExpressionEvaluator(this.resolve).evaluate(expr);
 }
 function judgeScalarCondition(o:Record<string,Value>,cond:JudgementCondition):string|null{
@@ -54,27 +66,41 @@ export class ExecutionEngine{
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
-  try{await this.execUnits(job.units,ctx,results)}catch(e){if(e instanceof EndSignal)judgement=e.judgement;else throw e}finally{ctx.chainUnitNames.pop();ctx.job=previousJob}
-  if(judgement==='OK'){if(!job.finalJudgementExpression?.trim())judgement='NG';else try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG'}catch{judgement='NG'}}
+  let endedByJobEnd=false;
+  try{await this.execUnits(job.units,ctx,results)}catch(e){if(e instanceof EndSignal){judgement=e.judgement;endedByJobEnd=true}else throw e}finally{ctx.chainUnitNames.pop();ctx.job=previousJob}
+  // job-end's judgement IS the whole-job judgement (OK and NG alike):
+  // the final judgement expression is not applied on top of it. Without
+  // job-end, a blank final expression means always NG (decided spec).
+  if(!endedByJobEnd){if(!job.finalJudgementExpression?.trim())judgement='NG';else try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG'}catch{judgement='NG'}}
   return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined})),simulation}}
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
  private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
   try{
-   if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit);ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??''}}
-   else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);ctx.frameByBlock.set(unit.name,src);if(!unit.preprocessRefName&&!unit.preprocess?.length)throw new Error('システム前処理が未選択です');const refSteps=unit.preprocessRefName?(()=>{const def=(ctx.system.preprocessDefs??[]).find(d=>d.name===unit.preprocessRefName);if(!def)throw new Error(`システム前処理「${unit.preprocessRefName}」がありません`);return def.steps})():[];const rois=await this.resolveBlockRois(unit,ctx,src);ctx.lastRoisByBlock.set(unit.name,rois);ctx.preprocessByBlock.set(unit.name,[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),{steps:[...refSteps,...(unit.preprocess??[])],rois:rois.length?rois:undefined}]);outputs={width:src.width,height:src.height,roiCount:rois.length,roiNames:rois.map(r=>r.name)}}
+   if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit,{simulation:ctx.simulation});ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??'',...(ctx.simulation?{simulated:true}:{})}}
+   else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);ctx.frameByBlock.set(unit.name,src);if(!unit.preprocessRefName&&!unit.preprocess?.length)throw new Error('システム前処理が未選択です');const refSteps=unit.preprocessRefName?(()=>{const def=(ctx.system.preprocessDefs??[]).find(d=>d.name===unit.preprocessRefName);if(!def)throw new Error(`システム前処理「${unit.preprocessRefName}」がありません`);return def.steps})():[];const rois=await this.resolveBlockRois(unit,ctx,src);ctx.lastRoisByBlock.set(unit.name,rois);ctx.preprocessByBlock.set(unit.name,[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),{steps:[...refSteps,...(unit.preprocess??[])],rois:rois.length?rois:undefined}]);if(ctx.correctionByBlock.has(unit.captureBlockName))ctx.correctionByBlock.set(unit.name,ctx.correctionByBlock.get(unit.captureBlockName)!);outputs={width:src.width,height:src.height,roiCount:rois.length,roiNames:rois.map(r=>r.name)}}
    else if(unit.kind==='position-correction'){outputs=await this.positionCorrection(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(outputs.positionCorrectionError&&unit.params?.allowFailure!==true)judgement='NG';if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='logic'){const targets=unit.targetBlockNames??[];if(!targets.length)throw new Error('AND/OR判定の対象ブロックが未設定です');let ok=0,ng=0;for(const name of targets){const out=ctx.outputs.get(name);if(!out)throw new Error(`対象ブロック「${name}」の判定がありません（先に実行してください）`);if(out.判定==='OK')ok++;else ng++}const op=String(unit.params?.operation??'and');let result=op==='or'?ok>0:op==='nand'?ng>0:op==='nor'?ok===0:op==='majority'?ok>ng:ng===0;if(unit.params?.invert===true)result=!result;outputs={okCount:ok,ngCount:ng,total:targets.length};judgement=result?'OK':'NG'}
    else if(unit.kind==='mask-op'){outputs=await this.runMaskOp(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='arithmetic'){const lines=String(unit.params?.expression??'').split('\n').filter(Boolean);for(const line of lines){const m=line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);if(!m)throw new Error(`代入式が不正です: ${line}`);const v=ctx.eval(m[2]);ctx.variables.set(m[1],v);outputs[m[1]]=v}}
-   else if(unit.kind==='switch'){const cases=unit.cases??[];let chosen=cases.find(c=>c.condition&&Boolean(ctx.eval(c.condition)))??cases.find(c=>!c.condition);outputs={case:chosen?.label??''};if(chosen)await this.execUnits(chosen.units,ctx,results)}
+   else if(unit.kind==='switch'){const cases=unit.cases??[];const defaults=cases.filter(c=>!c.condition);if(defaults.length>1)throw new Error(`defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);let chosen=cases.find(c=>c.condition&&Boolean(ctx.eval(c.condition)))??defaults[0];if(!chosen)throw new Error('分岐条件に一致するケースがなく、defaultケースもありません');outputs={case:chosen.label??''};await this.execUnits(chosen.units,ctx,results)}
    else if(unit.kind==='repeat'){const max=Number(unit.params?.maxCount??100);const count=Number(unit.params?.count??max);const timeout=Number(unit.params?.timeoutSeconds??0)*1000;const start=Date.now();for(let i=0;i<Math.min(count,max);i++){if(timeout&&Date.now()-start>timeout){judgement='NG';outputs.timeout=true;break}try{await this.execUnits(unit.body??[],ctx,results)}catch(e){if(e instanceof BreakSignal)break;if(e instanceof ContinueSignal)continue;throw e}if(unit.params?.until&&Boolean(ctx.eval(String(unit.params.until))))break}}
    else if(unit.kind==='break')throw new BreakSignal();
    else if(unit.kind==='continue')throw new ContinueSignal();
-   else if(unit.kind==='wait'){const action=this.hooks.wait?await this.hooks.wait(unit,ctx):'pressed';outputs={action,reason:String(unit.params?.message??'')};if(action==='cancelled')throw new EndSignal('NG');if(action==='timeout'){judgement='NG';if(unit.params?.timeoutAction==='abort')throw new EndSignal('NG')}}
+   else if(unit.kind==='wait'){const action=ctx.simulation?'simulated':this.hooks.wait?await this.hooks.wait(unit,ctx):'pressed';outputs={action,reason:String(unit.params?.message??'')};if(action==='cancelled')throw new EndSignal('NG');if(action==='timeout'){judgement='NG';if(unit.params?.timeoutAction==='abort')throw new EndSignal('NG')}}
    else if(unit.kind==='job-call'){try{const target=this.jobs.find(j=>j.name===unit.params?.jobName||j.id===unit.params?.jobId);if(!target)throw new Error('呼び出し先ジョブがありません');if(ctx.depth>=Number(unit.params?.maxDepth??10))throw new Error('ジョブ連鎖の深さ上限');ctx.depth++;try{const r=await this.runJob(target,ctx.simulation,ctx);outputs={judgement:r.judgement};judgement=r.judgement==='OK'?'OK':'NG'}finally{ctx.depth--}}catch(e){outputs={error:String(e)};judgement='NG'}}
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
-   else if(unit.kind==='communication'||unit.kind==='plc'){outputs=ctx.simulation?{simulated:true}:await (this.hooks.communicate?.(unit,ctx)??Promise.resolve({sent:true}))}
+   else if(unit.kind==='communication'||unit.kind==='plc'){
+    // Simulation never sends, but reports the success outputs the real
+    // run would produce (sent / status / endCode) marked simulated, so
+    // final expressions like 通信001.sent = true judge the same.
+    outputs=ctx.simulation?(unit.kind==='plc'?{simulated:true,sent:true,endCode:0,values:[] as unknown as Value}:{simulated:true,sent:true,status:200,ok:true}):await (this.hooks.communicate?.(unit,ctx)??Promise.resolve({sent:true}));
+    const j=this.judge(unit,outputs,ctx);judgement=j.judgement;
+    if(outputs.ok===false){judgement='NG';outputs.judgementReasons=[...(outputs.judgementReasons as string[]??[]),`HTTPステータス ${String(outputs.status)} は成功ではありません`] as unknown as Value}
+    if(typeof outputs.endCode==='number'&&outputs.endCode!==0){judgement='NG';outputs.judgementReasons=[...(outputs.judgementReasons as string[]??[]),`PLC終了コード ${outputs.endCode} は異常です`] as unknown as Value}
+    if(outputs.sent===false)judgement='NG';
+    if(j.reasons.length)outputs.judgementReasons=[...((outputs.judgementReasons as string[])??[]),...j.reasons] as unknown as Value;
+   }
   }catch(e){if(e instanceof BreakSignal||e instanceof ContinueSignal||e instanceof EndSignal)throw e;judgement='NG';error=e instanceof Error?e.message:String(e);outputs.error=error}
   outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date())};results.push(result);ctx.outputs.set(unit.name,outputs);
   if(this.hooks.onUnitLog&&(unit.saveLog||ctx.forceSaveLog)){
@@ -232,9 +258,9 @@ export class ExecutionEngine{
   }
   ctx.regionsByBlock.set(unit.name,outRegions);
   let files:string[]=outRegions.map(()=>'');
-  if(this.hooks.saveRegions&&outRegions.length){
+  if(!ctx.simulation&&this.hooks.saveRegions&&outRegions.length){
     files=await this.hooks.saveRegions({runId:ctx.runId,jobName:ctx.job.name,blockName:unit.name,regions:outRegions});
-  }else if(this.hooks.saveRegion){
+  }else if(!ctx.simulation&&this.hooks.saveRegion){
     const saveOne=this.hooks.saveRegion;let next=0;
     const workers=Array.from({length:Math.min(8,outRegions.length)},async()=>{
       while(next<outRegions.length){const i=next++;files[i]=await saveOne({runId:ctx.runId,jobName:ctx.job.name,blockName:unit.name,index:i,region:outRegions[i]})}
@@ -324,9 +350,9 @@ export class ExecutionEngine{
   if(produced.length||rawUnit.inspectionType==='area'||rawUnit.inspectionType==='blob'){
     ctx.regionsByBlock.set(rawUnit.name,produced);
     let files:string[]=produced.map(()=>'');
-    if(this.hooks.saveRegions&&produced.length){
+    if(!ctx.simulation&&this.hooks.saveRegions&&produced.length){
       files=await this.hooks.saveRegions({runId:ctx.runId,jobName:ctx.job.name,blockName:rawUnit.name,regions:produced});
-    }else if(this.hooks.saveRegion){
+    }else if(!ctx.simulation&&this.hooks.saveRegion){
       // Bounded-parallel fallback for single-region hooks: thousands of
       // components must not serialize one await (and one log) per file.
       const saveOne=this.hooks.saveRegion; let next=0;
@@ -363,6 +389,8 @@ export class ExecutionEngine{
   if(type==='geometry')return geometrySim(unit,raster,roi);
   if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x');return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
   if(type.startsWith('onnx'))throw new Error('ONNX推論はネイティブ経路でのみ実行できます（モデル・実画像・ONNX Runtimeが必要です）');
-  if(type==='matching-ncc'||type==='shape-matching'||type==='analog-meter')return{count:0,note:'ネイティブ経路でのみ実行可能（テンプレート未指定・ライブラリ未選定・実画像なし）'};
-  return{method:unit.method??type,note:'ネイティブアダプタ未接続または対象なし',count:0}}
+  // Native-only inspections must not fabricate count=0 when the native
+  // path is unavailable: "not measured" is NG with a reason, never a
+  // silent OK (simulation included).
+  throw new Error(`${type} はネイティブ経路でのみ実行できます（テンプレート未指定・ライブラリ未選定・実画像なし、またはネイティブモジュール未接続）`)}
 }

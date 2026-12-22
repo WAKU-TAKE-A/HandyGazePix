@@ -101,23 +101,66 @@ function checkParams(c: Collector, path: string, params: Record<string, unknown>
   }
 }
 
+const EXPR_FUNCTIONS = new Set(['abs', 'sqrt', 'min', 'max', 'round', 'floor', 'ceil', 'len', 'count', 'mean', 'sum', 'any', 'all', 'upper', 'lower', 'now', 'format']);
+const EXPR_KEYWORDS = new Set(['true', 'false', 'OK', 'NG', 'and', 'or']);
+// Unit names that would be shadowed by expression keywords.
+export const RESERVED_UNIT_NAMES = EXPR_KEYWORDS;
+
 function checkExpressionSyntax(c: Collector, path: string, expr: string) {
   try {
-    new ExpressionEvaluator(() => 0).evaluate(expr);
+    // forceEvaluateAll: syntax on the short-circuited side still counts.
+    new ExpressionEvaluator(() => 0, true).evaluate(expr);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (/解釈できません|必要です|末尾が不正|途中で終わ|不正なトークン|未対応の関数/.test(msg)) {
+    if (/解釈できません|必要です|末尾が不正|途中で終わ|不正なトークン|未対応の関数|フィールド名/.test(msg)) {
       c.error(path, `式が不正です: ${msg}`);
     }
   }
 }
 
-function expressionReferences(expr: string): string[] {
-  const refs = new Set<string>();
-  const re = /([A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+)\.([A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+)/g;
+/** Identifier chains in an expression, with string literals and number
+ * literals (127.5, 1e3) removed first so their dots/exponents are not
+ * mistaken for unit references. */
+function expressionIdentifiers(expr: string): { chain: string; isCall: boolean }[] {
+  const stripped = expr
+    .replace(/"[^"]*"|'[^']*'/g, '""')
+    // Number literals only where they cannot be part of an identifier
+    // (濃淡検査001 must keep its digits).
+    .replace(/(^|[^A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー.])([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/g, '$1 0');
+  const out: { chain: string; isCall: boolean }[] = [];
+  const re = /([A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*(?:\.[A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*)*)(\s*\()?/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(expr)) !== null) refs.add(m[1]);
-  return [...refs];
+  while ((m = re.exec(stripped)) !== null) out.push({ chain: m[1], isCall: Boolean(m[2]) });
+  return out;
+}
+
+/** Syntax + reference check for one expression site. allowedFirst holds
+ * the legal first segments of dotted references (unit names, job,
+ * system, and for judgement expressions also ROI names / RetRoi);
+ * allowedBare holds legal bare identifiers (judgement-expression output
+ * names). Unknown references are import errors with a path. */
+function checkExpression(c: Collector, path: string, expr: string, allowedFirst: Set<string>, allowedBare: Set<string> = new Set()) {
+  checkExpressionSyntax(c, path, expr);
+  for (const { chain, isCall } of expressionIdentifiers(expr)) {
+    const first = chain.split('.')[0];
+    if (EXPR_KEYWORDS.has(chain)) continue;
+    if (isCall) {
+      if (!EXPR_FUNCTIONS.has(first)) c.error(path, `未対応の関数です: ${first}`, 'broken-reference');
+      continue;
+    }
+    if (chain.includes('.')) {
+      if (!allowedFirst.has(first)) c.error(path, `式が存在しないユニット「${first}」を参照しています`, 'broken-reference');
+    } else if (!allowedBare.has(chain)) {
+      c.error(path, `式が存在しない名前「${chain}」を参照しています`, 'broken-reference');
+    }
+  }
+}
+
+function checkUnknownKeys(c: Collector, path: string, obj: any, known: string[]) {
+  if (!obj || typeof obj !== 'object') return;
+  for (const key of Object.keys(obj)) {
+    if (!known.includes(key)) c.warn(`${path}.${key}`, '未知のキーです（無視されます）', 'unknown-key');
+  }
 }
 
 export function validateJob(job: any, ctx: ValidationContext = {}): ValidationResult {
@@ -126,6 +169,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
     c.error('job', 'ジョブはオブジェクトでなければなりません');
     return c.result();
   }
+  checkUnknownKeys(c, 'job', job, ['id', 'name', 'version', 'units', 'variables', 'finalJudgementExpression', 'imageSave']);
   if (!isValidName(job.name)) c.error('job.name', 'ジョブ名は半角英数・日本語・アンダースコアのみ使えます');
   if (!Array.isArray(job.units)) {
     c.error('job.units', 'unitsは配列でなければなりません');
@@ -138,6 +182,11 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
     if (count > 1) c.error('job.units', `ユニット名「${name}」がジョブ内で重複しています`, 'duplicate-name');
   }
   const unitNames = new Set(units.map((u) => u.name));
+  const declaredVars = new Set<string>([
+    ...(ctx.system?.variables ?? []).map((v: any) => `${v.scope}.${v.name}`),
+    ...(job.variables ?? []).map((v: any) => `${v.scope}.${v.name}`),
+  ]);
+  const exprFirst = new Set([...unitNames, 'job', 'system']);
 
   const walk = (list: any[], path: string) => {
     list.forEach((unit, i) => {
@@ -146,7 +195,9 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         c.error(p, 'ユニットはオブジェクトでなければなりません');
         return;
       }
+      checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'preprocessGroups', 'params', 'cases', 'body']);
       if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名「${String(unit.name)}」は半角英数・日本語・アンダースコアのみ使えます`);
+      else if (RESERVED_UNIT_NAMES.has(unit.name)) c.error(`${p}.name`, `ユニット名「${unit.name}」は式の予約語のため使えません（true / false / OK / NG / and / or）`);
       const def = findUnitType(unit.kind, unit.inspectionType);
       if (!def) {
         c.error(p, unit.kind === 'inspection'
@@ -174,7 +225,15 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
             const jp = `${p}.judgement[${j}]`;
             if (!cond || typeof cond.output !== 'string') c.error(jp, 'judgement条件にはoutputが必要です');
             else if (def && outputKeys.size > 0 && !outputKeys.has(cond.output)) {
-              c.error(`${jp}.output`, `出力「${cond.output}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}）`, 'broken-reference');
+              // Multi-ROI outputs are addressed as ROI名.出力キー (and
+              // RetRoi[i].出力キー for produced-region ROIs).
+              const dot = cond.output.lastIndexOf('.');
+              const head = dot > 0 ? cond.output.slice(0, dot) : '';
+              const tail = dot > 0 ? cond.output.slice(dot + 1) : '';
+              const roiHeads = new Set([...(unit.roiRefs ?? [])]);
+              if (!(outputKeys.has(tail) && (roiHeads.has(head) || /^RetRoi\[[0-9]+\]$/.test(head)))) {
+                c.error(`${jp}.output`, `出力「${cond.output}」はこの検査に存在しません（利用可能: ${[...outputKeys].join(', ')}、複数ROI時は ROI名.出力キー）`, 'broken-reference');
+              }
             }
             if (cond?.aggregate !== undefined) c.error(`${jp}.aggregate`, 'aggregate（all/any/count等）は廃止されました。マスク演算を使ってください');
             if (cond?.roi !== undefined) c.error(`${jp}.roi`, '判定条件のroi指定は廃止されました');
@@ -202,7 +261,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           }
         }
       }
-      if (unit.judgementExpression) checkExpressionSyntax(c, `${p}.judgementExpression`, String(unit.judgementExpression));
+      if (unit.judgementExpression) {
+        const outputKeys = new Set((def?.outputs ?? []).map((o) => o.key));
+        checkExpression(c, `${p}.judgementExpression`, String(unit.judgementExpression),
+          new Set([...exprFirst, ...(unit.roiRefs ?? []), 'RetRoi']),
+          new Set([...outputKeys, '判定', 'judgementReasons']));
+      }
       if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') {
         if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
         else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');
@@ -325,8 +389,28 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           }
         }
       }
+      if (unit.kind === 'arithmetic') {
+        const lines = String(unit.params?.expression ?? '').split('\n').filter((l: string) => l.trim());
+        if (!lines.length) c.error(`${p}.params.expression`, '四則演算の代入式が空です');
+        lines.forEach((line: string, li: number) => {
+          const lp = `${p}.params.expression[${li}]`;
+          const m = line.match(/^\s*([\wぁ-んァ-ヶ一-龯々ー.]+)\s*=\s*(.+)$/);
+          if (!m) { c.error(lp, `代入式が不正です: ${line}`); return; }
+          if (!declaredVars.has(m[1])) c.error(lp, `代入先「${m[1]}」は宣言された変数ではありません（job.名前 / system.名前を変数として宣言してください）`, 'broken-reference');
+          checkExpression(c, lp, m[2], exprFirst);
+        });
+      }
+      if (unit.kind === 'repeat' && unit.params?.until) {
+        checkExpression(c, `${p}.params.until`, String(unit.params.until), exprFirst);
+      }
+      if (unit.kind === 'switch') {
+        const cases = unit.cases ?? [];
+        if (!cases.length) c.error(`${p}.cases`, '分岐ケース（cases）が空です');
+        const defaults = cases.filter((kase: any) => !kase.condition);
+        if (defaults.length > 1) c.error(`${p}.cases`, `defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);
+      }
       for (const [j, kase] of (unit.cases ?? []).entries()) {
-        if (kase.condition) checkExpressionSyntax(c, `${p}.cases[${j}].condition`, String(kase.condition));
+        if (kase.condition) checkExpression(c, `${p}.cases[${j}].condition`, String(kase.condition), exprFirst);
         walk(kase.units ?? [], `${p}.cases[${j}].units`);
       }
       if (unit.body) walk(unit.body, `${p}.body`);
@@ -335,12 +419,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
   walk(job.units, 'job.units');
 
   if (job.finalJudgementExpression) {
-    checkExpressionSyntax(c, 'job.finalJudgementExpression', String(job.finalJudgementExpression));
-    for (const ref of expressionReferences(String(job.finalJudgementExpression))) {
-      if (ref !== 'job' && ref !== 'system' && !unitNames.has(ref)) {
-        c.error('job.finalJudgementExpression', `式が存在しないユニット「${ref}」を参照しています`, 'broken-reference');
-      }
-    }
+    checkExpression(c, 'job.finalJudgementExpression', String(job.finalJudgementExpression), exprFirst);
   } else {
     c.warn('job.finalJudgementExpression', 'ジョブ全体の終了判定が未設定です');
   }
@@ -360,6 +439,7 @@ export function validateSystem(system: any): ValidationResult {
     c.error('system', 'システムはオブジェクトでなければなりません');
     return c.result();
   }
+  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'variables', 'debugLog', 'runLog']);
   const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
   const sourceNames = new Set<string>();
   for (const [i, s] of (system.sources ?? []).entries()) {
@@ -440,6 +520,7 @@ export function validatePackage(pkg: any, ctx: ValidationContext = {}): Validati
     c.error('package', 'パッケージはオブジェクトでなければなりません');
     return c.result();
   }
+  checkUnknownKeys(c, 'package', pkg, ['format', 'schemaVersion', 'kind', 'exportedAt', 'payload', 'assets', 'version']);
   if (pkg.format !== undefined && pkg.format !== 'handygazepix') c.error('package.format', `未知の形式です: ${String(pkg.format)}`);
   if (pkg.format === undefined) c.warn('package.format', 'formatがありません（旧形式として読みます）');
   const schemaVersion = pkg.schemaVersion ?? pkg.version;
@@ -451,7 +532,24 @@ export function validatePackage(pkg: any, ctx: ValidationContext = {}): Validati
     c.needsReassign.push(...r.needsReassign);
   };
   if (pkg.kind === 'job') merge(validateJob(pkg.payload, ctx));
-  else if (pkg.kind === 'system') merge(validateSystem(pkg.payload));
+  else if (pkg.kind === 'system') {
+    merge(validateSystem(pkg.payload));
+    // Replacing the system can break references in existing jobs:
+    // revalidate them against the new system and surface the fallout as
+    // needs-reassign / warnings instead of silently keeping broken jobs.
+    for (const existing of ctx.jobs ?? []) {
+      const r = validateJob(existing, { system: pkg.payload, jobs: ctx.jobs });
+      // Only reference breakage is surfaced; pre-existing plain warnings
+      // (legacy params, blank final expression) are not the new
+      // system's fault and would bury the signal.
+      for (const issue of r.needsReassign) {
+        c.needsReassign.push({ ...issue, message: `既存ジョブ「${existing.name}」: ${issue.message}` });
+      }
+      for (const issue of r.errors) {
+        c.needsReassign.push({ level: 'warning', path: issue.path, code: 'needs-reassign', message: `既存ジョブ「${existing.name}」が新システムで不正になります: ${issue.message}` });
+      }
+    }
+  }
   else if (pkg.kind === 'units') {
     if (!Array.isArray(pkg.payload)) c.error('package.payload', 'unitsパッケージのpayloadは配列でなければなりません');
     else merge(validateJob({ name: 'import', units: pkg.payload, finalJudgementExpression: 'true' }, ctx));

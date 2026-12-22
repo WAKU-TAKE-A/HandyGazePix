@@ -745,7 +745,7 @@ test('engine: blob RetRoi feeds downstream inspection ROI',async()=>{
     capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
     saveRegion:async(info)=>{saved.push(info);return `file:///regions/${info.blockName}-RetRoi${info.index}.hgr`},
   });
-  const r=await engine.run(job.id,true);
+  const r=await engine.run(job.id,false); // real run: regions are saved
   assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>[u.unitName,u.judgement,u.error,u.outputs.judgementReasons])));
   const blobOut=r.units.find(u=>u.unitName==='ブロブ検査001').outputs;
   assert.equal(blobOut.RetRoi[0].name,'RetRoi[0]');
@@ -818,7 +818,7 @@ test('engine: saveRegions batch hook receives all regions once',async()=>{
     capture:async()=>({id:'f',sourceId:'src-back',width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()}),
     saveRegions:async(info)=>{batches.push(info);return info.regions.map((_,i)=>`file:///regions/${info.blockName}-RetRoi${i}.hgr`)},
   });
-  const r=await engine.run(job.id,true);
+  const r=await engine.run(job.id,false); // real run: regions are saved
   assert.equal(r.judgement,'OK');
   assert.equal(batches.length,1);
   const blobOut=r.units.find(u=>u.unitName==='ブロブ検査001').outputs;
@@ -859,4 +859,151 @@ test('engine: expression runtime error is NG and later blocks still run',async()
   const r=await engine.run(job.id,false);
   assert.equal(r.judgement,'OK');
   assert.match(r.units[0].error,/ゼロ除算/);
+});
+
+// --- 2026-12-22 second-pass audit fixes ---
+const {appendUnits}=require('../.test-build/package.js');
+const {buildMcWrite}=require('../.test-build/plc.js');
+function auditSystem(){
+  return {version:2,sources:[],captureUnits:[{id:'c1',name:'撮像条件',sourceId:'s',focusMode:'center'}],
+    rois:[{id:'r1',name:'ROI左半分',shape:'rect',x:0,y:0,width:2,height:2,maskMode:'inside'},
+          {id:'r2',name:'ROI右半分',shape:'rect',x:2,y:0,width:2,height:2,maskMode:'inside'}],
+    preprocessDefs:[{id:'p1',name:'前処理_反転',steps:[{id:'s1',type:'invert',params:{}}]}],
+    masterImages:[],variables:[]};
+}
+function auditFrame(){
+  const raster={width:4,height:2,data:new Uint8ClampedArray(4*2*4)};
+  for(let y=0;y<2;y++)for(let x=0;x<4;x++){const i=(y*4+x)*4;const v=x<2?0:255;raster.data.set([v,v,v,255],i)}
+  return {id:'f',sourceId:'s',width:4,height:2,timestamp:'',orientation:0,mirrored:false,raster};
+}
+function auditJob(units,final){
+  return {id:'j1',name:'テスト',version:1,imageSave:'none',finalJudgementExpression:final,
+    variables:[{id:'v1',name:'結果',scope:'job',type:'number',initial:[0]}],units};
+}
+const auditCap={id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:'撮像条件'};
+async function auditRun(units,final,sim=false,hooks={}){
+  const e=new ExecutionEngine(auditSystem(),[auditJob(units,final)],{capture:async()=>auditFrame(),...hooks});
+  return e.run('j1',sim);
+}
+test('job-end judgement is the whole-job judgement (final expr not applied)',async()=>{
+  for(const f of ['','false','true']){
+    const r=await auditRun([{id:'u1',name:'終了001',kind:'job-end',params:{judgement:'OK'}}],f);
+    assert.equal(r.judgement,'OK',`final=${JSON.stringify(f)}`);
+  }
+  const r=await auditRun([{id:'u1',name:'終了001',kind:'job-end',params:{judgement:'NG'}}],'true');
+  assert.equal(r.judgement,'NG');
+  // without job-end, blank final is still always NG
+  const r2=await auditRun([{id:'u1',name:'計算001',kind:'arithmetic',params:{expression:'job.結果 = 1'}}],'');
+  assert.equal(r2.judgement,'NG');
+});
+test('switch: no match without default is NG, multiple defaults NG',async()=>{
+  const sw=(cases)=>({id:'u1',name:'分岐001',kind:'switch',cases});
+  let r=await auditRun([sw([{id:'c',label:'A',condition:'job.結果 = 1',units:[]}])],'分岐001.判定 = OK');
+  assert.equal(r.units[0].judgement,'NG'); assert.match(r.units[0].error,/default/);
+  r=await auditRun([sw([{id:'c1',label:'既定1',units:[]},{id:'c2',label:'既定2',units:[]}])],'true');
+  assert.equal(r.units[0].judgement,'NG');
+  const v=validateJob(auditJob([sw([{id:'c1',label:'既定1',units:[]},{id:'c2',label:'既定2',units:[]}])],'true'),{system:auditSystem()});
+  assert.ok(v.errors.some(e=>/default/.test(e.message)));
+});
+test('expression references: decimals and string dots are not unit refs',()=>{
+  const gray={id:'u2',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+    roiRefs:['ROI左半分','ROI右半分'],params:{},judgement:[{output:'ROI左半分.mean',max:1}]};
+  const v=validateJob(auditJob([auditCap,gray],'濃淡検査001.ROI左半分.mean < 127.5 and "a.b" = "a.b" and 1e3 > 0'),{system:auditSystem()});
+  assert.deepEqual(v.errors,[]);
+});
+test('multi-ROI outputs resolve from the final expression',async()=>{
+  const gray={id:'u2',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',
+    roiRefs:['ROI左半分','ROI右半分'],params:{},judgement:[{output:'ROI左半分.mean',max:1},{output:'ROI右半分.mean',min:254}]};
+  const r=await auditRun([auditCap,gray],'濃淡検査001.ROI左半分.mean < 1 and 濃淡検査001.ROI右半分.mean > 254');
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>u.outputs)));
+});
+test('position correction propagates through a preprocess block',async()=>{
+  const hooks={inspectNative:async(u)=>u.inspectionType==='feature-matching'?{score:0.9,x:3,y:1,angle:0,scale:1}:null};
+  const pos={id:'u3',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',
+    params:{method:'orb',templateUri:'file:///x.png',referenceX:2,referenceY:1}};
+  const pre={id:'u4',name:'前処理001',kind:'preprocess',captureBlockName:'位置補正001',preprocessRefName:'前処理_反転'};
+  const insp={id:'u5',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'前処理001',roiRefs:['ROI左半分'],params:{}};
+  const r=await auditRun([auditCap,pos,pre,insp],'true',false,hooks);
+  // dx=+1 shifts the left-half ROI to x=1..3 (mean 127.5), then invert keeps 127.5.
+  // Without propagation the uncorrected left half inverts to 255.
+  assert.equal(r.units[3].outputs.mean,127.5);
+});
+test('simulation: no wait modal, no region save, comm sent parity, native absent is NG',async()=>{
+  let waitCalled=false,saveCalled=false;
+  const units=[auditCap,
+    {id:'u2',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}},
+    {id:'u3',name:'確認待ち001',kind:'wait',params:{message:'x'}},
+    {id:'u4',name:'通信001',kind:'communication',params:{protocol:'http',url:'http://127.0.0.1:9/'}},
+    {id:'u5',name:'PLC001',kind:'plc',params:{host:'192.0.2.1'}}];
+  const r=await auditRun(units,'通信001.sent = true and PLC001.endCode = 0 and 確認待ち001.action = "simulated"',true,{
+    wait:async()=>{waitCalled=true;return 'pressed'},
+    saveRegions:async()=>{saveCalled=true;return ['f']}});
+  assert.equal(waitCalled,false); assert.equal(saveCalled,false);
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>u.outputs)));
+  assert.equal(r.units[1].outputs.RetRoi[0].file,'');
+  const r2=await auditRun([auditCap,{id:'u2',name:'探索001',kind:'inspection',inspectionType:'matching-ncc',
+    captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}}],'探索001.判定 = OK',true,{inspectNative:async()=>null});
+  assert.equal(r2.units[1].judgement,'NG'); assert.match(r2.units[1].error,/ネイティブ/);
+});
+test('communication/plc judgement: http ok=false and plc endCode!=0 are NG',async()=>{
+  const comm={id:'u1',name:'通信001',kind:'communication',params:{protocol:'http',url:'http://x/'}};
+  let r=await auditRun([comm],'通信001.判定 = OK',false,{communicate:async()=>({sent:true,status:500,ok:false})});
+  assert.equal(r.units[0].judgement,'NG'); assert.equal(r.judgement,'NG');
+  const plc={id:'u1',name:'PLC001',kind:'plc',params:{host:'h'}};
+  r=await auditRun([plc],'PLC001.判定 = OK',false,{communicate:async()=>({sent:true,endCode:0xc059,values:[]})});
+  assert.equal(r.units[0].judgement,'NG');
+});
+test('validator: unknown top/unit keys warn; expression refs checked at every site',()=>{
+  const job=auditJob([auditCap,{id:'u9',name:'計算001',kind:'arithmetic',params:{expression:'job.結果 = 存在しない.値 +'},typoKey:1},
+    {id:'u10',name:'繰り返し001',kind:'repeat',params:{count:1,until:'存在しない.値 > 0'},body:[]},
+    {id:'u11',name:'分岐001',kind:'switch',cases:[{id:'c',label:'A',condition:'存在しない.値 > 0',units:[]}]}],'true');
+  job.unknownTop=1;
+  const v=validateJob(job,{system:auditSystem()});
+  assert.ok(v.warnings.some(w=>w.path==='job.unknownTop'&&w.code==='unknown-key'));
+  assert.ok(v.warnings.some(w=>w.path==='job.units[1].typoKey'&&w.code==='unknown-key'));
+  assert.ok(v.errors.some(e=>e.path.startsWith('job.units[1].params.expression')));
+  assert.ok(v.errors.some(e=>e.path==='job.units[2].params.until'));
+  assert.ok(v.errors.some(e=>e.path==='job.units[3].cases[0].condition'));
+  // undeclared assignment target is an error (typo must not create a variable)
+  const v2=validateJob(auditJob([{id:'u1',name:'計算001',kind:'arithmetic',params:{expression:'job.未宣言 = 1'}}],'true'),{system:auditSystem()});
+  assert.ok(v2.errors.some(e=>/宣言された変数ではありません/.test(e.message)));
+  // reserved unit name
+  const v3=validateJob(auditJob([{id:'u1',name:'true',kind:'arithmetic',params:{expression:'job.結果 = 1'}}],'true'),{system:auditSystem()});
+  assert.ok(v3.errors.some(e=>/予約語/.test(e.message)));
+});
+test('validator: system import revalidates existing jobs',()=>{
+  const gray={id:'u2',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}};
+  const sys2={...auditSystem(),rois:[]};
+  const v=validatePackage({format:'handygazepix',schemaVersion:2,kind:'system',payload:sys2},
+    {jobs:[auditJob([auditCap,gray],'true')]});
+  assert.ok(v.needsReassign.some(e=>/既存ジョブ/.test(e.message)),JSON.stringify(v));
+});
+test('appendUnits renames collisions and rewrites references',()=>{
+  const job=auditJob([auditCap,{id:'u2',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}}],'true');
+  const appended=[
+    {id:'x1',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}},
+    {id:'x2',name:'計算001',kind:'arithmetic',params:{expression:'job.結果 = 濃淡検査001.mean'}}];
+  const {job:merged,units}=appendUnits(job,appended);
+  assert.equal(units[0].name,'濃淡検査001_2');
+  assert.equal(units[1].params.expression,'job.結果 = 濃淡検査001_2.mean');
+  const names=merged.units.map(u=>u.name);
+  assert.equal(new Set(names).size,names.length);
+});
+test('expression boundaries: short-circuit, exponent, negative index, slice, empty array',()=>{
+  const e=new ExpressionEvaluator(n=>({'a.areas':[3,1,2],'a.empty':[]}[n]));
+  assert.equal(e.evaluate('false and (1 / 0 > 0)'),false);
+  assert.equal(e.evaluate('true or (1 / 0 > 0)'),true);
+  assert.equal(e.evaluate('false and 存在しない.値 > 0 or 1 = 1'),true);
+  assert.equal(e.evaluate('1e3 + 1.5e-3'),1000.0015);
+  assert.equal(e.evaluate('a.areas[-1]'),2);
+  assert.deepEqual(e.evaluate('a.areas[1:]'),[1,2]);
+  assert.deepEqual(e.evaluate('a.areas[:-1]'),[3,1]);
+  assert.equal(e.evaluate('a.empty > 0'),false);
+  assert.equal(e.evaluate('len(a.empty) = 0 and any(a.empty) = false'),true);
+});
+test('plc write frame carries every value; unknown device throws',()=>{
+  const frame=buildMcWrite('Q','D',100,[111,222,333]);
+  assert.equal(frame.length,19+6);
+  assert.equal(frame[17]|(frame[18]<<8),3);
+  assert.throws(()=>buildMcWrite('Q','Z',100,[1]),/未対応のPLCデバイス/);
 });
