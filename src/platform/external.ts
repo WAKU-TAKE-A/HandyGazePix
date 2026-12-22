@@ -38,23 +38,27 @@ function tcpExchange(tcp:any,host:string,port:number,bytes:Uint8Array,opts:{time
  if(!host)throw new Error('TCP送信先ホストが未設定です');
  if(!Number.isInteger(port)||port<1||port>65535)throw new Error(`TCP送信先ポートが不正です: ${port}`);
  return new Promise((resolve,reject)=>{
-  const chunks:number[]=[];let settled=false;let written=false;
-  const socket=tcp.createConnection({host,port},()=>{
-   socket.write(Buffer.from(bytes),undefined,(e?:Error)=>{
-    if(e){done(e);return}
-    written=true;
-    // Send-only TCP: sent means the write flushed. Give the peer a
-    // short grace period to surface an error/response, then finish;
-    // a silent peer is not a send failure. PLC (expectResponse) waits
-    // for the reply until timeoutMs instead of resolving empty.
-    if(!opts.expectResponse)setTimeout(()=>done(),Math.min(500,opts.timeoutMs));
-   });
-  });
+  const chunks:number[]=[];let settled=false;let written=false;let socket:any=null;
   const timer=setTimeout(()=>done(new Error(opts.expectResponse?`TCP応答がタイムアウトしました（${opts.timeoutMs}ms）: ${host}:${port}`:`TCP送信がタイムアウトしました（${opts.timeoutMs}ms）: ${host}:${port}`)),opts.timeoutMs);
-  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket.destroy()}catch{/* already closed */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve(new Uint8Array(chunks))};
-  socket.on('data',(d:any)=>{chunks.push(...new Uint8Array(d));if(opts.expectResponse&&chunks.length>=11)done();else if(!opts.expectResponse&&written)done()});
-  socket.on('error',done);
-  socket.on('close',()=>{if(opts.expectResponse&&chunks.length<11)done(new Error(`TCP接続が応答前に閉じられました: ${host}:${port}`))});
+  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket?.destroy()}catch{/* already closed */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve(new Uint8Array(chunks))};
+  try{
+   socket=tcp.createConnection({host,port},()=>{
+    try{
+     socket.write(bytes,undefined,(e?:Error)=>{
+      if(e){done(e);return}
+      written=true;
+      // Send-only TCP: sent means the write flushed. Give the peer a
+      // short grace period to surface an error/response, then finish;
+      // a silent peer is not a send failure. PLC (expectResponse) waits
+      // for the reply until timeoutMs instead of resolving empty.
+      if(!opts.expectResponse)setTimeout(()=>done(),Math.min(500,opts.timeoutMs));
+     });
+    }catch(e){done(e)}
+   });
+   socket.on('data',(d:any)=>{chunks.push(...new Uint8Array(d));if(opts.expectResponse&&chunks.length>=11)done();else if(!opts.expectResponse&&written)done()});
+   socket.on('error',done);
+   socket.on('close',()=>{if(opts.expectResponse&&chunks.length<11)done(new Error(`TCP接続が応答前に閉じられました: ${host}:${port}`))});
+  }catch(e){done(e)}
  });
 }
 
@@ -81,13 +85,15 @@ function udpSend(dgram:any,host:string,port:number,buf:Uint8Array,timeoutMs:numb
  });
 }
 
-// MQTT publish. mqtt:// (raw TCP) cannot use the `mqtt` package: its
-// react-native entry is the browser build with WebSocket transports
-// only, so a mqtt:// URL never connects and retries until the caller
-// times out (device test COMM04). Raw TCP therefore uses the minimal
-// publish client in core/mqtt.ts over react-native-tcp-socket.
-// ws:// / wss:// keep using the `mqtt` package, with reconnect
-// disabled and a timeout so failures surface instead of hanging.
+function toArrayBuffer(bytes:Uint8Array):ArrayBuffer{
+ return bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength) as ArrayBuffer;
+}
+
+// MQTT publish. mqtt:// (raw TCP) uses the minimal MQTT 3.1.1 publish
+// client in core/mqtt.ts over react-native-tcp-socket because the
+// `mqtt` package's react-native entry is WebSocket-only. ws:// / wss://
+// also use the same minimal packet builders over React Native's native
+// WebSocket so Hermes release builds need no Node polyfills or Buffer.
 async function mqttPublish(p:Record<string,any>,payload:string):Promise<void>{
  const rawUrl=String(p.url??'').trim();
  if(!rawUrl)throw new Error('MQTT URLが未設定です（例 mqtt://192.168.0.2:1883）');
@@ -100,27 +106,9 @@ async function mqttPublish(p:Record<string,any>,payload:string):Promise<void>{
  if(scheme==='mqtts'||scheme==='ssl'||scheme==='tls'){
   throw new Error('mqtts（TLS）には未対応です。mqtt:// または ws:// / wss:// を使ってください');
  }
- if(scheme==='ws'||scheme==='wss'){
-  const mqtt=req('mqtt');if(!mqtt)throw new Error('MQTTライブラリがありません');
-  await new Promise<void>((resolve,reject)=>{
-   const client=mqtt.connect(withScheme,{reconnectPeriod:0,connectTimeout:timeoutMs});
-   let settled=false;
-   const timer=setTimeout(()=>done(new Error(`MQTT接続がタイムアウトしました（${timeoutMs}ms）: ${withScheme}`)),timeoutMs);
-   const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{client.end(true)}catch{/* ignore */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
-   client.on('connect',()=>client.publish(topic,payload,{},(e:any)=>done(e??undefined)));
-   client.on('error',done);
-   client.on('close',()=>done(new Error(`MQTT接続が閉じられました: ${withScheme}`)));
-  });
-  return;
- }
- if(scheme!=='mqtt'&&scheme!=='tcp'){
+ if(scheme!=='ws'&&scheme!=='wss'&&scheme!=='mqtt'&&scheme!=='tcp'){
   throw new Error(`未対応のMQTT URLスキームです: ${scheme}://（mqtt:// / ws:// / wss:// を使ってください）`);
  }
- const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');
- const host=url.hostname;
- const port=url.port?Number(url.port):1883;
- if(!host)throw new Error(`MQTT URLにホストがありません: ${rawUrl}`);
- if(!Number.isInteger(port)||port<1||port>65535)throw new Error(`MQTTポートが不正です: ${url.port}`);
  const username=url.username?decodeURIComponent(url.username):undefined;
  const password=url.password?decodeURIComponent(url.password):undefined;
  const clientId=`hgp-${Math.random().toString(36).slice(2,10)}`;
@@ -128,24 +116,64 @@ async function mqttPublish(p:Record<string,any>,payload:string):Promise<void>{
  const publishPacket=buildMqttPublish(topic,new TextEncoder().encode(payload));
  const connectPacket=buildMqttConnect(clientId,username,password);
  const disconnectPacket=buildMqttDisconnect();
+ if(scheme==='ws'||scheme==='wss'){
+  await new Promise<void>((resolve,reject)=>{
+   let settled=false;
+   const received:number[]=[];
+   let ws:WebSocket|null=null;
+   const timer=setTimeout(()=>done(new Error(`MQTT接続がタイムアウトしました（${timeoutMs}ms）: ${withScheme}`)),timeoutMs);
+   const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{ws?.close()}catch{/* ignore */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
+   try{
+    ws=new WebSocket(withScheme,['mqtt']);
+    ws.binaryType='arraybuffer';
+    ws.onopen=()=>{
+     try{ws?.send(toArrayBuffer(connectPacket))}catch(e){done(e)}
+    };
+    ws.onmessage=(ev:any)=>{
+     try{
+      const data=ev?.data;
+      if(data instanceof ArrayBuffer)received.push(...new Uint8Array(data));
+      else if(ArrayBuffer.isView(data))received.push(...new Uint8Array(data.buffer,data.byteOffset,data.byteLength));
+      else return;
+      if(parseMqttConnack(new Uint8Array(received))!=='ok')return;
+      const tail=new Uint8Array(publishPacket.length+disconnectPacket.length);
+      tail.set(publishPacket,0);tail.set(disconnectPacket,publishPacket.length);
+      ws?.send(toArrayBuffer(tail));
+      done();
+     }catch(e){done(e)}
+    };
+    ws.onerror=(ev:any)=>done(new Error(ev?.message?`MQTT WebSocketエラー: ${ev.message}`:`MQTT WebSocketエラー: ${withScheme}`));
+    ws.onclose=()=>done(new Error(`MQTT接続が閉じられました: ${withScheme}`));
+   }catch(e){done(e)}
+  });
+  return;
+ }
+ const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');
+ const host=url.hostname;
+ const port=url.port?Number(url.port):1883;
+ if(!host)throw new Error(`MQTT URLにホストがありません: ${rawUrl}`);
+ if(!Number.isInteger(port)||port<1||port>65535)throw new Error(`MQTTポートが不正です: ${url.port}`);
  await new Promise<void>((resolve,reject)=>{
   let settled=false;
   const received:number[]=[];
-  const socket=tcp.createConnection({host,port},()=>{
-   socket.write(Buffer.from(connectPacket),undefined,(e?:Error)=>{if(e)done(e)});
-  });
+  let socket:any=null;
   const timer=setTimeout(()=>done(new Error(`MQTT接続がタイムアウトしました（${timeoutMs}ms）: ${host}:${port}`)),timeoutMs);
-  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket.destroy()}catch{/* ignore */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
-  socket.on('data',(d:any)=>{
-   received.push(...new Uint8Array(d));
-   try{
-    if(parseMqttConnack(new Uint8Array(received))!=='ok')return;
-   }catch(e){done(e);return}
-   const tail=new Uint8Array(publishPacket.length+disconnectPacket.length);
-   tail.set(publishPacket,0);tail.set(disconnectPacket,publishPacket.length);
-   socket.write(Buffer.from(tail),undefined,(e?:Error)=>done(e??undefined));
-  });
-  socket.on('error',done);
-  socket.on('close',()=>done(new Error(`MQTT接続が閉じられました: ${host}:${port}`)));
+  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket?.destroy()}catch{/* ignore */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
+  try{
+   socket=tcp.createConnection({host,port},()=>{
+    try{socket.write(connectPacket,undefined,(e?:Error)=>{if(e)done(e)})}catch(e){done(e)}
+   });
+   socket.on('data',(d:any)=>{
+    received.push(...new Uint8Array(d));
+    try{
+     if(parseMqttConnack(new Uint8Array(received))!=='ok')return;
+    }catch(e){done(e);return}
+    const tail=new Uint8Array(publishPacket.length+disconnectPacket.length);
+    tail.set(publishPacket,0);tail.set(disconnectPacket,publishPacket.length);
+    try{socket.write(tail,undefined,(e?:Error)=>done(e??undefined))}catch(e){done(e)}
+   });
+   socket.on('error',done);
+   socket.on('close',()=>done(new Error(`MQTT接続が閉じられました: ${host}:${port}`)));
+  }catch(e){done(e)}
  });
 }

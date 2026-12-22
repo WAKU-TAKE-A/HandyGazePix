@@ -140,7 +140,7 @@ export function migrateInlineRois(system:SystemDef,jobs:Job[]):{system:SystemDef
   const fixRefs=(units:any[])=>{
     for(const u of units){
       const local=localMaps.get(u);
-      if(u.roiRefs)u.roiRefs=[...new Set(u.roiRefs.map((n:string)=>mapRef(n)))];
+      if(u.roiRefs)u.roiRefs=u.roiRefs.map((n:string)=>mapRef(n));
       if(typeof u.judgementExpression==='string'){
         let expr=fixMiddle(u.judgementExpression,local);
         // Direct output reference inside the block: gROI001.mean >= 10

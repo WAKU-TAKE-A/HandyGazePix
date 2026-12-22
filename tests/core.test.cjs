@@ -1007,3 +1007,15 @@ test('plc write frame carries every value; unknown device throws',()=>{
   assert.equal(frame[17]|(frame[18]<<8),3);
   assert.throws(()=>buildMcWrite('Q','Z',100,[1]),/未対応のPLCデバイス/);
 });
+test('migrateInlineRois preserves duplicate roiRefs so validatePackage rejects INV19',()=>{
+  const {migrateInlineRois}=require('../.test-build/defaults.js');
+  const system=auditSystem();
+  const job=auditJob([
+    auditCap,
+    {id:'u2',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:['ROI左半分','ROI左半分'],params:{},judgement:[{output:'count',min:1}]},
+  ],'ブロブ検査001.判定 = OK');
+  const m=migrateInlineRois(system,[job]);
+  assert.deepEqual(m.jobs[0].units[1].roiRefs,['ROI左半分','ROI左半分']);
+  const v=validatePackage({format:'handygazepix',schemaVersion:2,kind:'job',payload:m.jobs[0]},{system:m.system,jobs:m.jobs});
+  assert.ok(v.errors.some(e=>/重複/.test(e.message)),JSON.stringify(v.errors));
+});
