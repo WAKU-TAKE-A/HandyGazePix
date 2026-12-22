@@ -45,7 +45,7 @@ async function db(): Promise<any> {
       if (!SQLite) throw new Error('expo-sqliteを読み込めませんでした');
       const d = await SQLite.openDatabaseAsync('vision-inspection.db');
       await d.execAsync(
-        `CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY,job_id TEXT,job_name TEXT,judgement TEXT,started_at TEXT,finished_at TEXT,simulation INTEGER,json TEXT);CREATE TABLE IF NOT EXISTS outputs(run_id TEXT,unit_name TEXT,output_name TEXT,value TEXT);CREATE TABLE IF NOT EXISTS details(run_id TEXT,unit_name TEXT,output_name TEXT,json TEXT);CREATE INDEX IF NOT EXISTS idx_runs_job_started ON runs(job_id,started_at);CREATE TABLE IF NOT EXISTS consumed(source_id TEXT,path TEXT,size INTEGER,modified INTEGER,PRIMARY KEY(source_id,path,size,modified));`,
+        `CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY,job_id TEXT,job_name TEXT,judgement TEXT,started_at TEXT,finished_at TEXT,simulation INTEGER,json TEXT);CREATE TABLE IF NOT EXISTS outputs(run_id TEXT,unit_name TEXT,output_name TEXT,value TEXT);CREATE TABLE IF NOT EXISTS details(run_id TEXT,unit_name TEXT,output_name TEXT,json TEXT);CREATE INDEX IF NOT EXISTS idx_runs_job_started ON runs(job_id,started_at);CREATE TABLE IF NOT EXISTS consumed(source_id TEXT,path TEXT,size INTEGER,modified INTEGER,PRIMARY KEY(source_id,path,size,modified));CREATE TABLE IF NOT EXISTS variables(name TEXT PRIMARY KEY,json TEXT,updated_at TEXT);`,
       );
       logDebug('info', 'storage', 'sqlite_open_ok');
       return d;
@@ -281,4 +281,37 @@ export async function saveRegionFiles(info: {
 export async function loadRegionFile(file: string): Promise<RunLengthRegion> {
   const b64 = await fs().readAsStringAsync(file, { encoding: 'base64' });
   return deserializeRegion(base64ToBytes(b64));
+}
+
+// Persistent variables (persist:true). Values survive app restarts in
+// SQLite; a run starts from the saved value instead of the definition's
+// initial, and a non-simulation run writes the final values back.
+// Simulation runs expand the saved value but never write back.
+export async function loadPersistentVariables(): Promise<Record<string, unknown>> {
+  try {
+    const d = await db();
+    const rows = await d.getAllAsync('SELECT name,json FROM variables');
+    const out: Record<string, unknown> = {};
+    for (const r of rows) {
+      try { out[String(r.name)] = JSON.parse(r.json); } catch { /* skip corrupt row */ }
+    }
+    return out;
+  } catch (e) {
+    logDebug('warn', 'storage', 'load_variables_failed', { error: e });
+    return {};
+  }
+}
+
+export async function savePersistentVariables(values: Record<string, unknown>): Promise<void> {
+  const entries = Object.entries(values);
+  if (!entries.length) return;
+  const d = await db();
+  const now = new Date().toISOString();
+  for (const [name, value] of entries) {
+    await d.runAsync(
+      'INSERT OR REPLACE INTO variables VALUES(?,?,?)',
+      name, JSON.stringify(value), now,
+    );
+  }
+  logDebug('info', 'storage', 'variables_saved', { names: entries.map(([n]) => n) });
 }

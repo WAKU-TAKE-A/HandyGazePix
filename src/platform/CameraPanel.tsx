@@ -1,5 +1,5 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppButton as Button } from '../ui/AppButton';
 import { loadNativeModule } from './nativeAdapters';
 import { logDebug } from './logger';
@@ -23,6 +23,14 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
   ref,
 ) {
   const cameraRef = useRef<any>(null);
+  const layoutRef = useRef({ width: 0, height: 0 });
+  const focusAt = async (x: number, y: number) => {
+    await cameraRef.current?.focus({ x, y }).catch((e: unknown) => {
+      // A newer focus request cancels the previous one; that is normal.
+      if (String((e as Error)?.message ?? e).includes('focus-canceled')) return;
+      logDebug('warn', 'camera', 'focus_failed', { error: e, x, y });
+    });
+  };
   // External (USB UVC) cameras have no fixed position slot; pick the first
   // device VisionCamera reports as 'external'. Both hooks run unconditionally.
   const devices = vc.useCameraDevices();
@@ -53,11 +61,8 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
       return photo;
     },
     focusCenter: async () => {
-      await cameraRef.current?.focus({ x: 200, y: 200 }).catch((e: unknown) => {
-        // A newer focus request cancels the previous one; that is normal.
-        if (String((e as Error)?.message ?? e).includes('focus-canceled')) return;
-        logDebug('warn', 'camera', 'focus_failed', { error: e });
-      });
+      const { width, height } = layoutRef.current;
+      await focusAt(width > 0 ? width / 2 : 200, height > 0 ? height / 2 : 200);
     },
     requestPermission: async () => {
       const granted = await requestPermission();
@@ -83,7 +88,18 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
     );
   }
   const Camera = vc.Camera;
-  return <Camera ref={cameraRef} style={StyleSheet.absoluteFill} device={device} isActive photo />;
+  // Tap-to-focus: tapping the preview focuses at that point. This is the
+  // 'tap' focus mode; 'center' uses focusCenter() above and
+  // 'continuous' leaves the device autofocusing without a focus call.
+  return (
+    <Pressable
+      style={StyleSheet.absoluteFill}
+      onLayout={(e) => { layoutRef.current = e.nativeEvent.layout; }}
+      onPress={(e) => { void focusAt(e.nativeEvent.locationX, e.nativeEvent.locationY); }}
+    >
+      <Camera ref={cameraRef} style={StyleSheet.absoluteFill} device={device} isActive photo />
+    </Pressable>
+  );
 });
 
 export const CameraPanel = forwardRef<CameraPanelHandle, Props>(function CameraPanel(props, ref) {

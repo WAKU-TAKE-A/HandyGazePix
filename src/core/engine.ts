@@ -30,7 +30,7 @@ export interface EngineHooks{
 }
 export class RunContext{
  variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
- constructor(public system:SystemDef,public job:Job,public simulation=false){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial])}
+ constructor(public system:SystemDef,public job:Job,public simulation=false,initialVariables?:Record<string,Value>){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial]);for(const [k,v] of Object.entries(initialVariables??{}))if(this.variables.has(k))this.variables.set(k,v)}
  resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;const dot=name.lastIndexOf('.');if(dot>0){const unit=name.slice(0,dot),key=name.slice(dot+1);const out=this.outputs.get(unit);if(out&&key in out)return out[key];if(key==='判定'&&out)return out.判定;if(key==='ok'&&out)return out.判定==='OK';if(key==='ng'&&out)return out.判定==='NG'}throw new Error(`参照できません: ${name}`)};
  eval=(expr:string)=>new ExpressionEvaluator(this.resolve).evaluate(expr);
 }
@@ -48,9 +48,9 @@ export class ExecutionEngine{
  private busy=false;
  constructor(private system:SystemDef,private jobs:Job[],private hooks:EngineHooks){}
  get isBusy(){return this.busy}
- async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog))}finally{this.busy=false}}
+ async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean;initialVariables?:Record<string,Value>}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog),options?.initialVariables)}finally{this.busy=false}}
  async runMany(jobIds:string[],simulation=false){const out:RunResult[]=[];for(const id of jobIds)out.push(await this.run(id,simulation));return out}
- private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
+ private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false,initialVariables?:Record<string,Value>):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation,initialVariables);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
@@ -93,7 +93,7 @@ export class ExecutionEngine{
   // Legacy judgement params (pre-judgement-list jobs)
   if(typeof o.mean==='number'&&(o.mean<Number(p.minMean??0)||o.mean>Number(p.maxMean??255)))reasons.push('meanが旧判定範囲外です');
   if(typeof o.count==='number'&&p.minCount!==undefined&&o.count<Number(p.minCount))reasons.push('countが旧判定下限未満です');
-  if(typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
+  if(unit.kind!=='position-correction'&&typeof o.score==='number'&&p.minScore!==undefined&&o.score<Number(p.minScore))reasons.push('scoreが旧判定下限未満です');
   return{judgement:reasons.length?'NG':'OK',reasons}}
  /** Resolve a block's ROI setting (roiRefs names + roiBlockName produced
   * ROIs) to concrete ROIs: anchor resolved against the frame, system
@@ -261,11 +261,24 @@ export class ExecutionEngine{
   const probeBase:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...unit.params,templateUri},preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
   // Multiple search ROIs: probe each, keep the best score (推測・判断待ち).
   let native:Record<string,Value>|null=null;
+  let probeError:string|undefined;
   for(const roi of searchRois.length?searchRois:[undefined]){
-    const found=await this.hooks.inspectNative?.({...probeBase,rois:roi?[roi]:[]},frame);
-    if(found&&(!native||Number(found.score??0)>Number(native.score??0)))native=found;
+    try{
+      const found=await this.hooks.inspectNative?.({...probeBase,rois:roi?[roi]:[]},frame);
+      if(found&&(!native||Number(found.score??0)>Number(native.score??0)))native=found;
+    }catch(e){
+      probeError=e instanceof Error?e.message:String(e);
+    }
   }
-  if(!native)throw new Error('位置補正のネイティブ経路が使えません（実機・テンプレートを確認してください）');
+  if(!native){
+    if(unit.params?.allowFailure===true){
+      ctx.frameByBlock.set(unit.name,frame);
+      ctx.preprocessByBlock.set(unit.name,ctx.preprocessByBlock.get(unit.captureBlockName)??[]);
+      ctx.correctionByBlock.set(unit.name,null);
+      return{score:0,roiCount:searchRois.length,roiNames:searchRois.map(r=>r.name),positionCorrectionError:probeError??'基準未検出'};
+    }
+    throw new Error(probeError??'位置補正のネイティブ経路が使えません（実機・テンプレートを確認してください）');
+  }
   // NCC returns top-left; convert to template centre.
   const raw={score:Number(native.score??0),centerX:method==='ncc'?Number(native.x??0)+reference.x:Number(native.x??native.centerX??0),centerY:method==='ncc'?Number(native.y??0)+reference.y:Number(native.y??native.centerY??0),angleDeg:Number(native.angle??0),scale:Number(native.scale??1),matches:native.matches!==undefined?Number(native.matches):undefined,inliers:native.inliers!==undefined?Number(native.inliers):undefined};
   const classified=classifyCorrection(raw,reference,{minScore:Number(unit.params?.minScore??0.3),maxAngleDeg:Number(unit.params?.maxAngleDeg??45),minScale:Number(unit.params?.minScale??0.5),maxScale:Number(unit.params?.maxScale??2)});

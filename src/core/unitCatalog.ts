@@ -353,6 +353,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       str('topic', 'トピック（mqtt）', { default: 'inspection/result', effect: 'communication' }),
       en('method', 'HTTPメソッド', ['GET', 'POST', 'PUT', 'DELETE'], { default: 'POST', effect: 'communication' }),
       str('payload', '送信データ', { default: '{}', effect: 'communication' }),
+      int('timeoutMs', 'タイムアウト', { min: 100, max: 60000, default: 5000, unit: 'ms', effect: 'communication' }),
     ],
     outputs: [out('sent', '送信完了', 'boolean'), out('status', 'HTTPステータス', 'integer'), out('ok', 'HTTP成功', 'boolean')],
   },
