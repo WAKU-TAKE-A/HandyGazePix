@@ -33,6 +33,10 @@ export interface CaptureOptions {
    * auto-resets (FolderCursor.beginSession). Without it, a fully-consumed
    * folder is an error rather than silently cycling. */
   beginSession?: boolean;
+  /** Simulation: no side effects. Folder sources peek at the next
+   * unconsumed file without marking it consumed or moving it, and
+   * network cameras are not contacted. */
+  simulation?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 10000;
@@ -431,7 +435,7 @@ async function captureFolder(source: CaptureSource, opts?: CaptureOptions): Prom
     const hit = byKey.get(`${c.path}\0${c.size}\0${c.modified}`);
     if (hit) cursor.next([hit]);
   }
-  if (opts?.beginSession) {
+  if (opts?.beginSession && !opts?.simulation) {
     const before = cursor.remaining(entries);
     cursor.beginSession(entries);
     if (before === 0 && cursor.remaining(entries) > 0) await resetConsumed(source.id);
@@ -447,12 +451,13 @@ async function captureFolder(source: CaptureSource, opts?: CaptureOptions): Prom
     size = await imageSize(entry.path);
   } catch (e) {
     // Mark the unreadable file consumed so the next capture moves past it
-    // instead of failing on the same file forever.
-    await markConsumed(source.id, entry);
+    // instead of failing on the same file forever. Not in simulation:
+    // peeking must not change the consumed list.
+    if (!opts?.simulation) await markConsumed(source.id, entry);
     throw e;
   }
   let finalUri = entry.path;
-  if (source.moveAfterReadUri?.trim()) {
+  if (!opts?.simulation && source.moveAfterReadUri?.trim()) {
     const destDir = source.moveAfterReadUri.trim();
     await fs().makeDirectoryAsync(destDir, { intermediates: true }).catch(() => {});
     let dest = joinUri(destDir, baseName(entry.path));
@@ -473,7 +478,7 @@ async function captureFolder(source: CaptureSource, opts?: CaptureOptions): Prom
     }
     finalUri = dest;
   }
-  await markConsumed(source.id, entry);
+  if (!opts?.simulation) await markConsumed(source.id, entry);
   logDebug('info', 'capture', 'folder_capture_ok', {
     source: source.name,
     file: baseName(entry.path),
@@ -498,6 +503,7 @@ export async function captureFromSource(
     switch (source.kind) {
       case 'axis-vapix':
       case 'onvif':
+        if (opts?.simulation) throw new Error(`シミュレーションではネットワークカメラ「${source.name}」へ接続しません。保存画像か画像ファイル／フォルダ撮像条件を使ってください`);
         return await captureNetwork(source, opts);
       case 'image-file':
         return await captureImageFile(source);

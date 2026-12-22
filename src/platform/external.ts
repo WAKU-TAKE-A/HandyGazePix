@@ -1,3 +1,4 @@
+import { buildMqttConnect, buildMqttDisconnect, buildMqttPublish, parseMqttConnack } from '../core/mqtt';
 import { buildMcRead, buildMcWrite, parseMcResponse } from '../core/plc';
 import type { FlowUnit, Value } from '../core/types';
 import { loadNativeModule, type NativeModuleName } from './nativeAdapters';
@@ -10,10 +11,141 @@ export async function communicate(unit:FlowUnit):Promise<Record<string,Value>>{
  catch(e){logDebug('error','net','communicate_failed',{kind:unit.kind,protocol:p.protocol,error:e});throw e}
 }
 async function communicateInner(unit:FlowUnit):Promise<Record<string,Value>>{const p=(unit.params??{}) as Record<string,any>;const payload=String(p.payload??'');
- if(unit.kind==='plc'){const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');const bytes=p.operation==='write'?buildMcWrite(p.series??'Q',p.device??'D',Number(p.address??0),[Number(p.value??0)]):buildMcRead(p.series??'Q',p.device??'D',Number(p.address??0),Number(p.count??1));const response=await tcpExchange(tcp,p.host,Number(p.port??5000),bytes);const parsed=parseMcResponse(response);return{endCode:parsed.endCode,values:parsed.values as unknown as Value}}
- if(p.protocol==='http'){const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),Number(p.timeoutMs??5000));try{const r=await fetch(String(p.url),{method:String(p.method??'POST'),headers:{'Content-Type':'application/json'},body:payload,signal:ctrl.signal});return{status:r.status,ok:r.ok}}finally{clearTimeout(timer)}}
- if(p.protocol==='mqtt'){const mqtt=req('mqtt');if(!mqtt)throw new Error('MQTTライブラリがありません');await new Promise<void>((resolve,reject)=>{const client=mqtt.connect(String(p.url));client.on('connect',()=>client.publish(String(p.topic??'inspection/result'),payload,{},(e:any)=>{client.end();e?reject(e):resolve()}));client.on('error',reject)});return{sent:true}}
- if(p.protocol==='tcp'){const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');await tcpExchange(tcp,p.host,Number(p.port),new TextEncoder().encode(payload));return{sent:true}}
- if(p.protocol==='udp'){const dgram=req('udp');if(!dgram)throw new Error('UDPネイティブモジュールがありません');const buf=new TextEncoder().encode(payload);await new Promise<void>((resolve,reject)=>{const s=dgram.createSocket({type:'udp4'});s.send(buf,0,buf.length,Number(p.port),String(p.host),(e:any)=>{s.close();e?reject(e):resolve()})});return{sent:true}}
- return{sent:true}}
-function tcpExchange(tcp:any,host:string,port:number,bytes:Uint8Array):Promise<Uint8Array>{return new Promise((resolve,reject)=>{const chunks:number[]=[];const socket=tcp.createConnection({host,port},()=>socket.write(Buffer.from(bytes)));socket.on('data',(d:any)=>{chunks.push(...new Uint8Array(d));socket.destroy();resolve(new Uint8Array(chunks))});socket.on('error',reject);setTimeout(()=>{socket.destroy();resolve(new Uint8Array(chunks))},3000)})}
+ if(unit.kind==='plc'){
+  const frame=String(p.frame??'3E-binary');
+  if(frame!=='3E-binary')throw new Error(`PLCフレーム ${frame} は未実装です（現在は3E-binaryのみ）。黙って3Eで送りません`);
+  const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');
+  const count=Number(p.count??1);
+  let bytes:Uint8Array;
+  if(p.operation==='write'){
+   const listed=String(p.values??'').split(',').map(s=>s.trim()).filter(Boolean).map(Number);
+   if(listed.some(v=>!Number.isFinite(v)))throw new Error(`書込値一覧（values）が不正です: ${String(p.values)}`);
+   const values=listed.length?listed:[Number(p.value??0)];
+   if(values.length!==count)throw new Error(`PLC書込の点数（count=${count}）と書込値の個数（${values.length}）が一致しません。複数点はvaluesにカンマ区切りで指定してください`);
+   bytes=buildMcWrite(p.series??'Q',p.device??'D',Number(p.address??0),values);
+  }else bytes=buildMcRead(p.series??'Q',p.device??'D',Number(p.address??0),count);
+  const response=await tcpExchange(tcp,p.host,Number(p.port??5000),bytes,{timeoutMs:timeoutOf(p),expectResponse:true});
+  const parsed=parseMcResponse(response);
+  return{sent:true,endCode:parsed.endCode,values:parsed.values as unknown as Value}
+ }
+ if(p.protocol==='http'){const method=String(p.method??'POST').toUpperCase();const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),timeoutOf(p));try{const r=await fetch(String(p.url),{method,headers:{'Content-Type':'application/json'},...(method==='GET'||method==='HEAD'||method==='DELETE'?{}:{body:payload}),signal:ctrl.signal});return{sent:true,status:r.status,ok:r.ok}}finally{clearTimeout(timer)}}
+ if(p.protocol==='mqtt'){await mqttPublish(p,payload);return{sent:true}}
+ if(p.protocol==='tcp'){const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');await tcpExchange(tcp,p.host,Number(p.port),new TextEncoder().encode(payload),{timeoutMs:timeoutOf(p),expectResponse:false});return{sent:true}}
+ if(p.protocol==='udp'){const dgram=req('udp');if(!dgram)throw new Error('UDPネイティブモジュールがありません');await udpSend(dgram,String(p.host??''),Number(p.port),new TextEncoder().encode(payload),timeoutOf(p));return{sent:true}}
+ throw new Error(`未対応のプロトコルです: ${String(p.protocol)}（http / tcp / udp / mqtt）`)}
+function timeoutOf(p:Record<string,any>):number{const v=Number(p.timeoutMs??5000);return Number.isFinite(v)&&v>0?v:5000}
+function tcpExchange(tcp:any,host:string,port:number,bytes:Uint8Array,opts:{timeoutMs:number;expectResponse:boolean}):Promise<Uint8Array>{
+ if(!host)throw new Error('TCP送信先ホストが未設定です');
+ if(!Number.isInteger(port)||port<1||port>65535)throw new Error(`TCP送信先ポートが不正です: ${port}`);
+ return new Promise((resolve,reject)=>{
+  const chunks:number[]=[];let settled=false;let written=false;
+  const socket=tcp.createConnection({host,port},()=>{
+   socket.write(Buffer.from(bytes),undefined,(e?:Error)=>{
+    if(e){done(e);return}
+    written=true;
+    // Send-only TCP: sent means the write flushed. Give the peer a
+    // short grace period to surface an error/response, then finish;
+    // a silent peer is not a send failure. PLC (expectResponse) waits
+    // for the reply until timeoutMs instead of resolving empty.
+    if(!opts.expectResponse)setTimeout(()=>done(),Math.min(500,opts.timeoutMs));
+   });
+  });
+  const timer=setTimeout(()=>done(new Error(opts.expectResponse?`TCP応答がタイムアウトしました（${opts.timeoutMs}ms）: ${host}:${port}`:`TCP送信がタイムアウトしました（${opts.timeoutMs}ms）: ${host}:${port}`)),opts.timeoutMs);
+  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket.destroy()}catch{/* already closed */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve(new Uint8Array(chunks))};
+  socket.on('data',(d:any)=>{chunks.push(...new Uint8Array(d));if(opts.expectResponse&&chunks.length>=11)done();else if(!opts.expectResponse&&written)done()});
+  socket.on('error',done);
+  socket.on('close',()=>{if(opts.expectResponse&&chunks.length<11)done(new Error(`TCP接続が応答前に閉じられました: ${host}:${port}`))});
+ });
+}
+
+// react-native-udp differs from Node dgram here: send() on an unbound
+// socket throws ERR_SOCKET_BAD_PORT instead of auto-binding (see
+// UdpSocket.send in the library). Bind an ephemeral port first, then
+// send. That missing bind was device test COMM03's failure.
+function udpSend(dgram:any,host:string,port:number,buf:Uint8Array,timeoutMs:number):Promise<void>{
+ if(!host)throw new Error('UDP送信先ホストが未設定です');
+ if(!Number.isInteger(port)||port<1||port>65535)throw new Error(`UDP送信先ポートが不正です: ${port}`);
+ return new Promise<void>((resolve,reject)=>{
+  const socket=dgram.createSocket({type:'udp4'});
+  let settled=false;
+  const timer=setTimeout(()=>done(new Error(`UDP送信がタイムアウトしました（${timeoutMs}ms）: ${host}:${port}`)),timeoutMs);
+  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket.close()}catch{/* already closed */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
+  socket.on('error',done);
+  try{
+   socket.bind(0,(bindError?:unknown)=>{
+    if(bindError){done(bindError);return}
+    try{socket.send(buf,0,buf.length,port,host,(e?:unknown)=>done(e??undefined))}
+    catch(e){done(e)}
+   });
+  }catch(e){done(e)}
+ });
+}
+
+// MQTT publish. mqtt:// (raw TCP) cannot use the `mqtt` package: its
+// react-native entry is the browser build with WebSocket transports
+// only, so a mqtt:// URL never connects and retries until the caller
+// times out (device test COMM04). Raw TCP therefore uses the minimal
+// publish client in core/mqtt.ts over react-native-tcp-socket.
+// ws:// / wss:// keep using the `mqtt` package, with reconnect
+// disabled and a timeout so failures surface instead of hanging.
+async function mqttPublish(p:Record<string,any>,payload:string):Promise<void>{
+ const rawUrl=String(p.url??'').trim();
+ if(!rawUrl)throw new Error('MQTT URLが未設定です（例 mqtt://192.168.0.2:1883）');
+ const withScheme=/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl)?rawUrl:`mqtt://${rawUrl}`;
+ let url:URL;
+ try{url=new URL(withScheme)}catch{throw new Error(`MQTT URLが不正です: ${rawUrl}`)}
+ const scheme=url.protocol.replace(/:$/,'').toLowerCase();
+ const topic=String(p.topic??'inspection/result');
+ const timeoutMs=timeoutOf(p);
+ if(scheme==='mqtts'||scheme==='ssl'||scheme==='tls'){
+  throw new Error('mqtts（TLS）には未対応です。mqtt:// または ws:// / wss:// を使ってください');
+ }
+ if(scheme==='ws'||scheme==='wss'){
+  const mqtt=req('mqtt');if(!mqtt)throw new Error('MQTTライブラリがありません');
+  await new Promise<void>((resolve,reject)=>{
+   const client=mqtt.connect(withScheme,{reconnectPeriod:0,connectTimeout:timeoutMs});
+   let settled=false;
+   const timer=setTimeout(()=>done(new Error(`MQTT接続がタイムアウトしました（${timeoutMs}ms）: ${withScheme}`)),timeoutMs);
+   const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{client.end(true)}catch{/* ignore */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
+   client.on('connect',()=>client.publish(topic,payload,{},(e:any)=>done(e??undefined)));
+   client.on('error',done);
+   client.on('close',()=>done(new Error(`MQTT接続が閉じられました: ${withScheme}`)));
+  });
+  return;
+ }
+ if(scheme!=='mqtt'&&scheme!=='tcp'){
+  throw new Error(`未対応のMQTT URLスキームです: ${scheme}://（mqtt:// / ws:// / wss:// を使ってください）`);
+ }
+ const tcp=req('tcp');if(!tcp)throw new Error('TCPネイティブモジュールがありません');
+ const host=url.hostname;
+ const port=url.port?Number(url.port):1883;
+ if(!host)throw new Error(`MQTT URLにホストがありません: ${rawUrl}`);
+ if(!Number.isInteger(port)||port<1||port>65535)throw new Error(`MQTTポートが不正です: ${url.port}`);
+ const username=url.username?decodeURIComponent(url.username):undefined;
+ const password=url.password?decodeURIComponent(url.password):undefined;
+ const clientId=`hgp-${Math.random().toString(36).slice(2,10)}`;
+ // Build (and thereby validate) the publish packet before connecting.
+ const publishPacket=buildMqttPublish(topic,new TextEncoder().encode(payload));
+ const connectPacket=buildMqttConnect(clientId,username,password);
+ const disconnectPacket=buildMqttDisconnect();
+ await new Promise<void>((resolve,reject)=>{
+  let settled=false;
+  const received:number[]=[];
+  const socket=tcp.createConnection({host,port},()=>{
+   socket.write(Buffer.from(connectPacket),undefined,(e?:Error)=>{if(e)done(e)});
+  });
+  const timer=setTimeout(()=>done(new Error(`MQTT接続がタイムアウトしました（${timeoutMs}ms）: ${host}:${port}`)),timeoutMs);
+  const done=(e?:unknown)=>{if(settled)return;settled=true;clearTimeout(timer);try{socket.destroy()}catch{/* ignore */}if(e)reject(e instanceof Error?e:new Error(String(e)));else resolve()};
+  socket.on('data',(d:any)=>{
+   received.push(...new Uint8Array(d));
+   try{
+    if(parseMqttConnack(new Uint8Array(received))!=='ok')return;
+   }catch(e){done(e);return}
+   const tail=new Uint8Array(publishPacket.length+disconnectPacket.length);
+   tail.set(publishPacket,0);tail.set(disconnectPacket,publishPacket.length);
+   socket.write(Buffer.from(tail),undefined,(e?:Error)=>done(e??undefined));
+  });
+  socket.on('error',done);
+  socket.on('close',()=>done(new Error(`MQTT接続が閉じられました: ${host}:${port}`)));
+ });
+}

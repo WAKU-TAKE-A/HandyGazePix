@@ -92,3 +92,60 @@ export function uniqueJobName(name: string, existing: string[]): string {
     if (!existing.includes(candidate)) return candidate;
   }
 }
+
+// Append imported units to a job, renaming on name collision with the
+// existing units (and within the appended set) and rewriting references
+// to renamed units: structured reference fields and expression
+// identifiers (judgementExpression / switch conditions / repeat until /
+// arithmetic right-hand sides). Used by both the GUI import and the
+// ADB bridge so neither path can create duplicate unit names.
+export function appendUnits<T extends { name: string; units: any[] }>(job: T, appended: any[]): { job: T; units: any[]; renameMap: Map<string, string> } {
+  const existingNames = new Set<string>();
+  const collectNames = (units: any[]) => {
+    for (const u of units ?? []) {
+      existingNames.add(u.name);
+      for (const c of u.cases ?? []) collectNames(c.units);
+      collectNames(u.body ?? []);
+    }
+  };
+  collectNames(job.units);
+  const renameMap = new Map<string, string>();
+  const dedup = (units: any[]): any[] => (units ?? []).map((u) => {
+    let name = u.name;
+    if (existingNames.has(name)) {
+      let n = 2;
+      while (existingNames.has(`${u.name}_${n}`)) n++;
+      name = `${u.name}_${n}`;
+      if (!renameMap.has(u.name)) renameMap.set(u.name, name);
+    }
+    existingNames.add(name);
+    return { ...u, name, body: u.body ? dedup(u.body) : u.body, cases: u.cases?.map((c: any) => ({ ...c, units: dedup(c.units) })) };
+  });
+  const renamed = (ref: unknown) => (typeof ref === 'string' && renameMap.has(ref) ? renameMap.get(ref) : ref);
+  const fixExpr = (expr: unknown): unknown => {
+    if (typeof expr !== 'string' || renameMap.size === 0) return expr;
+    // Rewrite identifier chains outside string literals.
+    return expr.split(/("[^"]*"|'[^']*')/).map((part, i) => {
+      if (i % 2 === 1) return part;
+      return part.replace(/[A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*/g, (id) => renameMap.get(id) ?? id);
+    }).join('');
+  };
+  const fixRefs = (units: any[]): any[] => (units ?? []).map((u) => ({
+    ...u,
+    captureBlockName: renamed(u.captureBlockName),
+    roiBlockName: renamed(u.roiBlockName),
+    maskInput1: renamed(u.maskInput1),
+    maskInput2: renamed(u.maskInput2),
+    targetBlockNames: u.targetBlockNames?.map((n: string) => renamed(n)),
+    judgementExpression: fixExpr(u.judgementExpression),
+    params: u.params ? {
+      ...u.params,
+      ...(typeof u.params.until === 'string' ? { until: fixExpr(u.params.until) } : {}),
+      ...(typeof u.params.expression === 'string' ? { expression: fixExpr(u.params.expression) } : {}),
+    } : u.params,
+    body: u.body ? fixRefs(u.body) : u.body,
+    cases: u.cases?.map((c: any) => ({ ...c, condition: fixExpr(c.condition), units: fixRefs(c.units) })),
+  }));
+  const units = fixRefs(dedup(appended));
+  return { job: { ...job, units: [...job.units, ...units] }, units, renameMap };
+}

@@ -54,6 +54,7 @@
       ],
       "onnxruntime-react-native",
       "./plugins/withOnnxruntimePackage.js",
+      "./plugins/withCleartextTraffic.js",
       "react-native-zip-archive",
       "expo-secure-store"
     ],

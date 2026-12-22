@@ -1,12 +1,18 @@
 import type { Value } from './types';
 type Tok={t:string;v?:string};
-const tokenize=(s:string):Tok[]=>{const out:Tok[]=[];let i=0;while(i<s.length){const c=s[i];if(/\s/.test(c)){i++;continue}const two=s.slice(i,i+2);if(['<=','>=','!=','==','&&','||'].includes(two)){out.push({t:two});i+=2;continue}if('+-*/%(),<>=![]:.'.includes(c)){out.push({t:c});i++;continue}if(c==='"'||c==="'"){let j=i+1;while(j<s.length&&s[j]!==c)j++;out.push({t:'str',v:s.slice(i+1,j)});i=j+1;continue}const m=s.slice(i).match(/^[0-9]+(?:\.[0-9]+)?|^[A-Za-z_\u3040-\u30ff\u3400-\u9fff][\w\u3040-\u30ff\u3400-\u9fff]*(?:\.[A-Za-z_\u3040-\u30ff\u3400-\u9fff][\w\u3040-\u30ff\u3400-\u9fff]*)*/);if(!m)throw new Error(`式を解釈できません: ${s.slice(i)}`);out.push({t:/^[0-9]/.test(m[0])?'num':'id',v:m[0]});i+=m[0].length}return out};
+const tokenize=(s:string):Tok[]=>{const out:Tok[]=[];let i=0;while(i<s.length){const c=s[i];if(/\s/.test(c)){i++;continue}const two=s.slice(i,i+2);if(['<=','>=','!=','==','&&','||'].includes(two)){out.push({t:two});i+=2;continue}if('+-*/%(),<>=![]:.'.includes(c)){out.push({t:c});i++;continue}if(c==='"'||c==="'"){let j=i+1;while(j<s.length&&s[j]!==c)j++;out.push({t:'str',v:s.slice(i+1,j)});i=j+1;continue}const m=s.slice(i).match(/^[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|^[A-Za-z_\u3040-\u30ff\u3400-\u9fff][\w\u3040-\u30ff\u3400-\u9fff]*(?:\.[A-Za-z_\u3040-\u30ff\u3400-\u9fff][\w\u3040-\u30ff\u3400-\u9fff]*)*/);if(!m)throw new Error(`式を解釈できません: ${s.slice(i)}`);out.push({t:/^[0-9]/.test(m[0])?'num':'id',v:m[0]});i+=m[0].length}return out};
 export class ExpressionEvaluator{
- private toks:Tok[]=[];private pos=0;constructor(private resolve:(name:string)=>Value){}
+ private toks:Tok[]=[];private pos=0;constructor(private resolve:(name:string)=>Value,private forceEvaluateAll=false){}
  evaluate(expr:string):Value{this.toks=tokenize(expr);this.pos=0;const v=this.or();if(this.pos<this.toks.length)throw new Error('式の末尾が不正です');return v}
  private peek(){return this.toks[this.pos]} private take(t?:string){const x=this.toks[this.pos];if(t&&x?.t!==t)throw new Error(`${t} が必要です`);this.pos++;return x}
- private or():Value{let v=this.and();while(this.peek()?.t==='||'||this.peek()?.v==='or'){this.take();const r=this.and();v=Boolean(v)||Boolean(r)}return v}
- private and():Value{let v=this.cmp();while(this.peek()?.t==='&&'||this.peek()?.v==='and'){this.take();const r=this.cmp();v=Boolean(v)&&Boolean(r)}return v}
+ // and/or short-circuit: the right operand is not evaluated (its tokens
+ // are skipped) when the left side already decides the result, so
+ // `false and (1/0 > 0)` is false instead of a zero-division error.
+ // forceEvaluateAll (import syntax validation) evaluates both sides so
+ // syntax errors on the skipped side are still reported.
+ private skipOperand(stopAtAnd:boolean){let depth=0;while(this.pos<this.toks.length){const x=this.toks[this.pos];if(depth===0&&(x.t==='||'||x.v==='or'||(stopAtAnd&&(x.t==='&&'||x.v==='and'))||x.t===')'||x.t===']'||x.t===','))return;if(x.t==='('||x.t==='[')depth++;else if(x.t===')'||x.t===']')depth--;this.pos++}}
+ private or():Value{let v=this.and();while(this.peek()?.t==='||'||this.peek()?.v==='or'){this.take();if(Boolean(v)&&!this.forceEvaluateAll){this.skipOperand(false);continue}const r=this.and();v=Boolean(v)||Boolean(r)}return v}
+ private and():Value{let v=this.cmp();while(this.peek()?.t==='&&'||this.peek()?.v==='and'){this.take();if(!Boolean(v)&&!this.forceEvaluateAll){this.skipOperand(true);continue}const r=this.cmp();v=Boolean(v)&&Boolean(r)}return v}
  private cmp():Value{let v=this.add();while(['<','>','<=','>=','==','!=','='].includes(this.peek()?.t??'')){const op=this.take().t;const r=this.add();const one=(a:Value,b:Value)=>op==='<'?Number(a)<Number(b):op==='>'?Number(a)>Number(b):op==='<='?Number(a)<=Number(b):op==='>='?Number(a)>=Number(b):op==='!='?a!==b:a===b;v=Array.isArray(v)?(v.length>0&&v.every((x)=>one(x as Value,r))):one(v,r)}return v}
  private add():Value{let v=this.mul();while(['+','-'].includes(this.peek()?.t??'')){const op=this.take().t;const r=this.mul();v=op==='+'?(typeof v==='string'||typeof r==='string'?String(v)+String(r):Number(v)+Number(r)):Number(v)-Number(r)}return v}
  private mul():Value{let v=this.unary();while(['*','/','%'].includes(this.peek()?.t??'')){const op=this.take().t;const r=Number(this.unary());if((op==='/'||op==='%')&&r===0)throw new Error('ゼロ除算');v=op==='*'?Number(v)*r:op==='/'?Number(v)/r:Number(v)%r}return v}

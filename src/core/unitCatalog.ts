@@ -353,6 +353,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       str('topic', 'トピック（mqtt）', { default: 'inspection/result', effect: 'communication' }),
       en('method', 'HTTPメソッド', ['GET', 'POST', 'PUT', 'DELETE'], { default: 'POST', effect: 'communication' }),
       str('payload', '送信データ', { default: '{}', effect: 'communication' }),
+      int('timeoutMs', 'タイムアウト', { min: 100, max: 60000, default: 5000, unit: 'ms', effect: 'communication' }),
     ],
     outputs: [out('sent', '送信完了', 'boolean'), out('status', 'HTTPステータス', 'integer'), out('ok', 'HTTP成功', 'boolean')],
   },
@@ -368,8 +369,9 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       en('operation', '操作', ['read', 'write'], { default: 'read', effect: 'communication' }),
       int('count', '点数', { min: 1, max: 960, default: 1, effect: 'communication' }),
       int('value', '書込値', { default: 0, effect: 'communication' }),
+      str('values', '書込値一覧（カンマ区切り、複数点書込時）', { default: '', effect: 'communication', description: '例: 100,200,300。指定時は点数と一致させる' }),
     ],
-    outputs: [out('endCode', '終了コード', 'integer'), out('values', '読出値一覧', 'array')],
+    outputs: [out('sent', '送信完了', 'boolean'), out('endCode', '終了コード', 'integer'), out('values', '読出値一覧', 'array')],
   },
 ];
 
