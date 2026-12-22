@@ -357,7 +357,7 @@ function AppInner(){
             if(event.method==='POST'&&event.path==='/stage-folder'){
               const req=JSON.parse(event.body||'{}') as {dirName?:string;files?:{srcPath?:string;name?:string}[];clean?:boolean};
               const safeName=/^[A-Za-z0-9._-]+$/;
-              if(typeof req.dirName!=='string'||!safeName.test(req.dirName)||req.dirName.includes('..')){
+              if(typeof req.dirName!=='string'||!safeName.test(req.dirName)||req.dirName==='.'||req.dirName.includes('..')){
                 reply(400,{ok:false,error:'invalid dirName'});return;
               }
               if(!Array.isArray(req.files)||req.files.some(f=>!f||typeof f.name!=='string'||!safeName.test(f.name)||f.name.includes('..')||typeof f.srcPath!=='string'||!f.srcPath)){
