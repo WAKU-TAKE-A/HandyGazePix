@@ -69,7 +69,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-22.2';
+const JS_BUILD='2026-12-22.3';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -88,6 +88,7 @@ function AppInner(){
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:string[];onPick:(name:string)=>void}>(null);
+  const [jobPicker,setJobPicker]=useState(false);
   const [unitMenu,setUnitMenu]=useState<number|null>(null);
   const [running,setRunning]=useState(false);
   const [runFilter,setRunFilter]=useState<'ALL'|'OK'|'NG'>('ALL');
@@ -110,6 +111,7 @@ function AppInner(){
   const stateRef=useRef({system,jobs,jobId});
   stateRef.current={system,jobs,jobId};
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
+  const addJob=()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${String(jobs.length+1).padStart(3,'0')}`,units:[],finalJudgementExpression:''};setJobs([...jobs,j]);setJobId(j.id)};
   const jobHealth=useMemo(()=>validateJob(job,{system,jobs}),[job,system,jobs]);
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
   const editRoi=(name:string)=>{setTab('roi');const id=system.rois.find(r=>r.name===name)?.id;if(id){setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id))}};
@@ -266,7 +268,7 @@ function AppInner(){
               return;
             }
             if(event.method==='POST'&&event.path==='/run'){
-              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean};
+              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean;simulation?:boolean};
               const target=(req.jobId||req.jobName)?cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName)):cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
               if(!target){reply(404,{ok:false,error:'job not found'});return}
               const forceSaveLog=req.forceSaveLog!==false;
@@ -291,7 +293,7 @@ function AppInner(){
                 loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
                 onUnitLog:async(info)=>{if(session)await saveUnitLog(session,info)},
               });
-              const r=await adbEngine.run(target.id,false,{forceSaveLog});
+              const r=await adbEngine.run(target.id,Boolean(req.simulation),{forceSaveLog});
               if(session)r.logDir=await finalizeRunLog(session,r);
               await saveRun(r);
               const totalMs=Math.max(0,Date.parse(r.finishedAt)-Date.parse(r.startedAt));
@@ -317,6 +319,24 @@ function AppInner(){
                   };
                 }),
               });
+              return;
+            }
+            if(event.method==='POST'&&event.path==='/reset-folder-consumed'){
+              // Folder sources remember consumed files, so re-running a
+              // folder job (e.g. CAP02) needs this reset between runs;
+              // the only UI route is the per-source button in the
+              // sources tab. Scope is deliberately narrow: one named
+              // folder source, or all of them only when all:true is
+              // explicit. This grants nothing beyond what /import
+              // (replace system+jobs) and /run already allow on this
+              // USB-debugging-only, 127.0.0.1 bridge.
+              const req=JSON.parse(event.body||'{}') as {sourceId?:string;sourceName?:string;all?:boolean};
+              const folderSources=cur.system.sources.filter(s=>s.kind==='folder');
+              const targets=req.all?folderSources:folderSources.filter(s=>(req.sourceId&&s.id===req.sourceId)||(req.sourceName&&s.name===req.sourceName));
+              if(!req.all&&!req.sourceId&&!req.sourceName){reply(400,{ok:false,error:'sourceId / sourceName / all:true のいずれかが必要です'});return}
+              if(targets.length===0){reply(404,{ok:false,error:'folder source not found'});return}
+              for(const source of targets)await resetFolderConsumed(source);
+              reply(200,{ok:true,reset:targets.map(s=>({id:s.id,name:s.name}))});
               return;
             }
             reply(404,{ok:false,error:`unknown endpoint: ${event.method} ${event.path}`});
@@ -448,8 +468,9 @@ function AppInner(){
     <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
-        <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
-        <Button title="ジョブ追加" onPress={()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${String(jobs.length+1).padStart(3,'0')}`,units:[],finalJudgementExpression:''};setJobs([...jobs,j]);setJobId(j.id)}}/></View>
+        <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
+        <Text style={styles.cardTitle}>{job.name}</Text>
+        <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
         <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
         <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
         <Text style={styles.label}>ジョブの正常性</Text>
@@ -648,6 +669,7 @@ function AppInner(){
       </>}
     </View></Modal>
     <Modal visible={previewUri!==null} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
+    <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertAt!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const t=unitTemplates.find(x=>x.label===label);if(!t)return;const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}} onCancel={()=>setInsertAt(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:`${unit.name} コピー`});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
