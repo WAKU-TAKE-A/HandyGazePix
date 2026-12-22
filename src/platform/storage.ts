@@ -90,6 +90,17 @@ export async function writeTextFile(name: string, content: string) {
 /** Let the user pick a folder (SAF) and write the file there so it is
  * visible outside the app-private directory. Returns the SAF uri, or
  * null when the user cancels. */
+/** Folder selection dialog (Android SAF). Returns the granted directory
+ * URI, or null when the user cancels / SAF is unavailable. */
+export async function pickDirectoryUri(): Promise<string | null> {
+  const saf = fs().StorageAccessFramework;
+  if (!saf?.requestDirectoryPermissionsAsync) return null;
+  const perm = await saf.requestDirectoryPermissionsAsync();
+  if (!perm.granted) return null;
+  logDebug('info', 'storage', 'pick_directory', { uri: perm.directoryUri });
+  return perm.directoryUri;
+}
+
 export async function exportTextFile(name: string, content: string, mimeType = 'text/plain'): Promise<string | null> {
   const saf = fs().StorageAccessFramework;
   if (!saf?.requestDirectoryPermissionsAsync) return null;
@@ -130,12 +141,28 @@ export async function runStats(jobId: string) {
   for (const r of rows) by[r.judgement] = r.n;
   return { total: Object.values(by).reduce((a, b) => a + b, 0), ok: by.OK ?? 0, ng: by.NG ?? 0, busy: by.BUSY ?? 0 };
 }
+// Card display must not carry full output arrays: a blob run with thousands
+// of components stores thousands of areas/RetRoi descriptors per unit, and
+// parsing/rendering 10 such runs froze the log tab (2026-12-22). Full data
+// stays in the DB for CSV export (allRunsForJob).
+function summarizeForCard(run: RunResult): RunResult {
+  const trim = (v: any): any => {
+    if (Array.isArray(v)) return v.length > 20 ? [...v.slice(0, 20).map(trim), `…他${v.length - 20}件`] : v.map(trim);
+    if (v && typeof v === 'object') {
+      const out: any = {};
+      for (const [k, x] of Object.entries(v)) out[k] = trim(x);
+      return out;
+    }
+    return v;
+  };
+  return { ...run, units: run.units.map(u => ({ ...u, outputs: trim(u.outputs) })) };
+}
 export async function latestRuns(jobId: string, filter: 'ALL'|'OK'|'NG', limit = 10): Promise<RunResult[]> {
   const d = await db();
   const rows = filter === 'ALL'
     ? await d.getAllAsync('SELECT json FROM runs WHERE job_id=? ORDER BY started_at DESC LIMIT ?', jobId, limit)
     : await d.getAllAsync('SELECT json FROM runs WHERE job_id=? AND judgement=? ORDER BY started_at DESC LIMIT ?', jobId, filter, limit);
-  return rows.map((r: any) => JSON.parse(r.json));
+  return rows.map((r: any) => summarizeForCard(JSON.parse(r.json)));
 }
 export async function allRunsForJob(jobId: string): Promise<RunResult[]> {
   const d = await db();

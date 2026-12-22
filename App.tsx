@@ -19,7 +19,7 @@ import { SelectionPicker } from './src/ui/SelectionPicker';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, saveRegionFile, saveRegionFiles, loadRegionFile } from './src/platform/storage';
+import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
 import { saveCredential } from './src/platform/credentials';
@@ -69,7 +69,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-21.1';
+const JS_BUILD='2026-12-22.2';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -143,8 +143,10 @@ function AppInner(){
   const updateJob=(next:Job)=>setJobs(prev=>prev.map(j=>j.id===next.id?next:j));
   const updateUnits=(units:FlowUnit[])=>updateJob({...job,units});
   const capture=async(captureUnitId:string,unit?:FlowUnit):Promise<FrameRef>=>{
-    const cap=system.captureUnits.find(c=>c.name===unit?.captureUnitName||c.id===captureUnitId)??system.captureUnits[0];
-    const source=system.sources.find(s=>s.id===cap.sourceId||s.name===cap.sourceName)??system.sources[0];
+    const cap=system.captureUnits.find(c=>c.name===unit?.captureUnitName||c.id===captureUnitId);
+    if(!cap)throw new Error(`撮像条件が見つかりません: ${unit?.captureUnitName??captureUnitId}`);
+    const source=system.sources.find(s=>s.id===cap.sourceId||s.name===cap.sourceName);
+    if(!source)throw new Error(`画像ソースが見つかりません: ${cap.sourceName??cap.sourceId}`);
     logDebug('info','camera','capture_start',{source:source.name,kind:source.kind,focusMode:cap.focusMode});
     if(source.kind==='axis-vapix'||source.kind==='onvif'||source.kind==='image-file'||source.kind==='folder'){
       const frame=await captureFromSource(source);
@@ -161,6 +163,7 @@ function AppInner(){
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
     throw new Error(`撮像できませんでした（${source.name} / ${source.kind}）。実行タブでカメラが表示されているか確認してください`);
   };
+  const captureRef=useRef(capture);captureRef.current=capture;
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture,
     wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
@@ -264,7 +267,7 @@ function AppInner(){
             }
             if(event.method==='POST'&&event.path==='/run'){
               const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean};
-              const target=cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName))??cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
+              const target=(req.jobId||req.jobName)?cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName)):cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
               if(!target){reply(404,{ok:false,error:'job not found'});return}
               const forceSaveLog=req.forceSaveLog!==false;
               const session=forceSaveLog||hasSaveLogUnit(target.units)?await createRunLogSession(target.name,cur.system.runLog):null;
@@ -277,8 +280,10 @@ function AppInner(){
                     copyFile(req.imagePath,cacheDest);
                     return captureFromSource({id:'adb-image',name:'adb-image',kind:'image-file',uri:cacheDest,capabilities:[]});
                   }
-                  return capture(captureUnitId,unit);
+                  return captureRef.current(captureUnitId,unit);
                 },
+                wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
+                communicate:(unit)=>communicate(unit),
                 inspectNative,
                 saveRegion:saveRegionFile,
                 saveRegions:saveRegionFiles,
@@ -445,7 +450,7 @@ function AppInner(){
       {tab==='jobs'&&<>
         <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{jobs.map(j=><Pressable key={j.id} onPress={()=>setJobId(j.id)} style={[styles.chip,j.id===job.id&&styles.chipActive]}><Text>{j.name}</Text></Pressable>)}
         <Button title="ジョブ追加" onPress={()=>{const j={...defaultJob(),id:uid('job'),name:`ジョブ${String(jobs.length+1).padStart(3,'0')}`,units:[],finalJudgementExpression:''};setJobs([...jobs,j]);setJobId(j.id)}}/></View>
-        <Button title="ジョブ削除" onPress={()=>{if(jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}const rest=jobs.filter(j=>j.id!==job.id);void clearRuns(job.id);setJobs(rest);setJobId(rest[0].id)}}/><Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
+        <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
         <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
         <Text style={styles.label}>ジョブの正常性</Text>
         {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
@@ -459,17 +464,19 @@ function AppInner(){
             <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text style={[styles.cardTitle,{flex:1}]}>{index+1}. {unit.name}</Text><Button title="↑" disabled={index===0} onPress={()=>moveUnit(index,-1)}/><Button title="↓" disabled={index>=job.units.length-1} onPress={()=>moveUnit(index,1)}/></View><Text>{unit.kind}{unit.inspectionType?` / ${unit.inspectionType}`:''}</Text>
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
-          {selectedUnit===unit.id&&<View style={styles.detail}><Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
+          {selectedUnit===unit.id&&<View style={styles.detail}>
             <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
                 const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,roiBlockName:u.roiBlockName===old?next.name:u.roiBlockName,maskInput1:u.maskInput1===old?next.name:u.maskInput1,maskInput2:u.maskInput2===old?next.name:u.maskInput2,maskBlockNames:u.maskBlockNames?.map(n=>n===old?next.name:n),targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
+            <Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
           </View>}
           <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>
         </View>)}
         <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
+        <Button title="ジョブ削除" onPress={()=>{if(jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}const rest=jobs.filter(j=>j.id!==job.id);void clearRuns(job.id);setJobs(rest);setJobId(rest[0].id)}}/>
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
@@ -495,18 +502,21 @@ function AppInner(){
           </>}
           {source.kind==='image-file'&&<>
             <Text style={styles.label}>画像ファイルURI</Text>
+            <Button title="ファイルを選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const r=await DocumentPicker.getDocumentAsync({type:'image/*',copyToCacheDirectory:true});if(!r.canceled&&r.assets?.[0]?.uri){const uri=r.assets[0].uri;setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}}catch(e){Alert.alert('ファイル選択',String(e))}}}/>
             <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
           </>}
           {source.kind==='folder'&&<>
             <Text style={styles.label}>フォルダURI</Text>
+            <Button title="フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
             <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
             <Text style={styles.label}>読み込み順序</Text>
             <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{([['name','ファイル名順'],['modified','更新時刻順']] as const).map(([v,label])=><Pressable key={v} style={[styles.chip,(source.folderOrder??'name')===v&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,folderOrder:v}:s)})}><Text>{label}</Text></Pressable>)}</View>
             <Text style={styles.label}>対象拡張子（カンマ区切り）</Text>
             <TextInput style={styles.input} autoCapitalize="none" autoCorrect={false} defaultValue={(source.fileExtensions??['jpg','jpeg','png','bmp']).join(',')} onEndEditing={e=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,fileExtensions:e.nativeEvent.text.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)}:s)})}/>
             <Text style={styles.label}>読み込み後移動フォルダーURI（空なら移動しない）</Text>
+            <Button title="移動先フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
             <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.moveAfterReadUri??''} onChangeText={moveAfterReadUri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri}:s)})}/>
-            <Button title="消費済みをリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','消費済み記録をリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
+            <Button title="処理済みリストのリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','処理済みリストをリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
           </>}
           {source.kind==='usb-uvc'&&<Text>USB UVCカメラを接続し、実行タブで撮像します（撮像のみ）。外部カメラが見つからない場合はその旨表示されます。</Text>}
           <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/></>}

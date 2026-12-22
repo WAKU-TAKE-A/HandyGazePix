@@ -400,7 +400,7 @@ async function captureFolder(source: CaptureSource, opts?: CaptureOptions): Prom
   const entry = cursor.next(entries);
   if (!entry) {
     throw new Error(
-      `「${source.name}」のフォルダの画像は全て読み込み済みです（${entries.length}件）。消費済み記録をリセットするか、新しい画像を追加してください`,
+      `「${source.name}」のフォルダの画像は全て読み込み済みです（${entries.length}件）。処理済みリストをリセットするか、新しい画像を追加してください`,
     );
   }
   let size: { width: number; height: number };
