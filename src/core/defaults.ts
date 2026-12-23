@@ -12,6 +12,46 @@ export const defaultJob=():Job=>({id:'job-demo',name:'デモ検査ジョブ',ver
  {id:'u-wait',name:'確認待ち001',kind:'wait',params:{message:'ステップ2: 対象を確認してください',timeoutSeconds:0,timeoutAction:'ng-next'}}
 ]});
 
+/** New job that runs as-is: back camera capture + full-frame gray
+ * inspection. Missing system definitions are added (phone-back source,
+ * a capture condition for it, full-frame ROI "roi_all"); existing ones
+ * are reused and never overwritten. The gray judgement spans the whole
+ * 0..255 mean range, so the job judgement is OK for any captured image.
+ * Inputs are not mutated. */
+export function createRunnableJob(system:SystemDef,jobs:Job[]):{system:SystemDef;job:Job}{
+  const freeName=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;return `${base}${String(n).padStart(3,'0')}`};
+  const sources=[...(system.sources??[])];
+  const captureUnits=[...(system.captureUnits??[])];
+  const rois=[...(system.rois??[])];
+  let back=sources.find(s=>s.kind==='phone-back');
+  if(!back){
+    const taken=new Set(sources.map(s=>s.name));
+    back={id:uid('src'),name:taken.has('スマホ背面カメラ')?freeName('画像ソース',taken):'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']};
+    sources.push(back);
+  }
+  let cap=captureUnits.find(c=>c.sourceId===back!.id||c.sourceName===back!.name);
+  if(!cap){
+    cap={id:uid('cap'),name:freeName('撮像条件',new Set(captureUnits.map(c=>c.name))),sourceId:back.id,sourceName:back.name,focusMode:'center'};
+    captureUnits.push(cap);
+  }
+  if(!rois.some(r=>r.name==='roi_all')){
+    rois.push({id:uid('roi'),name:'roi_all',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'});
+  }
+  const job:Job={
+    id:uid('job'),
+    name:freeName('ジョブ',new Set(jobs.map(j=>j.name))),
+    version:1,
+    imageSave:'NG',
+    finalJudgementExpression:'濃淡ブロック001.判定 = OK',
+    variables:[],
+    units:[
+      {id:uid('u'),name:'撮像ブロック001',kind:'capture',captureUnitId:cap.id,captureUnitName:cap.name},
+      {id:uid('u'),name:'濃淡ブロック001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像ブロック001',roiRefs:['roi_all'],params:{},judgement:[{output:'mean',min:0,max:255}]},
+    ],
+  };
+  return{system:{...system,sources,captureUnits,rois},job};
+}
+
 /** Inline job preprocess steps -> system preprocess definition (reference).
  * Recursive: switch cases and repeat bodies included, so no step stays
  * hidden inside a block (editing lives only in the preprocess tab). */
