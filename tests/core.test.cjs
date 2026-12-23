@@ -558,6 +558,12 @@ test('preprocess ROI: applies only inside ROI (simulation + engine)',async()=>{
   const roi={id:'r',name:'ROI001',shape:'rect',x:1,y:0,width:2,height:1,maskMode:'inside'};
   const out=applyPreprocessGroups(im,[{steps:[{id:'s',type:'invert',params:{}}],rois:[roi]}]);
   assert.deepEqual([out.data[0],out.data[4],out.data[8],out.data[12]],[10,235,225,40]);
+  // domain semantics: ROI = domain restriction, outside is invalid
+  const {regionStats:domainStats}=require('../.test-build/region.js');
+  assert.equal(domainStats(out.domain).area,2);
+  assert.equal(out.channels,3); // invert keeps color
+  assert.equal(measureBasic(out).count,2);
+  assert.equal(measureBasic(out).mean,(235+225)/2);
   const full=applyPreprocessGroups(im,[{steps:[{id:'s',type:'invert',params:{}}]}]);
   assert.deepEqual([full.data[0],full.data[12]],[245,215]);
   // engine: preprocess block with roiRefs inverts only inside ROI001;
@@ -578,10 +584,15 @@ test('preprocess ROI: applies only inside ROI (simulation + engine)',async()=>{
   assert.equal(pre.outputs.roiCount,1);
   assert.deepEqual(pre.outputs.roiNames,['ROI001']);
   const gray=r.units.find(u=>u.unitName==='濃淡検査001');
-  // half inverted / half original: mean stays near the uninverted mean,
-  // unlike full-frame invert which would flip it to ~255-mean
-  const base=measureBasic(demoRaster()).mean;
-  assert.ok(Math.abs(gray.outputs.mean-base)<40,'ROI-limited invert mean='+gray.outputs.mean+' base='+base);
+  // Domain semantics (2026-12-23): the preprocess ROI restricts the
+  // domain, so the full-frame measurement ROI sees only the inverted
+  // left half; the unprocessed right half is invalid and is not
+  // averaged in (previously this asserted the mixed mean).
+  const leftMean=measureBasic(demoRaster(),{id:'l',name:'L',shape:'rect',x:0,y:0,width:160,height:240,maskMode:'inside'}).mean;
+  assert.equal(gray.outputs.count,160*240);
+  assert.ok(Math.abs(gray.outputs.mean-(255-leftMean))<1e-9,'domain invert mean='+gray.outputs.mean+' expected='+(255-leftMean));
+  assert.equal(pre.outputs.domainArea,160*240);
+  assert.equal(pre.outputs.channels,3);
   // validator: roiRefs on capture / non-image blocks is an error; inspection ROI required
   const bad=defaultJob(); bad.units[0].roiRefs=['ROI001'];
   assert.ok(validateJob(bad,{system:defaultSystem(),jobs:[bad]}).errors.some(e=>e.message.includes('ROI設定')));
@@ -1018,4 +1029,295 @@ test('migrateInlineRois preserves duplicate roiRefs so validatePackage rejects I
   assert.deepEqual(m.jobs[0].units[1].roiRefs,['ROI左半分','ROI左半分']);
   const v=validatePackage({format:'handygazepix',schemaVersion:2,kind:'job',payload:m.jobs[0]},{system:m.system,jobs:m.jobs});
   assert.ok(v.errors.some(e=>/重複/.test(e.message)),JSON.stringify(v.errors));
+});
+test('createRunnableJob from empty system validates and runs OK',async()=>{
+  const {createRunnableJob}=require('../.test-build/defaults.js');
+  const empty={version:2,sources:[],captureUnits:[],rois:[],preprocessDefs:[],masterImages:[],variables:[]};
+  const {system,job}=createRunnableJob(empty,[]);
+  assert.equal(system.sources.length,1);
+  assert.equal(system.sources[0].kind,'phone-back');
+  assert.equal(system.captureUnits.length,1);
+  assert.equal(system.captureUnits[0].sourceId,system.sources[0].id);
+  assert.deepEqual(system.rois.map(r=>r.name),['roi_all']);
+  assert.equal(system.rois[0].anchor,'full');
+  assert.equal(job.name,'ジョブ001');
+  assert.deepEqual(job.units.map(u=>u.name),['撮像ブロック001','濃淡ブロック001']);
+  assert.equal(job.units[0].captureUnitName,system.captureUnits[0].name);
+  assert.equal(job.units[1].captureBlockName,'撮像ブロック001');
+  assert.deepEqual(job.units[1].roiRefs,['roi_all']);
+  const v=validateJob(job,{system,jobs:[job]});
+  assert.deepEqual(v.errors,[],JSON.stringify(v.errors));
+  assert.deepEqual(v.needsReassign,[],JSON.stringify(v.needsReassign));
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>({id:'f',sourceId:system.sources[0].id,width:320,height:240,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster:demoRaster()})});
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units));
+});
+test('createRunnableJob reuses existing definitions and free job number',()=>{
+  const {createRunnableJob}=require('../.test-build/defaults.js');
+  const system=defSys();
+  system.rois.push({id:'roi-all',name:'roi_all',shape:'circle',x:10,y:10,width:50,height:50,maskMode:'inside'});
+  const jobs=[{...defJob(),id:'j1',name:'ジョブ001'},{...defJob(),id:'j2',name:'ジョブ003'}];
+  const out=createRunnableJob(system,jobs);
+  assert.equal(out.system.sources.length,system.sources.length);
+  assert.equal(out.system.captureUnits.length,system.captureUnits.length);
+  assert.equal(out.system.rois.length,system.rois.length);
+  assert.equal(out.system.rois.find(r=>r.name==='roi_all').shape,'circle');
+  assert.equal(out.job.name,'ジョブ002');
+  assert.equal(out.job.units[0].captureUnitName,'撮像条件001');
+  const v=validateJob(out.job,{system:out.system,jobs:[...jobs,out.job]});
+  assert.deepEqual(v.errors,[],JSON.stringify(v.errors));
+  assert.deepEqual(v.needsReassign,[],JSON.stringify(v.needsReassign));
+});
+
+// ---------------------------------------------------------------------
+// Domain-carrying images (2026-12-23): preprocess ROI = domain
+// restriction, outside is invalid; measurement over domain ∩ ROI only;
+// grayscale stays 1-channel and color never comes back.
+const {domainFromGroups,channelsFromSteps,channelsFromGroups,effectiveRegion,assertColorInput}=require('../.test-build/domain.js');
+const {applyPreprocessGroups:applyGroups,extractRegions:extractR,extractAreaRegion:extractA,geometrySim:geoSim,profile:profileFn}=require('../.test-build/image.js');
+const grayRaster=(rows)=>{ // rows of gray values -> replicated RGB raster
+  const h=rows.length,w=rows[0].length,data=new Uint8ClampedArray(w*h*4);
+  rows.forEach((row,y)=>row.forEach((v,x)=>{const i=(y*w+x)*4;data[i]=data[i+1]=data[i+2]=v;data[i+3]=255}));
+  return{width:w,height:h,data};
+};
+const rectRoi=(name,x,y,width,height)=>({id:name,name,shape:'rect',x,y,width,height,maskMode:'inside'});
+const step=(type,params={})=>({id:'s-'+type,type,params});
+
+test('domain: pure functions (narrowing, disabled steps, channels)',()=>{
+  const roiL=rectRoi('L',0,0,2,1),roiR=rectRoi('R',2,0,2,1);
+  // no ROI group / disabled-only group: unrestricted (undefined)
+  assert.equal(domainFromGroups([{steps:[step('invert')]}],4,1),undefined);
+  assert.equal(domainFromGroups([{steps:[{...step('invert'),enabled:false}],rois:[roiL]}],4,1),undefined);
+  // intersection narrows monotonically; later wider ROI never revives
+  const d=domainFromGroups([
+    {steps:[step('invert')],rois:[rectRoi('A',1,0,3,1)]},
+    {steps:[step('invert')],rois:[rectRoi('B',2,0,2,1)]},
+  ],4,1);
+  assert.equal(regionStats(d).area,2); // x=2,3
+  const empty=domainFromGroups([
+    {steps:[step('invert')],rois:[roiL]},
+    {steps:[step('invert')],rois:[roiR]},
+  ],4,1);
+  assert.equal(regionStats(empty).area,0);
+  // effective region: roi ∩ domain; no roi = domain; neither = full
+  assert.equal(regionStats(effectiveRegion(rectRoi('M',1,0,3,1),d,4,1)).area,2);
+  assert.equal(regionStats(effectiveRegion(undefined,d,4,1)).area,2);
+  assert.equal(regionStats(effectiveRegion(undefined,undefined,4,1)).area,4);
+  // channels: gray-making steps -> 1, never back
+  assert.equal(channelsFromSteps([step('blur'),step('invert')]),3);
+  assert.equal(channelsFromSteps([step('grayscale')]),1);
+  assert.equal(channelsFromSteps([step('threshold')]),1);
+  assert.equal(channelsFromSteps([{...step('grayscale'),enabled:false}]),3);
+  assert.equal(channelsFromGroups([{steps:[step('edge')]},{steps:[step('blur')]}]),1);
+  assert.equal(channelsFromSteps([step('blur')],1),1);
+  assert.throws(()=>assertColorInput(1,'色抽出'),/色抽出にはカラー画像が必要です（グレースケール入力）/);
+  assert.doesNotThrow(()=>assertColorInput(3,'色抽出'));
+});
+
+test('domain: rect ROI grayscale, larger measurement ROI not pulled by outside',()=>{
+  // x0 black, x3 white outside; inside colored pixels mean 30 and 20
+  const im={width:4,height:1,data:new Uint8ClampedArray([
+    0,0,0,255, 90,0,0,255, 0,60,0,255, 255,255,255,255])};
+  const out=applyGroups(im,[{steps:[step('grayscale',{method:'mean'})],rois:[rectRoi('P',1,0,2,1)]}]);
+  assert.equal(out.channels,1);
+  assert.equal(regionStats(out.domain).area,2);
+  const m=measureBasic(out); // full-frame measurement
+  assert.equal(m.count,2);
+  assert.equal(m.mean,25);
+  assert.equal(m.min,20); // not the black outside
+  assert.equal(m.max,30); // not the white outside
+  assert.equal(m.meanR,25); // 1ch: meanR/meanG/meanB = mean, not (90+0)/2
+  assert.equal(m.meanG,25);
+  assert.equal(m.meanB,25);
+  // measurement ROI larger than domain, offset to include outside white
+  const m2=measureBasic(out,rectRoi('M',1,0,3,1));
+  assert.equal(m2.count,2);
+  assert.equal(m2.mean,25);
+});
+
+test('domain: partial overlap measures the intersection only',()=>{
+  const im=grayRaster([[10,20,30,40,50,60]]);
+  const out=applyGroups(im,[{steps:[step('invert')],rois:[rectRoi('P',1,0,3,1)]}]);
+  // domain x=1..3, values 235,225,215; measurement x=3..5 -> only x=3
+  const m=measureBasic(out,rectRoi('M',3,0,3,1));
+  assert.equal(m.count,1);
+  assert.equal(m.mean,215);
+  assert.equal(m.min,215);
+  assert.equal(m.max,215);
+});
+
+test('domain: non-rect (circle) ROI',()=>{
+  const rows=Array.from({length:5},()=>Array(5).fill(255));
+  rows[2][2]=rows[2][3]=rows[3][2]=rows[3][3]=80;
+  const im=grayRaster(rows);
+  const circle={id:'c',name:'円',shape:'circle',x:1,y:1,width:3,height:3,maskMode:'inside'};
+  const out=applyGroups(im,[{steps:[step('grayscale',{method:'mean'})],rois:[circle]}]);
+  // circle (centre 2.5,2.5, r 1.5) covers exactly the 2x2 block of 80s
+  assert.equal(regionStats(out.domain).area,4);
+  const m=measureBasic(out);
+  assert.equal(m.count,4);
+  assert.equal(m.mean,80);
+  assert.equal(m.min,80);
+  assert.equal(m.max,80); // white bbox corners / outside never counted
+});
+
+test('domain: multiple groups narrow by intersection, no revival',()=>{
+  const im=grayRaster([[10,20,30,40,50,60]]);
+  const out=applyGroups(im,[
+    {steps:[step('invert')],rois:[rectRoi('P1',1,0,4,1)]}, // domain x=1..4
+    {steps:[step('invert')],rois:[rectRoi('P2',3,0,3,1)]}, // wider right, domain x=3..4
+  ]);
+  assert.equal(regionStats(out.domain).area,2);
+  const m=measureBasic(out);
+  assert.equal(m.count,2); // x=5 (60) stays invalid despite P2 covering it
+  assert.equal(m.mean,45); // x=3,4 inverted twice: 40,50
+  assert.equal(m.min,40);
+  assert.equal(m.max,50);
+});
+
+test('domain: auto-threshold histogram sees domain pixels only',()=>{
+  // domain x=4,5 values 90,110; outside extremes would pull Otsu to 0
+  const im=grayRaster([[0,0,0,0,90,110,255,255,255,255]]);
+  const out=applyGroups(im,[
+    {steps:[step('invert'),step('invert')],rois:[rectRoi('P',4,0,2,1)]}, // identity, sets domain
+    {steps:[step('auto-threshold',{method:'OTSU',type:'THRESH_BINARY',maxval:255})]},
+  ]);
+  assert.equal(out.channels,1);
+  assert.equal(out.data[4*4],0);   // 90 <= otsu([90,110])=90
+  assert.equal(out.data[5*4],255); // 110 > 90
+  const m=measureBasic(out);
+  assert.equal(m.count,2);
+  assert.equal(m.mean,127.5);
+});
+
+test('domain: blob/area/profile/geometry ignore outside foreground',()=>{
+  const im=grayRaster([[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0]]); // all dark
+  const out=applyGroups(im,[{steps:[step('grayscale',{method:'mean'})],rois:[rectRoi('P',0,0,2,3)]}]);
+  const blobsFound=extractR(out,{threshold:128,invert:true,minArea:1});
+  assert.equal(blobsFound.length,1);
+  assert.equal(blobsFound[0].area,6); // 2x3 domain only, not 18
+  assert.equal(blobsFound[0].x,0);
+  assert.equal(blobsFound[0].width,2);
+  const {region}=extractA(out,{threshold:128,invert:true,minArea:1});
+  assert.equal(regionStats(region).area,6);
+  const prof=profileFn(out,undefined,'x');
+  assert.deepEqual(prof.points.map(p=>p.pos),[0,1]); // no points outside domain
+  const geo=geoSim({name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'fixed',threshold:128,foreground:'dark',minArea:1}},out);
+  assert.equal(geo.count,1);
+  assert.equal(geo.width,2);
+  assert.equal(geo.height,3);
+});
+
+test('domain: 1ch input rejects color-dependent steps with reason',()=>{
+  const im={width:2,height:1,data:new Uint8ClampedArray([200,30,30,255, 30,30,200,255])};
+  const gray=[step('grayscale',{method:'mean'})];
+  assert.throws(()=>applyPreprocess(im,[...gray,step('color-extract',{hue:0})]),/色抽出（color-extract）にはカラー画像が必要です/);
+  assert.throws(()=>applyPreprocess(im,[...gray,step('channel-extract',{channel:'R'})]),/チャンネル抽出（channel-extract: R）にはカラー画像が必要です/);
+  assert.throws(()=>applyPreprocess(im,[...gray,step('grayscale',{method:'R'})]),/グレースケール化（grayscale method=R）にはカラー画像が必要です/);
+  assert.throws(()=>applyPreprocess(im,[...gray,step('grayscale',{method:'H'})]),/カラー画像が必要です/);
+  assert.throws(()=>applyPreprocess(im,[...gray,step('grayscale',{method:'R-G'})]),/カラー画像が必要です/);
+  // grayscale mean on 1ch stays allowed; R extraction on color works
+  assert.equal(applyPreprocess(im,[...gray,step('grayscale',{method:'mean'})]).channels,1);
+  assert.equal(applyPreprocess(im,[step('grayscale',{method:'R'})]).data[0],200);
+  // same through groups (ROI group after a full-frame grayscale group)
+  assert.throws(()=>applyGroups(im,[{steps:gray},{steps:[step('color-extract',{hue:0})],rois:[rectRoi('P',0,0,1,1)]}]),/カラー画像が必要です/);
+});
+
+test('domain: engine empty intersection and area-color are reasoned NG',async()=>{
+  const mkEngine=(inspectionType,preSteps,preRoi,measRoi)=>{
+    const system=defSys();
+    system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:preSteps}];
+    system.rois=[preRoi,measRoi];
+    const job={id:'j',name:'ドメインジョブ',version:1,imageSave:'NG',finalJudgementExpression:'検査001.ok',variables:[],units:[
+      {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+      {id:'p',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocessRefName:'前処理定義001',roiRefs:[preRoi.name],judgement:[]},
+      {id:'i',name:'検査001',kind:'inspection',inspectionType,captureBlockName:'前処理001',roiRefs:[measRoi.name],params:{},judgement:[]},
+    ]};
+    return{system,job,engine:new ExecutionEngine(system,[job],{
+      capture:async()=>({id:'f',sourceId:'src',width:4,height:1,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
+        raster:grayRaster([[0,100,200,255]])}),
+    })};
+  };
+  // measurement ROI entirely outside the domain: reasoned NG
+  {
+    const {job,engine}=mkEngine('gray',[step('grayscale',{method:'mean'})],rectRoi('左',0,0,2,1),rectRoi('右',2,0,2,1));
+    const r=await engine.run(job.id,true);
+    const pre=r.units.find(u=>u.unitName==='前処理001');
+    assert.equal(pre.outputs.domainArea,2);
+    assert.equal(pre.outputs.channels,1);
+    const ins=r.units.find(u=>u.unitName==='検査001');
+    assert.equal(ins.judgement,'NG');
+    assert.match(ins.error,/計測ROI「右」とドメイン（前処理ROI）の交差が空です/);
+    assert.equal(r.judgement,'NG');
+  }
+  // overlapping measurement: only the intersection is measured
+  {
+    const {job,engine}=mkEngine('gray',[step('grayscale',{method:'mean'})],rectRoi('左',0,0,2,1),rectRoi('全体',0,0,4,1));
+    const r=await engine.run(job.id,true);
+    const ins=r.units.find(u=>u.unitName==='検査001');
+    assert.equal(ins.judgement,'OK',ins.error);
+    assert.equal(ins.outputs.count,2);
+    assert.equal(ins.outputs.mean,50); // (0+100)/2, white 255 outside ignored
+    assert.equal(ins.outputs.max,100);
+    assert.equal(ins.outputs.meanR,50);
+  }
+  // area-color after grayscale: reasoned NG on the engine path
+  {
+    const {job,engine}=mkEngine('area-color',[step('grayscale',{method:'mean'})],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
+    const r=await engine.run(job.id,true);
+    const ins=r.units.find(u=>u.unitName==='検査001');
+    assert.equal(ins.judgement,'NG');
+    assert.match(ins.error,/エリア＋色検査（area-color）にはカラー画像が必要です（グレースケール入力）/);
+  }
+  // area-color on color input still works
+  {
+    const {job,engine}=mkEngine('area-color',[step('invert')],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
+    const r=await engine.run(job.id,true);
+    const ins=r.units.find(u=>u.unitName==='検査001');
+    assert.equal(ins.judgement,'OK',ins.error);
+    assert.equal(ins.outputs.count,4);
+  }
+  // the inspection block's own legacy preprocess grayscale also counts
+  {
+    const system=defSys();
+    system.rois=[rectRoi('全体',0,0,4,1)];
+    const job={id:'j',name:'旧形式ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'検査001.ok',variables:[],units:[
+      {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+      {id:'i',name:'検査001',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['全体'],
+       preprocess:[step('grayscale',{method:'mean'})],params:{},judgement:[]},
+    ]};
+    const engine=new ExecutionEngine(system,[job],{
+      capture:async()=>({id:'f',sourceId:'src',width:4,height:1,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
+        raster:grayRaster([[0,100,200,255]])}),
+    });
+    const r=await engine.run(job.id,true);
+    const ins=r.units.find(u=>u.unitName==='検査001');
+    assert.equal(ins.judgement,'NG');
+    assert.match(ins.error,/カラー画像が必要です/);
+  }
+});
+
+test('domain: median ksize>5 grayscales in both paths; overlapping ROIs use group-input snapshot',()=>{
+  const {applyPreprocess:ap,applyPreprocessGroups:apg,measureBasic:mb}=require('../.test-build/image.js');
+  const {channelsFromSteps}=require('../.test-build/domain.js');
+  const mk=(w,h,fn)=>{const data=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;const[r,g,b]=fn(x,y);data[i]=r;data[i+1]=g;data[i+2]=b;data[i+3]=255}return{width:w,height:h,data}};
+  // median k=7 (>5): 1-channel, channels tracked; k=3 stays color
+  const im=mk(9,9,(x,y)=>x===4&&y===4?[255,0,0]:[90,90,90]);
+  const big=ap(im,[{id:'m',type:'median',params:{ksize:7}}]);
+  assert.equal(big.channels,1);
+  assert.equal(channelsFromSteps([{id:'m',type:'median',params:{ksize:7}}]),1);
+  assert.equal(channelsFromSteps([{id:'m',type:'median',params:{ksize:3}}]),3);
+  const small=ap(im,[{id:'m',type:'median',params:{ksize:3}}]);
+  assert.equal(small.channels,3);
+  // overlapping ROIs, grayscale step: second ROI must see original color
+  // (snapshot), not the first ROI's gray. ROI A x=0..3, ROI B x=2..5 on a
+  // red field: grayscale mean = 85 everywhere in union; count = 5*2.
+  const red=mk(6,2,()=>[255,0,0]);
+  const roiA={id:'a',name:'A',shape:'rect',x:0,y:0,width:3,height:2,maskMode:'inside'};
+  const roiB={id:'b',name:'B',shape:'rect',x:2,y:0,width:3,height:2,maskMode:'inside'};
+  const out=apg(red,[{steps:[{id:'g',type:'grayscale',params:{method:'R'}}],rois:[roiA,roiB]}]);
+  const m=mb(out);
+  assert.equal(m.count,10);
+  assert.equal(m.mean,255); // R extraction from original red in both ROIs
+  assert.equal(out.channels,1);
 });

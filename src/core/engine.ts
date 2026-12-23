@@ -1,6 +1,7 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
 import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, geometrySim, measureBasic, profile } from './image';
+import { assertColorInput, channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
@@ -72,12 +73,20 @@ export class ExecutionEngine{
   // the final judgement expression is not applied on top of it. Without
   // job-end, a blank final expression means always NG (decided spec).
   if(!endedByJobEnd){if(!job.finalJudgementExpression?.trim())judgement='NG';else try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG'}catch{judgement='NG'}}
-  return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined})),simulation}}
+  return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined,domain:undefined})),simulation}}
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
  private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
   try{
    if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit,{simulation:ctx.simulation});ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??'',...(ctx.simulation?{simulated:true}:{})}}
-   else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);ctx.frameByBlock.set(unit.name,src);if(!unit.preprocessRefName&&!unit.preprocess?.length)throw new Error('システム前処理が未選択です');const refSteps=unit.preprocessRefName?(()=>{const def=(ctx.system.preprocessDefs??[]).find(d=>d.name===unit.preprocessRefName);if(!def)throw new Error(`システム前処理「${unit.preprocessRefName}」がありません`);return def.steps})():[];const rois=await this.resolveBlockRois(unit,ctx,src);ctx.lastRoisByBlock.set(unit.name,rois);ctx.preprocessByBlock.set(unit.name,[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),{steps:[...refSteps,...(unit.preprocess??[])],rois:rois.length?rois:undefined}]);if(ctx.correctionByBlock.has(unit.captureBlockName))ctx.correctionByBlock.set(unit.name,ctx.correctionByBlock.get(unit.captureBlockName)!);outputs={width:src.width,height:src.height,roiCount:rois.length,roiNames:rois.map(r=>r.name)}}
+   else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);if(!unit.preprocessRefName&&!unit.preprocess?.length)throw new Error('システム前処理が未選択です');const refSteps=unit.preprocessRefName?(()=>{const def=(ctx.system.preprocessDefs??[]).find(d=>d.name===unit.preprocessRefName);if(!def)throw new Error(`システム前処理「${unit.preprocessRefName}」がありません`);return def.steps})():[];const rois=await this.resolveBlockRois(unit,ctx,src);ctx.lastRoisByBlock.set(unit.name,rois);const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),{steps:[...refSteps,...(unit.preprocess??[])],rois:rois.length?rois:undefined}];ctx.preprocessByBlock.set(unit.name,groups);
+    // Domain-carrying image: the preprocess ROI restricts the result
+    // image's domain (outside = invalid), and grayscale etc. fix the
+    // channel count at 1. Both are derived from the whole group list
+    // and carried on the frame for downstream blocks / native path.
+    const domain=src.width>0&&src.height>0?domainFromGroups(groups,src.width,src.height,src.domain):src.domain;
+    const channels=channelsFromGroups(groups,src.channels??3);
+    ctx.frameByBlock.set(unit.name,{...src,domain,channels});
+    if(ctx.correctionByBlock.has(unit.captureBlockName))ctx.correctionByBlock.set(unit.name,ctx.correctionByBlock.get(unit.captureBlockName)!);outputs={width:src.width,height:src.height,roiCount:rois.length,roiNames:rois.map(r=>r.name),domainArea:domainArea(domain,src.width,src.height),channels}}
    else if(unit.kind==='position-correction'){outputs=await this.positionCorrection(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(outputs.positionCorrectionError&&unit.params?.allowFailure!==true)judgement='NG';if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='logic'){const targets=unit.targetBlockNames??[];if(!targets.length)throw new Error('AND/OR判定の対象ブロックが未設定です');let ok=0,ng=0;for(const name of targets){const out=ctx.outputs.get(name);if(!out)throw new Error(`対象ブロック「${name}」の判定がありません（先に実行してください）`);if(out.判定==='OK')ok++;else ng++}const op=String(unit.params?.operation??'and');let result=op==='or'?ok>0:op==='nand'?ng>0:op==='nor'?ok===0:op==='majority'?ok>ng:ng===0;if(unit.params?.invert===true)result=!result;outputs={okCount:ok,ngCount:ng,total:targets.length};judgement=result?'OK':'NG'}
    else if(unit.kind==='mask-op'){outputs=await this.runMaskOp(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
@@ -272,6 +281,9 @@ export class ExecutionEngine{
   return{count:outRegions.length,area:areas[0]??0,areas,RetRoi:descriptors as unknown as Value,rois:descriptors as unknown as Value};
  }
  private async positionCorrection(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  // The frame is registered as-is in every path below (success,
+  // classified failure, allowFailure), so its domain/channels carry
+  // over unchanged: the image is not warped, ROI coordinates are.
   if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');
   const frame=ctx.frameByBlock.get(unit.captureBlockName);
   if(!frame)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
@@ -329,8 +341,16 @@ export class ExecutionEngine{
   // hook exists), writes descriptors into the outputs, and keeps the
   // runs in the context for downstream roiBlockName blocks.
   const produced:RunLengthRegion[]=[];
+  const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(rawUnit.captureBlockName!)??[]),...(rawUnit.preprocess?.length?[{steps:rawUnit.preprocess}]:[])];
+  // Area+color on a 1-channel image (grayscale/binarized upstream) is
+  // a reasoned NG on both paths; judged here before dispatch (the
+  // native path judges the same way, double-checking is fine).
+  if(rawUnit.inspectionType==='area-color')assertColorInput(channelsFromGroups(groups,frame.channels??3),'エリア＋色検査（area-color）');
   for(const roi of list){
-    const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(rawUnit.captureBlockName!)??[]),...(rawUnit.preprocess?.length?[{steps:rawUnit.preprocess}]:[])];const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+    // Measurement sees domain ∩ measurement ROI only. An empty
+    // intersection is a reasoned NG, never silently widened.
+    if(frame.width>0&&frame.height>0&&regionStats(effectiveRegion(roi,frame.domain,frame.width,frame.height)).area===0)throw new Error(`計測ROI「${roi.name}」とドメイン（前処理ROI）の交差が空です`);
+    const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
     const native=await this.hooks.inspectNative?.(unit,frame);
     const one=native??await this.inspectOne(unit,frame,roi);
     const regions=(one as Record<string,unknown>).__regions as RunLengthRegion[]|undefined;
@@ -371,7 +391,20 @@ export class ExecutionEngine{
   if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;offsetX=region.offsetX;offsetY=region.offsetY;if(roi&&(offsetX||offsetY))roi={...roi,x:roi.x-offsetX,y:roi.y-offsetY,points:roi.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:roi.region?regionTranslate(roi.region,-offsetX,-offsetY,source.width,source.height):undefined}}}
   const shift=(r:Roi):Roi=>(offsetX||offsetY)?{...r,x:r.x-offsetX,y:r.y-offsetY,points:r.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:r.region?regionTranslate(r.region,-offsetX,-offsetY,source?.width??r.region.width,source?.height??r.region.height):undefined}:r;
   const groups=(unit.preprocessGroups??(unit.preprocess?.length?[{steps:unit.preprocess}]:[])).map(g=>({steps:g.steps,rois:g.rois?.map(shift)}));
-  const raster=applyPreprocessGroups(source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480)),groups);const type=unit.inspectionType??'gray';
+  const base=source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480));
+  const processed=applyPreprocessGroups(base,groups);
+  // Carry the domain/channels onto the raster the measurement sees.
+  // applyPreprocessGroups already derives both from the groups (the
+  // inspection block's own legacy preprocess steps included); the
+  // frame's domain, shifted into crop coordinates, is intersected in
+  // as well so a domain set on the frame is always honoured.
+  let domain=processed.domain;
+  if(frame.domain){
+    const shifted=regionTranslate(frame.domain,-offsetX,-offsetY,processed.width,processed.height);
+    domain=domain?regionIntersection(domain,shifted):shifted;
+  }
+  const raster:RasterImage={...processed,domain,channels:channelsFromGroups(groups,base.channels??3)};
+  const type=unit.inspectionType??'gray';
   if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
   if(type==='blob'||type==='area'){
     const opts={threshold:Number(unit.params?.threshold??128),invert:unit.params?.invert!==false,minArea:Math.max(1,Number(unit.params?.minArea??(type==='blob'?3:1))),maxArea:Math.max(0,Number(unit.params?.maxArea??0)),connectivity:(String(unit.params?.connectivity??'8')==='4'?4:8) as 4|8};

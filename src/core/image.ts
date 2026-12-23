@@ -1,6 +1,24 @@
 import type { PreprocessGroup, PreprocessStep, RasterImage, Roi, RunLengthRegion } from './types';
-import { filterRegionRuns, labelRegionRuns, materializeComponents, regionContains, regionFromSortedRuns, regionHoles, regionPerimeter } from './region';
-export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data)});
+import { assertColorInput, channelsFromSteps, hasEnabledSteps } from './domain';
+import { filterRegionRuns, labelRegionRuns, materializeComponents, regionContains, regionFromSortedRuns, regionHoles, regionIntersection, regionPerimeter, regionTranslate, regionUnionAll, roiToRegion } from './region';
+export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data),domain:im.domain,channels:im.channels});
+/** X-intervals [x0,x1) of the domain on row y, intersected with
+ * [x0,x1). No domain = the whole interval. Measurement loops iterate
+ * these spans so domain-outside pixels are never even read; the row
+ * lookup is a binary search over occupied rows, once per row. */
+function domainSpans(domain:RunLengthRegion|undefined,y:number,x0:number,x1:number):[number,number][]{
+  if(x1<=x0)return[];
+  if(!domain)return[[x0,x1]];
+  let lo=0,hi=domain.rowYs.length-1,k=-1;
+  while(lo<=hi){const mid=(lo+hi)>>1;if(domain.rowYs[mid]<y)lo=mid+1;else if(domain.rowYs[mid]>y)hi=mid-1;else{k=mid;break}}
+  if(k<0)return[];
+  const out:[number,number][]=[];
+  for(let r=domain.rowStarts[k];r<domain.rowStarts[k+1];r++){
+    const a=Math.max(x0,domain.runs[r*3+1]),b=Math.min(x1,domain.runs[r*3+2]);
+    if(b>a)out.push([a,b]);
+  }
+  return out;
+}
 export const grayAt=(im:RasterImage,x:number,y:number)=>{const i=(y*im.width+x)*4;return (im.data[i]+im.data[i+1]+im.data[i+2])/3};
 const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
 export function demoRaster(width=320,height=240):RasterImage{const data=new Uint8ClampedArray(width*height*4);for(let y=0;y<height;y++)for(let x=0;x<width;x++){const i=(y*width+x)*4;const circle=(x-160)**2+(y-120)**2<55**2;const bar=x>225&&x<255&&y>45&&y<195;const v=circle?45:bar?210:165+Math.round(25*Math.sin(x/28));data[i]=v;data[i+1]=circle?90:v;data[i+2]=circle?170:v;data[i+3]=255}return{width,height,data}}
@@ -60,29 +78,128 @@ function thresholdValue(g:number,t:number,maxval:number,type:string):number{
     default: return g>t?maxval:0; // THRESH_BINARY
   }
 }
-export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[]):RasterImage{let im=cloneRaster(input);for(const step of steps){if(step.enabled===false)continue;const p=step.params;if(step.type==='blur')im=boxBlur(im,Math.max(0,Math.floor(Number(p.ksize_x??3)/2)),Math.max(0,Math.floor(Number(p.ksize_y??3)/2)));else if(step.type==='smoothed-difference'){const a=boxBlur(im,Math.max(0,Math.floor(Number(p.small_ksize_x??3)/2)));const b=boxBlur(im,Math.max(0,Math.floor(Number(p.large_ksize_x??31)/2)));const off=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=clamp(a.data[i]-b.data[i]+off,0,255);im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='threshold'||step.type==='auto-threshold'){const grays:number[]=[];for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++)grays.push(grayAt(im,x,y));let t=Number(p.thresh??125);let type=String(p.type??'THRESH_BINARY');if(step.type==='auto-threshold'){t=String(p.method??'OTSU')==='TRIANGLE'?triangleThreshold(grays):otsuThreshold(grays)}else if(type==='THRESH_OTSU'){t=otsuThreshold(grays);type='THRESH_BINARY'}else if(type==='THRESH_OTSU_INV'){t=otsuThreshold(grays);type='THRESH_BINARY_INV'}else if(type==='THRESH_TRIANGLE'){t=triangleThreshold(grays);type='THRESH_BINARY'}const maxval=Number(p.maxval??255);for(let k=0;k<grays.length;k++){const i=k*4;const v=thresholdValue(grays[k],t,maxval,type);im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='range-threshold'){const lo=Number(p.min??0),hi=Number(p.max??128),iv=Number(p.insideValue??255),ov=Number(p.outsideValue??0);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const g=grayAt(im,x,y);const v=g>=lo&&g<=hi?iv:ov;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='min-filter'||step.type==='max-filter'){const rx=Math.floor(Number(p.ksize_x??3)/2),ry=Math.floor(Number(p.ksize_y??3)/2);for(let it=0;it<Number(p.iterations??1);it++){const src=cloneRaster(im);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){let v=step.type==='min-filter'?255:0;for(let yy=Math.max(0,y-ry);yy<=Math.min(im.height-1,y+ry);yy++)for(let xx=Math.max(0,x-rx);xx<=Math.min(im.width-1,x+rx);xx++){const g=grayAt(src,xx,yy);v=step.type==='min-filter'?Math.min(v,g):Math.max(v,g)}const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}else if(step.type==='grayscale'){const method=String(p.method??'mean');const offset=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=grayscaleValue(im.data[i],im.data[i+1],im.data[i+2],method,offset);im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='channel-extract'){const ch=String(p.channel??'R');for(let i=0;i<im.data.length;i+=4){let v=0;const r=im.data[i],g=im.data[i+1],b=im.data[i+2];if(ch==='R')v=r;else if(ch==='G')v=g;else if(ch==='B')v=b;else{const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;if(ch==='V')v=mx;else if(ch==='S')v=mx?d/mx*255:0;else{let h=0;if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360}v=h/2}}im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='invert'){for(let i=0;i<im.data.length;i+=4){im.data[i]=255-im.data[i];im.data[i+1]=255-im.data[i+1];im.data[i+2]=255-im.data[i+2]}}else if(step.type==='contrast'){const f=Number(p.factor??1.2);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp((im.data[i+c]-128)*f+128,0,255)}else if(step.type==='edge'){const src=cloneRaster(im);for(let y=1;y<im.height-1;y++)for(let x=1;x<im.width-1;x++){const gx=grayAt(src,x+1,y)-grayAt(src,x-1,y);const gy=grayAt(src,x,y+1)-grayAt(src,x,y-1);const v=clamp(Math.hypot(gx,gy),0,255);const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}else if(step.type==='color-extract'){const hue=Number(p.hue??0);for(let i=0;i<im.data.length;i+=4){const max=Math.max(im.data[i],im.data[i+1],im.data[i+2]);const min=Math.min(im.data[i],im.data[i+1],im.data[i+2]);const sat=max? (max-min)/max:0;const v=sat>0.25&&Math.abs(max-hue)<180?max:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}return im}
-/** Apply preprocess groups in order. A group with ROIs applies its steps
- * only inside each ROI (in listed order; overlapping ROIs see the previous
- * result), leaving outside pixels untouched. Steps run on the ROI bounding
- * crop, so global steps (auto-threshold histogram etc.) see the ROI only.
- * A group without ROIs applies to the full frame. */
+/** Color-dependent steps on a 1-channel image are a reasoned error:
+ * there is no R/G/B/H/S/V left to extract or difference, and the gray
+ * value must not be silently reinterpreted as a color. Grayscale
+ * mean/weighted on 1ch is the identity on the gray value and stays
+ * allowed. */
+function assertStepColorInput(step:PreprocessStep,channels:1|3):void{
+  const p=step.params;
+  if(step.type==='color-extract')assertColorInput(channels,'色抽出（color-extract）');
+  else if(step.type==='channel-extract')assertColorInput(channels,`チャンネル抽出（channel-extract: ${String(p.channel??'R')}）`);
+  else if(step.type==='grayscale'){
+    const method=String(p.method??'mean');
+    if(method!=='mean'&&method!=='weighted')assertColorInput(channels,`グレースケール化（grayscale method=${method}）`);
+  }
+}
+/** Apply preprocess steps to a raster (simulation path). Tracks the
+ * channel count: grayscale/threshold/auto-threshold/edge/
+ * channel-extract/color-extract/range-threshold make the image
+ * 1-channel and it never goes back to color. `domain` (default:
+ * input.domain) limits the threshold histogram to valid pixels; step
+ * writes outside the domain still happen but those pixels are invalid
+ * and never measured. */
+export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[],domain?:RunLengthRegion):RasterImage{
+  let im=cloneRaster(input);
+  if(domain)im.domain=domain;
+  let channels:1|3=im.channels??3;
+  for(const step of steps){
+    if(step.enabled===false)continue;
+    assertStepColorInput(step,channels);
+    const p=step.params;
+    if(step.type==='median'){const k0=Math.max(1,Math.round(Number(p.ksize??3)));const k=k0%2===0?k0+1:k0;const r=Math.floor(k/2);const src=cloneRaster(im);const grayOnly=k>5;for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const vals:number[][]=[[],[],[]];for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){const i=(yy*im.width+xx)*4;if(grayOnly)vals[0].push((src.data[i]+src.data[i+1]+src.data[i+2])/3);else{vals[0].push(src.data[i]);vals[1].push(src.data[i+1]);vals[2].push(src.data[i+2])}}const o=(y*im.width+x)*4;const med=(a:number[])=>{a.sort((u,v)=>u-v);return a[Math.floor(a.length/2)]};if(grayOnly){const v=med(vals[0]);im.data[o]=im.data[o+1]=im.data[o+2]=v}else{im.data[o]=med(vals[0]);im.data[o+1]=med(vals[1]);im.data[o+2]=med(vals[2])}}}
+    else if(step.type==='blur')im=boxBlur(im,Math.max(0,Math.floor(Number(p.ksize_x??3)/2)),Math.max(0,Math.floor(Number(p.ksize_y??3)/2)));
+    else if(step.type==='smoothed-difference'){const a=boxBlur(im,Math.max(0,Math.floor(Number(p.small_ksize_x??3)/2)));const b=boxBlur(im,Math.max(0,Math.floor(Number(p.large_ksize_x??31)/2)));const off=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=clamp(a.data[i]-b.data[i]+off,0,255);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else if(step.type==='threshold'||step.type==='auto-threshold'){
+      const grays:number[]=[];const histValues:number[]=[];
+      for(let y=0;y<im.height;y++){
+        const spans=domainSpans(im.domain,y,0,im.width);let si=0;
+        for(let x=0;x<im.width;x++){
+          const g=grayAt(im,x,y);grays.push(g);
+          while(si<spans.length&&x>=spans[si][1])si++;
+          if(si<spans.length&&x>=spans[si][0])histValues.push(g);
+        }
+      }
+      let t=Number(p.thresh??125);let type=String(p.type??'THRESH_BINARY');
+      if(step.type==='auto-threshold'){t=String(p.method??'OTSU')==='TRIANGLE'?triangleThreshold(histValues):otsuThreshold(histValues)}
+      else if(type==='THRESH_OTSU'){t=otsuThreshold(histValues);type='THRESH_BINARY'}
+      else if(type==='THRESH_OTSU_INV'){t=otsuThreshold(histValues);type='THRESH_BINARY_INV'}
+      else if(type==='THRESH_TRIANGLE'){t=triangleThreshold(histValues);type='THRESH_BINARY'}
+      const maxval=Number(p.maxval??255);
+      for(let k=0;k<grays.length;k++){const i=k*4;const v=thresholdValue(grays[k],t,maxval,type);im.data[i]=im.data[i+1]=im.data[i+2]=v}
+    }
+    else if(step.type==='range-threshold'){const lo=Number(p.min??0),hi=Number(p.max??128),iv=Number(p.insideValue??255),ov=Number(p.outsideValue??0);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const i=(y*im.width+x)*4;const g=grayAt(im,x,y);const v=g>=lo&&g<=hi?iv:ov;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else if(step.type==='min-filter'||step.type==='max-filter'){const rx=Math.floor(Number(p.ksize_x??3)/2),ry=Math.floor(Number(p.ksize_y??3)/2);for(let it=0;it<Number(p.iterations??1);it++){const src=cloneRaster(im);for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){let v=step.type==='min-filter'?255:0;for(let yy=Math.max(0,y-ry);yy<=Math.min(im.height-1,y+ry);yy++)for(let xx=Math.max(0,x-rx);xx<=Math.min(im.width-1,x+rx);xx++){const g=grayAt(src,xx,yy);v=step.type==='min-filter'?Math.min(v,g):Math.max(v,g)}const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}}
+    else if(step.type==='grayscale'){const method=String(p.method??'mean');const offset=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=grayscaleValue(im.data[i],im.data[i+1],im.data[i+2],method,offset);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else if(step.type==='channel-extract'){const ch=String(p.channel??'R');for(let i=0;i<im.data.length;i+=4){const v=channelValue(im.data[i],im.data[i+1],im.data[i+2],ch);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else if(step.type==='invert'){for(let i=0;i<im.data.length;i+=4){im.data[i]=255-im.data[i];im.data[i+1]=255-im.data[i+1];im.data[i+2]=255-im.data[i+2]}}
+    else if(step.type==='contrast'){const f=Number(p.factor??1.2);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp((im.data[i+c]-128)*f+128,0,255)}
+    else if(step.type==='edge'){const src=cloneRaster(im);for(let y=1;y<im.height-1;y++)for(let x=1;x<im.width-1;x++){const gx=grayAt(src,x+1,y)-grayAt(src,x-1,y);const gy=grayAt(src,x,y+1)-grayAt(src,x,y-1);const v=clamp(Math.hypot(gx,gy),0,255);const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else if(step.type==='color-extract'){const hue=Number(p.hue??0);for(let i=0;i<im.data.length;i+=4){const max=Math.max(im.data[i],im.data[i+1],im.data[i+2]);const min=Math.min(im.data[i],im.data[i+1],im.data[i+2]);const sat=max? (max-min)/max:0;const v=sat>0.25&&Math.abs(max-hue)<180?max:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    channels=channelsFromSteps([step],channels);
+  }
+  im.channels=channels;
+  return im;
+}
+/** Apply preprocess groups in order under domain semantics. A group
+ * with ROIs and enabled steps restricts the domain to
+ * domain ∩ union(ROIs): the domain only ever narrows, and a later
+ * wider ROI never revives invalid pixels. Steps run on each ROI's
+ * bounding crop (each from the group-input snapshot; overlapping ROIs
+ * are parallel and the later one wins), so neighborhood steps do not
+ * see outside the crop, and the
+ * threshold histogram sees only domain ∩ ROI. Results are written
+ * back only into ROI ∩ domain-before pixels; outside-domain values
+ * are unspecified and never measured. A group without ROIs applies to
+ * the full frame and leaves the domain unchanged; a group with only
+ * disabled steps restricts nothing. The result carries the final
+ * domain and channel count. */
 export function applyPreprocessGroups(input:RasterImage,groups:PreprocessGroup[]=[]):RasterImage{
   let im=cloneRaster(input);
+  let domain=input.domain;
+  let channels:1|3=input.channels??3;
   for(const group of groups){
-    if(!group.rois?.length){im=applyPreprocess(im,group.steps);continue}
+    if(!hasEnabledSteps(group.steps))continue;
+    if(!group.rois?.length){
+      im=applyPreprocess(im,group.steps);
+      domain=im.domain;channels=im.channels??channels;
+      continue;
+    }
+    const domainBefore=domain;
+    const channelsBefore=channels;
+    // Validate color-dependence and settle the resulting channel count
+    // once for the group (each ROI crop starts from channelsBefore:
+    // its pixels are pre-group data, except overlaps). This also
+    // errors when every ROI crop is empty.
+    let ch=channelsBefore;
+    for(const step of group.steps){
+      if(step.enabled===false)continue;
+      assertStepColorInput(step,ch);
+      ch=channelsFromSteps([step],ch);
+    }
+    channels=ch;
+    const union=regionUnionAll(group.rois.map(roi=>roiToRegion(roi,im.width,im.height)),im.width,im.height);
+    // Each ROI is processed from the group-input snapshot (parallel ROIs,
+    // matching the native path); where ROIs overlap, the later ROI wins.
+    const snapshot=cloneRaster(im);
     for(const roi of group.rois){
       const b=roiBounds(im,roi);
       if(b.x1<=b.x0||b.y1<=b.y0)continue;
-      const crop:RasterImage={width:b.x1-b.x0,height:b.y1-b.y0,data:new Uint8ClampedArray((b.x1-b.x0)*(b.y1-b.y0)*4)};
-      for(let y=b.y0;y<b.y1;y++)crop.data.set(im.data.subarray((y*im.width+b.x0)*4,(y*im.width+b.x1)*4),(y-b.y0)*crop.width*4);
+      const crop:RasterImage={width:b.x1-b.x0,height:b.y1-b.y0,data:new Uint8ClampedArray((b.x1-b.x0)*(b.y1-b.y0)*4),channels:channelsBefore};
+      for(let y=b.y0;y<b.y1;y++)crop.data.set(snapshot.data.subarray((y*im.width+b.x0)*4,(y*im.width+b.x1)*4),(y-b.y0)*crop.width*4);
+      const roiRegion=roiToRegion(roi,im.width,im.height);
+      crop.domain=regionTranslate(domainBefore?regionIntersection(domainBefore,roiRegion):roiRegion,-b.x0,-b.y0,crop.width,crop.height);
       const processed=applyPreprocess(crop,group.steps);
-      for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){
+      for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(domainBefore,y,b.x0,b.x1))for(let x=sx0;x<sx1;x++){
         if(!pointInRoi(x,y,roi))continue;
         const dst=(y*im.width+x)*4,src=((y-b.y0)*crop.width+(x-b.x0))*4;
         im.data[dst]=processed.data[src];im.data[dst+1]=processed.data[src+1];im.data[dst+2]=processed.data[src+2];im.data[dst+3]=processed.data[src+3];
       }
     }
+    domain=domainBefore?regionIntersection(domainBefore,union):union;
+    im.domain=domain;im.channels=channels;
   }
+  im.domain=domain;im.channels=channels;
   return im;
 }
 export function pointInRoi(x:number,y:number,roi:Roi):boolean{
@@ -104,7 +221,10 @@ export function roiPixels(im:RasterImage,roi?:Roi){const pts:{x:number;y:number}
   for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(pointInRoi(x,y,roi))pts.push({x,y});
   return pts}
 export function roiBounds(im:{width:number;height:number},roi?:Roi){if(!roi||roi.maskMode==='outside')return{x0:0,y0:0,x1:im.width,y1:im.height};const expand=roi.shape==='rotated-rect'?Math.hypot(roi.width,roi.height)/2:roi.shape==='line'?(roi.lineWidth??3):0;return{x0:Math.max(0,Math.floor(roi.x-expand)),y0:Math.max(0,Math.floor(roi.y-expand)),x1:Math.min(im.width,Math.ceil(roi.x+roi.width+expand)),y1:Math.min(im.height,Math.ceil(roi.y+roi.height+expand))}}
-export function measureBasic(im:RasterImage,roi?:Roi){const b=roiBounds(im,roi);let sum=0,r=0,g=0,bl=0,min=255,max=0,n=0;for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const i=(y*im.width+x)*4;const v=(im.data[i]+im.data[i+1]+im.data[i+2])/3;sum+=v;if(v<min)min=v;if(v>max)max=v;r+=im.data[i];g+=im.data[i+1];bl+=im.data[i+2];n++}const d=Math.max(1,n);return{count:n,mean:sum/d,min:n?min:0,max,meanR:r/d,meanG:g/d,meanB:bl/d}}
+/** Basic measurement over domain ∩ ROI only: count is the number of
+ * valid pixels, and mean/min/max never see domain-outside pixels.
+ * On a 1-channel image meanR/meanG/meanB equal mean (R=G=B truth). */
+export function measureBasic(im:RasterImage,roi?:Roi){const b=roiBounds(im,roi);let sum=0,r=0,g=0,bl=0,min=255,max=0,n=0;for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(im.domain,y,b.x0,b.x1))for(let x=sx0;x<sx1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const i=(y*im.width+x)*4;const v=(im.data[i]+im.data[i+1]+im.data[i+2])/3;sum+=v;if(v<min)min=v;if(v>max)max=v;r+=im.data[i];g+=im.data[i+1];bl+=im.data[i+2];n++}const d=Math.max(1,n);const mean=sum/d;const mono=im.channels===1;return{count:n,mean,min:n?min:0,max,meanR:mono?mean:r/d,meanG:mono?mean:g/d,meanB:mono?mean:bl/d}}
 export interface ExtractedRegion { region:RunLengthRegion; area:number; perimeter:number; centroidX:number; centroidY:number; x:number; y:number; width:number; height:number; circularity:number; aspectRatio:number; angle:number; holes:number; meanGray:number }
 /** Threshold extraction shared by area / blob (simulation path; native path
  * thresholds in OpenCV and run-length encodes the binary mask the same
@@ -121,10 +241,13 @@ function extractInternal(im:RasterImage,opts:{threshold?:number;invert?:boolean;
   // not a second foreground-pixel loop. Runs come out sorted and
   // maximal per row, so regionFromSortedRuns needs no re-sort.
   const triples:number[]=[]; const runSums:number[]=[];
-  for(let y=b.y0;y<b.y1;y++){let x0=-1;let segSum=0;
-    for(let x=b.x0;x<=b.x1;x++){
-      const fg=x<b.x1&&(!roi||pointInRoi(x,y,roi))&&(invert?grayAt(im,x,y)<=threshold:grayAt(im,x,y)>threshold);
-      if(fg){if(x0<0){x0=x;segSum=0}segSum+=grayAt(im,x,y)}
+  // Foreground is masked by the domain: domain-outside pixels do not
+  // exist for extraction, so they neither form nor join components.
+  for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(im.domain,y,b.x0,b.x1)){let x0=-1;let segSum=0;
+    for(let x=sx0;x<=sx1;x++){
+      const g=x<sx1?grayAt(im,x,y):0;
+      const fg=x<sx1&&(!roi||pointInRoi(x,y,roi))&&(invert?g<=threshold:g>threshold);
+      if(fg){if(x0<0){x0=x;segSum=0}segSum+=g}
       else if(x0>=0){triples.push(y,x0,x);runSums.push(segSum);x0=-1}
     }}
   const whole=regionFromSortedRuns(im.width,im.height,Int32Array.from(triples));
@@ -154,7 +277,9 @@ export function extractAreaRegion(im:RasterImage,opts:{threshold?:number;invert?
   return{region:union,components:list};
 }
 export function blobs(im:RasterImage,threshold=128,roi?:Roi){return extractRegions(im,{threshold,invert:true,minArea:3},roi).map(({region,...rest})=>rest)}
-export function profile(im:RasterImage,roi?:Roi,direction:'x'|'y'='x'){const b=roiBounds(im,roi);const size=direction==='x'?im.width:im.height;const sums=new Float64Array(size),counts=new Float64Array(size);for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const k=direction==='x'?x:y;sums[k]+=grayAt(im,x,y);counts[k]++}const arr:{pos:number;value:number}[]=[];for(let k=0;k<size;k++)if(counts[k])arr.push({pos:k,value:sums[k]/counts[k]});let edge=arr[0],maxDiff=0;for(let i=1;i<arr.length;i++){const d=Math.abs(arr[i].value-arr[i-1].value);if(d>maxDiff){maxDiff=d;edge=arr[i]}}const vals=arr.map(a=>a.value);return{points:arr,edgePosition:edge?.pos??0,edgeWidth:maxDiff?Math.abs((Math.max(...vals)-Math.min(...vals))/maxDiff):0,peak:arr.reduce((a,b)=>b.value>a.value?b:a,arr[0]),valley:arr.reduce((a,b)=>b.value<a.value?b:a,arr[0]),mean:vals.reduce((a,b)=>a+b,0)/Math.max(1,vals.length),min:Math.min(...vals),max:Math.max(...vals)}}
+/** Profile over domain ∩ ROI: each position averages valid pixels
+ * only, and a column/row with no valid pixel produces no point. */
+export function profile(im:RasterImage,roi?:Roi,direction:'x'|'y'='x'){const b=roiBounds(im,roi);const size=direction==='x'?im.width:im.height;const sums=new Float64Array(size),counts=new Float64Array(size);for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(im.domain,y,b.x0,b.x1))for(let x=sx0;x<sx1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const k=direction==='x'?x:y;sums[k]+=grayAt(im,x,y);counts[k]++}const arr:{pos:number;value:number}[]=[];for(let k=0;k<size;k++)if(counts[k])arr.push({pos:k,value:sums[k]/counts[k]});let edge=arr[0],maxDiff=0;for(let i=1;i<arr.length;i++){const d=Math.abs(arr[i].value-arr[i-1].value);if(d>maxDiff){maxDiff=d;edge=arr[i]}}const vals=arr.map(a=>a.value);return{points:arr,edgePosition:edge?.pos??0,edgeWidth:maxDiff?Math.abs((Math.max(...vals)-Math.min(...vals))/maxDiff):0,peak:arr.reduce((a,b)=>b.value>a.value?b:a,arr[0]),valley:arr.reduce((a,b)=>b.value<a.value?b:a,arr[0]),mean:vals.reduce((a,b)=>a+b,0)/Math.max(1,vals.length),min:Math.min(...vals),max:Math.max(...vals)}}
 export function ncc(im:RasterImage,template:RasterImage){let best={score:-1,x:0,y:0};const tw=Math.min(template.width,im.width),th=Math.min(template.height,im.height);for(let y=0;y<=im.height-th;y+=4)for(let x=0;x<=im.width-tw;x+=4){let a=0,b=0,c=0;for(let yy=0;yy<th;yy+=4)for(let xx=0;xx<tw;xx+=4){const u=grayAt(im,x+xx,y+yy)-128,v=grayAt(template,xx,yy)-128;a+=u*v;b+=u*u;c+=v*v}const score=a/Math.max(1,Math.sqrt(b*c));if(score>best.score)best={score,x,y}}return best}
 
 export function downscaleRaster(im:RasterImage,maxDimension=1280):RasterImage{
@@ -163,7 +288,7 @@ export function downscaleRaster(im:RasterImage,maxDimension=1280):RasterImage{
   const w=Math.max(1,Math.round(im.width*scale)),h=Math.max(1,Math.round(im.height*scale));
   const data=new Uint8ClampedArray(w*h*4);
   for(let y=0;y<h;y++){const sy=Math.min(im.height-1,Math.floor(y/scale));for(let x=0;x<w;x++){const sx=Math.min(im.width-1,Math.floor(x/scale));const i=(sy*im.width+sx)*4,o=(y*w+x)*4;data[o]=im.data[i];data[o+1]=im.data[i+1];data[o+2]=im.data[i+2];data[o+3]=im.data[i+3]}}
-  return{width:w,height:h,data};
+  return{width:w,height:h,data,channels:im.channels}; // domain dropped: scaled coordinates
 }
 
 // Geometry inspection, simulation path only (native path: opencvInspect).
@@ -233,12 +358,14 @@ export function geometrySim(unit: { params?: Record<string, unknown>; name: stri
       field[i] = Math.min(255, Math.abs(gray[i - im.width] + gray[i + im.width] + gray[i - 1] + gray[i + 1] - 4 * gray[i]));
     }
   }
+  // Binarization is masked by the domain, and the auto threshold
+  // histogram sees domain ∩ ROI pixels only.
   const values: number[] = [];
-  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (!roi || pointInRoi(x, y, roi)) values.push(field[y * im.width + x]);
+  for (let y = b.y0; y < b.y1; y++) for (const [sx0, sx1] of domainSpans(im.domain, y, b.x0, b.x1)) for (let x = sx0; x < sx1; x++) if (!roi || pointInRoi(x, y, roi)) values.push(field[y * im.width + x]);
   const threshold = String(p.thresholdMode ?? 'auto') === 'fixed' ? Number(p.threshold ?? 128) : otsuThreshold(values);
   const dark = String(p.foreground ?? 'dark') !== 'light';
   const fg = new Uint8Array(im.width * im.height);
-  for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) {
+  for (let y = b.y0; y < b.y1; y++) for (const [sx0, sx1] of domainSpans(im.domain, y, b.x0, b.x1)) for (let x = sx0; x < sx1; x++) {
     if (roi && !pointInRoi(x, y, roi)) continue;
     const v = field[y * im.width + x];
     if (dark ? v <= threshold : v > threshold) fg[y * im.width + x] = 1;
