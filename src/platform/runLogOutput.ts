@@ -141,13 +141,21 @@ async function saveOverlayImage(
   if (!frame?.uri) return false;
 
   const srcUri = await (async () => {
-    if (info.preprocessGroups?.length) {
+    // Overlay base image goes through preprocessPreview so the domain
+    // darkening (invalid region at 25% brightness, display conversion
+    // only) is reflected in the log image. The frame domain is passed
+    // along so it applies even when this unit carries no groups.
+    if (info.preprocessGroups?.length || frame.domain) {
       try {
-        return await preprocessPreview(frame.uri!, info.preprocessGroups, loadNativeModule('opencv'), {
-          width: frame.width,
-          height: frame.height,
-        });
-      } catch {
+        return await preprocessPreview(
+          frame.uri!,
+          info.preprocessGroups ?? [],
+          loadNativeModule('opencv'),
+          { width: frame.width, height: frame.height },
+          { domain: frame.domain },
+        );
+      } catch (e) {
+        logDebug('warn', 'storage', 'overlay_preview_failed_raw_fallback', { unit: info.unit.name, error: e });
         return frame.uri!;
       }
     }
@@ -226,15 +234,19 @@ export async function saveUnitLog(session: RunLogSession, info: UnitLogInfo): Pr
     } else if (info.unit.kind === 'preprocess') {
       const imageFile = `${prefix}_image.jpg`;
       try {
+        // Domain darkening (invalid region at 25% brightness) is part of
+        // the preview rendering; see preprocessPreview.
         const previewUri = await preprocessPreview(
           frame.uri,
           info.preprocessGroups ?? [],
           loadNativeModule('opencv'),
           { width: frame.width, height: frame.height },
+          { domain: frame.domain },
         );
         copyFile(previewUri, `${session.dirPath}/${imageFile}`);
         session.files.push(imageFile);
-      } catch {
+      } catch (e) {
+        logDebug('warn', 'storage', 'preprocess_preview_failed_raw_fallback', { unit: info.unit.name, error: e });
         const ext = extFromUri(frame.uri);
         const fallback = `${prefix}_image.${ext}`;
         copyFile(frame.uri, `${session.dirPath}/${fallback}`);

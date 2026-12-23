@@ -1,5 +1,7 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { roiBounds } from '../core/image';
+import { domainFromGroups, effectiveRegion } from '../core/domain';
+import { regionStats } from '../core/region';
 import {
   buildInputTensor,
   decodeClassification,
@@ -83,21 +85,42 @@ export async function inspectWithOnnx(
   if (!frame.uri) {
     throw new Error('撮像画像URIがありません（ONNX推論には実画像ファイルが必要です）');
   }
-  let inputUri = frame.uri;
+  const roi = unit.rois?.[0];
   const activeGroups = unit.preprocessGroups?.filter((g) => g.steps.some((s) => s.enabled !== false)) ?? [];
-  if (activeGroups.length) {
-    inputUri = await preprocessPreview(frame.uri, activeGroups, loadNativeModule('opencv'), {
-      width: frame.width,
-      height: frame.height,
-    });
-  } else if ((unit.preprocess ?? []).some((s: any) => s.enabled !== false)) {
-    inputUri = await preprocessPreview(frame.uri, unit.preprocess ?? [], loadNativeModule('opencv'), {
-      width: frame.width,
-      height: frame.height,
-    });
+  const legacySteps = (unit.preprocess ?? []).some((s: any) => s.enabled !== false)
+    ? (unit.preprocess ?? [])
+    : [];
+  // Domain of the image the model sees: derived from the preprocess
+  // groups, intersected with the frame domain the engine computed from
+  // the same groups. An empty measurement region is a reasoned error,
+  // never a silent full-frame input.
+  const domain = domainFromGroups(
+    activeGroups.length ? activeGroups : legacySteps.length ? [{ steps: legacySteps }] : [],
+    frame.width,
+    frame.height,
+    frame.domain,
+  );
+  if (frame.width > 0 && frame.height > 0
+    && regionStats(effectiveRegion(roi, domain, frame.width, frame.height)).area === 0) {
+    throw new Error(`計測ROI「${roi?.name ?? ''}」とドメイン（前処理ROI）の交差が空です`);
+  }
+  const domainRestricted = !!domain
+    && regionStats(domain).area < frame.width * frame.height;
+  let inputUri = frame.uri;
+  if (activeGroups.length || legacySteps.length || domainRestricted) {
+    // Model input always goes through preprocessPreview, which darkens
+    // outside the domain (display conversion): raw pixels from the
+    // invalid region never enter the model, even when there are no
+    // preprocess steps left to apply but the frame domain restricts.
+    inputUri = await preprocessPreview(
+      frame.uri,
+      activeGroups.length ? activeGroups : legacySteps,
+      loadNativeModule('opencv'),
+      { width: frame.width, height: frame.height },
+      { domain: frame.domain },
+    );
   }
 
-  const roi = unit.rois?.[0];
   const b = roiBounds(frame, roi);
   const cropWidth = b.x1 - b.x0;
   const cropHeight = b.y1 - b.y0;

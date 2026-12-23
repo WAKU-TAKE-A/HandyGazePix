@@ -36,7 +36,14 @@ export interface VariableDef { id:string; name:string; scope:'job'|'system'; typ
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }
 export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; runLog?:{overlayMaxMasks:number; overlayMaxRunsPerMask:number; overlayMaxBlobs:number}; }
-export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; }
-export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; }
+/** Frame / raster with a domain: `domain` is the valid region of the
+ * image (preprocess ROI = domain restriction; outside is invalid/blank,
+ * neither 0 nor the raw image). Undefined domain = full frame valid.
+ * `channels` is 1 after grayscale/binarization etc.; a 1-channel image
+ * never goes back to color. Undefined channels = 3 (color). Both are
+ * runtime-only, derived deterministically from the preprocess groups;
+ * never written to setting JSON. */
+export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; domain?:RunLengthRegion; channels?:1|3; }
+export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; domain?:RunLengthRegion; channels?:1|3; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; }
 export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }
