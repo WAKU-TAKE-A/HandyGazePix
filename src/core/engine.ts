@@ -7,6 +7,7 @@ import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, Preprocess
 import { collectUnitNames } from './validate';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
+import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './overlay';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<'pressed'|'timeout'|'cancelled'>;
@@ -76,6 +77,7 @@ export class ExecutionEngine{
   return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined,domain:undefined})),simulation}}
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
  private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
+  ctx.regionsByBlock.delete(unit.name);ctx.lastRoisByBlock.delete(unit.name);
   try{
    if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit,{simulation:ctx.simulation});ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??'',...(ctx.simulation?{simulated:true}:{})}}
    else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);if(!unit.preprocessRefName&&!unit.preprocess?.length)throw new Error('システム前処理が未選択です');const refSteps=unit.preprocessRefName?(()=>{const def=(ctx.system.preprocessDefs??[]).find(d=>d.name===unit.preprocessRefName);if(!def)throw new Error(`システム前処理「${unit.preprocessRefName}」がありません`);return def.steps})():[];const rois=await this.resolveBlockRois(unit,ctx,src);ctx.lastRoisByBlock.set(unit.name,rois);const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),{steps:[...refSteps,...(unit.preprocess??[])],rois:rois.length?rois:undefined}];ctx.preprocessByBlock.set(unit.name,groups);
@@ -111,7 +113,20 @@ export class ExecutionEngine{
     if(j.reasons.length)outputs.judgementReasons=[...((outputs.judgementReasons as string[])??[]),...j.reasons] as unknown as Value;
    }
   }catch(e){if(e instanceof BreakSignal||e instanceof ContinueSignal||e instanceof EndSignal)throw e;judgement='NG';error=e instanceof Error?e.message:String(e);outputs.error=error}
-  outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date())};results.push(result);ctx.outputs.set(unit.name,outputs);
+  outputs.判定=judgement;
+  // Overlay: drawing items in captured-image coordinates, generated
+  // centrally from outputs/ROIs/regions (src/core/overlay.ts) and
+  // stored as data on the result, so the run tab and saved logs can
+  // redraw them over the image. Simulation takes the same path.
+  const overlayFrameRef=unit.kind==='capture'?ctx.frameByBlock.get(unit.name):unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
+  let overlay:UnitResult['overlay'];let overlayFrame:UnitResult['overlayFrame'];let overlayTruncated:number|undefined;
+  if(overlayFrameRef&&overlayFrameRef.width>0&&overlayFrameRef.height>0){
+   overlayFrame={uri:overlayFrameRef.uri,width:overlayFrameRef.width,height:overlayFrameRef.height};
+   const built=buildOverlay({unit,outputs,judgement,rois:ctx.lastRoisByBlock.get(unit.name)??[],regions:ctx.regionsByBlock.get(unit.name),frameWidth:overlayFrameRef.width,frameHeight:overlayFrameRef.height,limits:overlayLimitsFromRunLog(this.system.runLog)});
+   if(built.items.length)overlay=built.items;
+   if(built.truncated)overlayTruncated=built.truncated;
+  }
+  const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date()),overlay,overlayFrame,overlayTruncated};results.push(result);ctx.outputs.set(unit.name,outputs);
   if(this.hooks.onUnitLog&&(unit.saveLog||ctx.forceSaveLog)){
     ctx.stepCounter+=1;
     const frame=unit.kind==='capture'?ctx.frameByBlock.get(unit.name):unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
@@ -385,7 +400,9 @@ export class ExecutionEngine{
     out.RetRoi=descriptors as unknown as Value;
     out.rois=descriptors as unknown as Value;
   }
-  return out;
+  // Scalar summaries (labelsText / valuesText / detectionsText) so
+  // CSV columns and judgement expressions can use array outputs.
+  return withScalarSummaries(out);
  }
  private async inspectOne(unit:FlowUnit,frame:FrameRef,roiIn?:Roi):Promise<Record<string,Value>>{let roi=roiIn;let source=frame.raster;let offsetX=0,offsetY=0;
   if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;offsetX=region.offsetX;offsetY=region.offsetY;if(roi&&(offsetX||offsetY))roi={...roi,x:roi.x-offsetX,y:roi.y-offsetY,points:roi.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:roi.region?regionTranslate(roi.region,-offsetX,-offsetY,source.width,source.height):undefined}}}

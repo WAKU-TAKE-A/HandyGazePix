@@ -45,5 +45,22 @@ export interface SystemDef { version:number; sources:ImageSource[]; captureUnits
  * never written to setting JSON. */
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; domain?:RunLengthRegion; channels?:1|3; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; domain?:RunLengthRegion; channels?:1|3; }
-export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; }
+/** One thing a block draws on the captured image, in captured-image
+ * pixel coordinates. Blocks never write display code: the engine turns
+ * each block's outputs into these items (src/core/overlay.ts) and the
+ * run tab / log redraw them over the image. Stored as data in the run
+ * log (never baked into the image), so a saved log can be redrawn.
+ * 'region' carries capped run-length runs ([y,x0,x1) triples, flat)
+ * for redraw plus the region file reference when one was saved. */
+export type OverlayItem =
+ | { kind:'rect'; x:number; y:number; width:number; height:number; angle?:number; label?:string; color?:string }
+ | { kind:'circle'; x:number; y:number; radius:number; label?:string; color?:string }
+ | { kind:'region'; x:number; y:number; width:number; height:number; area?:number; runs?:number[]; file?:string; label?:string; color?:string }
+ | { kind:'point'; x:number; y:number; label?:string; color?:string }
+ | { kind:'line'; x1:number; y1:number; x2:number; y2:number; label?:string; color?:string }
+ | { kind:'text'; x:number; y:number; text:string; color?:string };
+/** The image an overlay belongs to (size for coordinate scaling, uri
+ * for redraw; the uri may be a cache file that no longer exists). */
+export interface OverlayFrame { uri?:string; width:number; height:number; }
+export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; overlay?:OverlayItem[]; overlayFrame?:OverlayFrame; overlayTruncated?:number; }
 export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }

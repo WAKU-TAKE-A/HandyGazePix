@@ -1321,3 +1321,89 @@ test('domain: median ksize>5 grayscales in both paths; overlapping ROIs use grou
   assert.equal(m.mean,255); // R extraction from original red in both ROIs
   assert.equal(out.channels,1);
 });
+
+// --- Overlay + ML Kit outputs (JS 2026-12-23.4) ---
+const {buildOverlay,coalesceRuns,formatOutputsSummary,withScalarSummaries}=require('../.test-build/overlay.js');
+test('overlay: object detection mock gives rect+label, labels/detections outputs, expression refs',async()=>{
+  const det={id:'u2',name:'物体検出001',kind:'inspection',inspectionType:'object-mlkit',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{},judgement:[{output:'count',min:1}]};
+  const hooks={inspectNative:async(u)=>u.inspectionType==='object-mlkit'
+    ?{count:2,labels:['Food',''],detections:[
+      {label:'Food',score:0.92,x:0,y:0,width:2,height:1},
+      {label:'',score:0,x:2,y:1,width:1,height:1}]}
+    :null};
+  const r=await auditRun([auditCap,det],
+    '物体検出001.detections[0].label = "Food" and len(物体検出001.detections) = 2 and 物体検出001.labels[0] = "Food"',false,hooks);
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>u.outputs)));
+  const u=r.units[1];
+  assert.equal(u.outputs.labelsText,'Food');
+  assert.equal(u.outputs.detectionsText,'Food:0.92;(無名):0');
+  const rects=u.overlay.filter(i=>i.kind==='rect');
+  // ROI frame + 2 detection rects
+  assert.equal(rects.length,3);
+  assert.ok(rects.some(i=>i.label==='Food 0.92'&&i.x===0&&i.width===2));
+  assert.ok(rects.some(i=>i.label==='物体 0'));
+  assert.equal(u.overlayFrame.width,4);
+  // log round-trip: overlay is plain JSON data
+  const revived=JSON.parse(JSON.stringify(r));
+  assert.deepEqual(revived.units[1].overlay,u.overlay);
+  // CSV carries scalar summaries, not the detections array
+  const csv=runsToCsv([r]);
+  assert.match(csv,/物体検出001\.labelsText/);
+  assert.match(csv,/Food:0\.92/);
+});
+test('overlay: blob region and gray ROI frame from simulation path',async()=>{
+  const blob={id:'u2',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{threshold:128}};
+  const gray={id:'u3',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['ROI右半分'],params:{}};
+  const r=await auditRun([auditCap,blob,gray],'true',true);
+  const region=r.units[1].overlay.find(i=>i.kind==='region');
+  assert.ok(region,'blob overlay has region item');
+  assert.equal(region.area,4);
+  assert.ok(Array.isArray(region.runs)&&region.runs.length>=3);
+  assert.match(region.label,/面積 4/);
+  const frame=r.units[2].overlay.find(i=>i.kind==='rect');
+  assert.ok(frame&&/mean=255/.test(frame.label),JSON.stringify(r.units[2].overlay));
+});
+test('overlay: face/barcode/pose/ocr drawings from native outputs',()=>{
+  const base={outputs:{},judgement:'OK',rois:[],frameWidth:100,frameHeight:100};
+  const mk=(inspectionType,outputs)=>buildOverlay({...base,unit:{id:'u',name:'x',kind:'inspection',inspectionType},outputs}).items;
+  assert.ok(mk('face',{count:1,faces:[{x:1,y:2,width:10,height:10}]}).some(i=>i.kind==='rect'&&i.label==='顔'));
+  assert.ok(mk('barcode',{count:1,values:['490'],codes:[{value:'490',format:32,x:1,y:2,width:30,height:10}]})
+    .some(i=>i.kind==='rect'&&i.label==='490'));
+  const pose=mk('pose-mlkit',{count:2,landmarks:[
+    {type:11,name:'leftShoulder',x:10,y:10,z:0,likelihood:1},
+    {type:12,name:'rightShoulder',x:30,y:10,z:0,likelihood:1}]});
+  assert.equal(pose.filter(i=>i.kind==='point').length,2);
+  assert.equal(pose.filter(i=>i.kind==='line').length,1);
+  assert.ok(mk('ocr',{text:'123',count:1,blocks:[{text:'123',x:0,y:0,width:20,height:8}]})
+    .some(i=>i.kind==='rect'&&i.label==='123'));
+  const onnx=mk('onnx-detection',{count:1,detections:[{label:'OK',score:0.5,x:5,y:5,width:10,height:10}]});
+  assert.ok(onnx.some(i=>i.kind==='rect'&&i.label==='OK 0.5'));
+});
+test('overlay: caps keep 1000 detections / thousands of blobs bounded',async()=>{
+  const many=Array.from({length:1000},(_,i)=>({label:'Food',score:0.5,x:i,y:i,width:5,height:5}));
+  const det={id:'u2',name:'物体検出001',kind:'inspection',inspectionType:'object-mlkit',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}};
+  const hooks={inspectNative:async()=>({count:1000,labels:many.map(d=>d.label),detections:many})};
+  const r=await auditRun([auditCap,det],'物体検出001.count = 1000',false,hooks);
+  const u=r.units[1];
+  assert.equal(u.outputs.detections.length,1000);
+  assert.ok(u.overlay.length<=500,`overlay items ${u.overlay.length}`);
+  assert.ok(u.overlayTruncated>0);
+  const lines=formatOutputsSummary(u.outputs);
+  assert.ok(lines.length<=13);
+  assert.ok(lines.some(l=>/detections: 1000件/.test(l)));
+});
+test('overlay: coalesceRuns merges rows and respects budget; old log without overlay is safe',()=>{
+  const runs=[0,2,5, 1,2,5, 2,2,5, 3,0,1];
+  assert.deepEqual(coalesceRuns(runs,100),[
+    {x:2,y:0,width:3,height:3},{x:0,y:3,width:1,height:1}]);
+  assert.equal(coalesceRuns(runs,1).length,1);
+  assert.deepEqual(coalesceRuns(undefined,10),[]);
+  // pre-overlay log shape: no overlay fields anywhere
+  const old={runId:'r',jobId:'j',jobName:'旧',judgement:'OK',startedAt:'2026-12-22T00:00:00',finishedAt:'2026-12-22T00:00:01',
+    simulation:false,frames:[],variables:{},
+    units:[{unitId:'u',unitName:'物体検出001',judgement:'OK',outputs:{count:1,判定:'OK'},startedAt:'',finishedAt:''}]};
+  assert.match(runsToCsv([old]),/物体検出001\.count/);
+  assert.deepEqual(formatOutputsSummary(old.units[0].outputs),['count: 1']);
+  assert.deepEqual(withScalarSummaries({labels:['A',''],values:['x']}),
+    {labels:['A',''],values:['x'],labelsText:'A',valuesText:'x'});
+});

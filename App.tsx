@@ -16,6 +16,7 @@ import { RoiEditor } from './src/ui/RoiEditor';
 import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
 import { TabIcon } from './src/ui/TabIcon';
 import { SelectionPicker } from './src/ui/SelectionPicker';
+import { ResultView } from './src/ui/ResultView';
 import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
@@ -69,7 +70,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.3';
+const JS_BUILD='2026-12-23.4';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -91,6 +92,8 @@ function AppInner(){
   const [jobPicker,setJobPicker]=useState(false);
   const [unitMenu,setUnitMenu]=useState<number|null>(null);
   const [running,setRunning]=useState(false);
+  const [lastRun,setLastRun]=useState<RunResult|null>(null);
+  const [showResult,setShowResult]=useState(false);
   const [runFilter,setRunFilter]=useState<'ALL'|'OK'|'NG'>('ALL');
   const [logFrom,setLogFrom]=useState('');
   const [previewUri,setPreviewUri]=useState<string|null>(null);
@@ -199,6 +202,7 @@ function AppInner(){
   const run=async(simulation=false,count=1)=>{
     if(running)return;
     setRunning(true);
+    let completed=false;
     logDebug('info','job','run_start',{job:job.name,simulation,count});
     try{
       setStatus('実行中');
@@ -210,6 +214,7 @@ function AppInner(){
           const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables:await persistentValues(system,job)});
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
+          setLastRun(r);completed=true;
           if(!simulation)await storePersistentValues(system,job,r.variables);
           setStatus(`${r.jobName}: ${r.judgement}`);
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
@@ -219,7 +224,7 @@ function AppInner(){
         }
       }
     }
-    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false)}
+    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false);if(completed)setShowResult(true)}
   };
 
   // Hidden USB-debugging-only bridge (never rendered in UI; only binds 127.0.0.1 when ADB_ENABLED == 1).
@@ -615,6 +620,9 @@ function AppInner(){
         {focusPreprocessId&&<Button title="ジョブに戻る" onPress={()=>{setFocusPreprocessId(null);setTab('jobs')}}/>}
       </>}
       {tab==='run'&&<>
+        {showResult&&lastRun&&lastRun.jobId===job.id&&!running
+          ? <ResultView run={lastRun} onRecapture={()=>setShowResult(false)}/>
+          : <>
         <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="外部(UVC)" onPress={()=>setCameraPosition('external')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
         <Text style={styles.section}>{job.name}</Text>
@@ -622,13 +630,15 @@ function AppInner(){
         <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
         <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>
         <Button title="途中終了" onPress={()=>setStatus('途中終了要求')}/>
+        {lastRun&&lastRun.jobId===job.id&&<Button title="前回の結果を表示" onPress={()=>setShowResult(true)}/>}
+          </>}
       </>}
       {tab==='logs'&&<>
         <Text style={styles.section}>実行ログ</Text>
         <Text>{job.name}: 全{stats.total}件 / OK {stats.ok} / NG {stats.ng}{stats.busy?` / BUSY ${stats.busy}`:''}</Text>
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
-        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</>}</View>)}
+        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact/>}</View>)}
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}

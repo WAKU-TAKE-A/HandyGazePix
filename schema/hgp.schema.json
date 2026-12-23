@@ -600,6 +600,16 @@
           "type": "string",
           "effect": "communication",
           "default": "{}"
+        },
+        {
+          "key": "timeoutMs",
+          "label": "タイムアウト",
+          "type": "integer",
+          "effect": "communication",
+          "min": 100,
+          "max": 60000,
+          "default": 5000,
+          "unit": "ms"
         }
       ],
       "outputs": [
@@ -707,9 +717,22 @@
           "type": "integer",
           "effect": "communication",
           "default": 0
+        },
+        {
+          "key": "values",
+          "label": "書込値一覧（カンマ区切り、複数点書込時）",
+          "type": "string",
+          "effect": "communication",
+          "default": "",
+          "description": "例: 100,200,300。指定時は点数と一致させる"
         }
       ],
       "outputs": [
+        {
+          "key": "sent",
+          "label": "送信完了",
+          "type": "boolean"
+        },
         {
           "key": "endCode",
           "label": "終了コード",
@@ -1544,7 +1567,7 @@
       "inspectionType": "ocr",
       "label": "文字認識",
       "implemented": "native",
-      "note": "ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。",
+      "note": "ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。blocksはテキストブロックごとの文字列と矩形（撮像画像ピクセル座標）。",
       "params": [],
       "outputs": [
         {
@@ -1556,6 +1579,11 @@
           "key": "count",
           "label": "テキストブロック数",
           "type": "integer"
+        },
+        {
+          "key": "blocks",
+          "label": "テキストブロック一覧（text/x/y/width/height）",
+          "type": "array"
         }
       ]
     },
@@ -1564,7 +1592,7 @@
       "inspectionType": "barcode",
       "label": "コード読取",
       "implemented": "native",
-      "note": "ML Kitバーコードスキャンを使用。引数なし・固定。",
+      "note": "ML Kitバーコードスキャンを使用。引数なし・固定。codesは値と矩形（撮像画像ピクセル座標、矩形が取れない場合はwidth/height=0）。valuesTextはCSV・判定式用のカンマ区切り要約。",
       "params": [],
       "outputs": [
         {
@@ -1576,6 +1604,16 @@
           "key": "values",
           "label": "読取値一覧",
           "type": "array"
+        },
+        {
+          "key": "valuesText",
+          "label": "読取値（カンマ区切り）",
+          "type": "string"
+        },
+        {
+          "key": "codes",
+          "label": "コード一覧（value/format/x/y/width/height）",
+          "type": "array"
         }
       ]
     },
@@ -1584,13 +1622,33 @@
       "inspectionType": "object-mlkit",
       "label": "物体検出（ML Kit）",
       "implemented": "native",
-      "note": "ML Kitを使用。引数なし・固定。",
+      "note": "ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。",
       "params": [],
       "outputs": [
         {
           "key": "count",
           "label": "検出数",
           "type": "integer"
+        },
+        {
+          "key": "labels",
+          "label": "ラベル一覧（検出と同順、分類なしは空文字）",
+          "type": "array"
+        },
+        {
+          "key": "labelsText",
+          "label": "ラベル（カンマ区切り）",
+          "type": "string"
+        },
+        {
+          "key": "detections",
+          "label": "検出一覧（label/score/x/y/width/height、撮像画像座標px）",
+          "type": "array"
+        },
+        {
+          "key": "detectionsText",
+          "label": "検出要約（label:score;…）",
+          "type": "string"
         }
       ]
     },
@@ -1599,13 +1657,18 @@
       "inspectionType": "pose-mlkit",
       "label": "姿勢検出（ML Kit）",
       "implemented": "native",
-      "note": "ML Kitを使用。引数なし・固定。",
+      "note": "ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。",
       "params": [],
       "outputs": [
         {
           "key": "count",
           "label": "ランドマーク数",
           "type": "integer"
+        },
+        {
+          "key": "landmarks",
+          "label": "ランドマーク一覧（type/name/x/y/z/likelihood）",
+          "type": "array"
         }
       ]
     },
@@ -1614,13 +1677,18 @@
       "inspectionType": "face",
       "label": "顔検出",
       "implemented": "native",
-      "note": "ML Kitを使用。引数なし・固定。",
+      "note": "ML Kitを使用。引数なし・固定。facesは顔ごとの矩形（撮像画像ピクセル座標）。",
       "params": [],
       "outputs": [
         {
           "key": "count",
           "label": "顔数",
           "type": "integer"
+        },
+        {
+          "key": "faces",
+          "label": "顔一覧（x/y/width/height）",
+          "type": "array"
         }
       ]
     },
@@ -1951,6 +2019,11 @@
           "key": "detections",
           "label": "検出一覧（label/score/x/y/width/height、元画像座標px）",
           "type": "array"
+        },
+        {
+          "key": "detectionsText",
+          "label": "検出要約（label:score;…）",
+          "type": "string"
         }
       ]
     },
