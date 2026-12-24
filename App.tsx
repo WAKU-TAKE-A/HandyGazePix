@@ -72,7 +72,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.9';
+const JS_BUILD='2026-12-23.10';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -528,7 +528,6 @@ function AppInner(){
       else doImport();
     }catch(e){logDebug('error','job','import_failed',{error:e});Alert.alert('インポート失敗',e instanceof Error?e.message:String(e))}
   };
-  const pickFile=async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}const r=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(!r.canceled)Alert.alert('ファイル選択',r.assets[0].name)};
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
@@ -589,21 +588,30 @@ function AppInner(){
             <TextInput style={styles.input} keyboardType="numeric" defaultValue={String(source.timeoutMs??10000)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(v>0)setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,timeoutMs:v}:s)})}}/>
           </>}
           {source.kind==='image-file'&&<>
-            <Text style={styles.label}>画像ファイルURI</Text>
-            <Button title="ファイルを選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const r=await DocumentPicker.getDocumentAsync({type:'image/*',copyToCacheDirectory:true});if(!r.canceled&&r.assets?.[0]?.uri){const uri=r.assets[0].uri;setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}}catch(e){Alert.alert('ファイル選択',String(e))}}}/>
-            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+            <Text style={styles.label}>画像ファイル</Text>
+            <Text style={styles.meta}>{source.uri||'未選択'}</Text>
+            <View style={styles.row}>
+              <Button title="ファイルを選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const r=await DocumentPicker.getDocumentAsync({type:'image/*',copyToCacheDirectory:true});if(!r.canceled&&r.assets?.[0]?.uri){const uri=r.assets[0].uri;setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}}catch(e){Alert.alert('ファイル選択',String(e))}}}/>
+              {source.uri?<Button title="クリア" onPress={()=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri:''}:s)}))}/>:null}
+            </View>
           </>}
           {source.kind==='folder'&&<>
-            <Text style={styles.label}>フォルダURI</Text>
-            <Button title="フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
-            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+            <Text style={styles.label}>フォルダ</Text>
+            <Text style={styles.meta}>{source.uri||'未選択'}</Text>
+            <View style={styles.row}>
+              <Button title="フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
+              {source.uri?<Button title="クリア" onPress={()=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri:''}:s)}))}/>:null}
+            </View>
             <Text style={styles.label}>読み込み順序</Text>
             <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{([['name','ファイル名順'],['modified','更新時刻順']] as const).map(([v,label])=><Pressable key={v} style={[styles.chip,(source.folderOrder??'name')===v&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,folderOrder:v}:s)})}><Text>{label}</Text></Pressable>)}</View>
             <Text style={styles.label}>対象拡張子（カンマ区切り）</Text>
             <TextInput style={styles.input} autoCapitalize="none" autoCorrect={false} defaultValue={(source.fileExtensions??['jpg','jpeg','png','bmp']).join(',')} onEndEditing={e=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,fileExtensions:e.nativeEvent.text.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)}:s)})}/>
-            <Text style={styles.label}>読み込み後移動フォルダーURI（空なら移動しない）</Text>
-            <Button title="移動先フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
-            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.moveAfterReadUri??''} onChangeText={moveAfterReadUri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri}:s)})}/>
+            <Text style={styles.label}>読み込み後移動フォルダー（未選択なら移動しない）</Text>
+            <Text style={styles.meta}>{source.moveAfterReadUri||'未選択（移動しない）'}</Text>
+            <View style={styles.row}>
+              <Button title="移動先フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
+              {source.moveAfterReadUri?<Button title="クリア" onPress={()=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:''}:s)}))}/>:null}
+            </View>
             <Button title="処理済みリストのリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','処理済みリストをリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
           </>}
           {source.kind==='usb-uvc'&&<Text>USB UVCカメラを接続し、実行タブで撮像します（撮像のみ）。外部カメラが見つからない場合はその旨表示されます。</Text>}
@@ -744,7 +752,7 @@ function AppInner(){
         <Text style={styles.section}>ネイティブモジュール（個別読み込み確認）</Text>
         <Text>起動時には読み込みません。1つずつ確認すると、落ちるモジュールを特定できます。</Text>
         {NATIVE_MODULE_NAMES.map(name=><View key={name} style={styles.row}><Text>{name}: {nativeStates[name]}</Text><Button title="読み込む" onPress={()=>{checkNativeModule(name);setNativeStates(nativeModuleStates())}}/></View>)}
-        <Button title="システムをエクスポート" onPress={exportSystem}/><Button title="ファイル／モデルを選択" onPress={pickFile}/>
+        <Button title="システムをエクスポート" onPress={exportSystem}/>
         <Text>preview APK＋OTA運用。JS/TS変更はOTA、ネイティブ変更時はAPK再ビルド。</Text>
       </>}
     </ScrollView>

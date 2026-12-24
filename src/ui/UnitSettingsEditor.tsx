@@ -372,7 +372,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           {unit.kind === 'position-correction' ? (
             <View style={styles.field}>
               <Text style={styles.label}>マスター画像</Text>
-              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（テンプレート画像URIで指定も可）</Text>}
+              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（マスター画像を選択）</Text>}
               <Button title="マスター画像を選択" onPress={() => setPickerKind('master')} />
             </View>
           ) : null}
