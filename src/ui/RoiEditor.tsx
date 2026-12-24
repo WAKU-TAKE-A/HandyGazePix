@@ -24,6 +24,16 @@ export interface RoiEditorProps {
   imageWidth?: number;
   imageHeight?: number;
   imageUri?: string;
+  /** Restrict drawable shapes. Template range setting passes ['rect']:
+   * same drawing operation as a system ROI, rectangle only. */
+  allowedModes?: DrawMode[];
+  title?: string;
+  hint?: string;
+  emptyText?: string;
+  /** Hide the name / inside-outside fields (template range: the range
+   * has no name and no mask mode; showing dead controls is forbidden). */
+  hideIdentityFields?: boolean;
+  initialSelectedId?: string;
 }
 
 type DrawMode = 'rect' | 'rotated-rect' | 'circle' | 'free' | 'line' | 'polyline';
@@ -173,8 +183,9 @@ type Gesture =
 export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
   const imageWidth = props.imageWidth ?? 320;
   const imageHeight = props.imageHeight ?? 240;
-  const [mode, setMode] = useState<DrawMode>('rect');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const allowedModes = props.allowedModes ?? MODES.map((m) => m.mode);
+  const [mode, setMode] = useState<DrawMode>(allowedModes[0] ?? 'rect');
+  const [selectedId, setSelectedId] = useState<string | null>(props.initialSelectedId ?? null);
   const [canvasWidth, setCanvasWidth] = useState(320);
   const [draft, setDraft] = useState<Roi | null>(null);
   const [lineWidth, setLineWidth] = useState(8);
@@ -540,15 +551,15 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
 
   return (
     <View style={styles.card}>
-      <Text style={styles.cardTitle}>ROI編集</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        {MODES.map((m) => (
+      <Text style={styles.cardTitle}>{props.title ?? 'ROI編集'}</Text>
+      {allowedModes.length > 1 && <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        {MODES.filter((m) => allowedModes.includes(m.mode)).map((m) => (
           <Pressable key={m.mode} style={[styles.chip, mode === m.mode && styles.chipActive]} onPress={() => setMode(m.mode)}>
             <Text>{m.label}</Text>
           </Pressable>
         ))}
-      </ScrollView>
-      <Text style={styles.meta}>{MODES.find((m) => m.mode === mode)?.hint}。既存ROIはタップで選択、ドラッグで移動できます。</Text>
+      </ScrollView>}
+      <Text style={styles.meta}>{props.hint ?? `${MODES.find((m) => m.mode === mode)?.hint}。既存ROIはタップで選択、ドラッグで移動できます。`}</Text>
       <View style={styles.numberRow}>
         <Pressable style={styles.chip} onPress={() => setZoom((z) => Math.max(0.25, z / 1.5))}><Text>縮小</Text></Pressable>
         <Pressable style={styles.chip} onPress={() => setZoom(1)}><Text>フィット</Text></Pressable>
@@ -619,13 +630,13 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
       {selected ? (
         <View style={styles.panel}>
           <View style={styles.row}>
-            <TextInput
+            {!props.hideIdentityFields && <TextInput
               style={[styles.input, styles.nameInput]}
               value={selected.name}
               onChangeText={(name) => adjust({ name })}
               autoCapitalize="none"
               autoCorrect={false}
-            />
+            />}
             <Pressable
               style={styles.deleteButton}
               onPress={() => {
@@ -636,7 +647,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
               <Text style={styles.deleteButtonText}>削除</Text>
             </Pressable>
           </View>
-          <View style={styles.row}>
+          {!props.hideIdentityFields && <View style={styles.row}>
             <Text style={styles.label}>対象範囲</Text>
             {(['inside', 'outside'] as const).map((m) => (
               <Pressable
@@ -647,7 +658,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
                 <Text>{m === 'inside' ? '内側' : '外側'}</Text>
               </Pressable>
             ))}
-          </View>
+          </View>}
           {numberRow('x', selected.x, (d) => adjust({ x: clamp(selected.x + d, 0, imageWidth - selected.width) }))}
           {numberRow('y', selected.y, (d) => adjust({ y: clamp(selected.y + d, 0, imageHeight - selected.height) }))}
           {(selected.shape === 'rect' || selected.shape === 'circle' || selected.shape === 'rotated-rect' || selected.shape === 'annulus') && (
@@ -661,7 +672,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
           <Text style={styles.meta}>微調整はボタン、長押しで10ずつ動きます。</Text>
         </View>
       ) : (
-        <Text style={styles.meta}>ROIが選択されていません。描くか、一覧から選んでください。</Text>
+        <Text style={styles.meta}>{props.emptyText ?? 'ROIが選択されていません。描くか、一覧から選んでください。'}</Text>
       )}
     </View>
   );

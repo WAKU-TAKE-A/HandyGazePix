@@ -1,4 +1,4 @@
-import type { FlowUnit, Job, ModelDef, ModelKind, SystemDef } from './types';
+import type { FlowUnit, Job, ModelDef, ModelKind, Roi, SystemDef, TemplateRect, TemplateSource } from './types';
 import { MODEL_PARAM_DEFS } from './unitCatalog';
 
 // System-level model definitions (2026-12-24 user decision). Matching
@@ -178,4 +178,126 @@ export function withResolvedModel(unit: FlowUnit, model: ModelDef): FlowUnit {
       __modelCacheKey: modelCacheKey(model),
     },
   };
+}
+
+// --- Template creation from an image + range (2026-12-24) ---
+// A template model is made by importing an image (file or capture) and
+// setting a rectangular range on it with the ROI editor's drawing
+// operation. The range and the kept source image live on the model
+// definition (templateSource); nothing is registered as a system ROI
+// or a master image. Confirming crops the range natively into
+// ModelDef.file. ONNX models have no range (file selection only).
+
+
+export const TEMPLATE_KINDS: ModelKind[] = ['shape-template', 'ncc-template', 'orb-template'];
+export function isTemplateKind(kind: ModelKind): boolean {
+  return TEMPLATE_KINDS.includes(kind);
+}
+
+/** Smallest template side, image px. Matches the ROI editor's minimum
+ * drawn size; below this a template carries no usable pattern. */
+export const TEMPLATE_MIN_SIZE = 4;
+
+/** Normalize a drawn range to the integer pixel rectangle that will be
+ * cropped: clamp into the image, floor the origin, ceil the far edge
+ * (the crop covers every pixel the drawn range touches). Throws with a
+ * reason instead of silently producing an empty/tiny template. */
+export function normalizeTemplateRect(
+  rect: { x: number; y: number; width: number; height: number },
+  imageWidth: number,
+  imageHeight: number,
+): TemplateRect {
+  if (![rect.x, rect.y, rect.width, rect.height, imageWidth, imageHeight].every(Number.isFinite)) {
+    throw new Error('テンプレート範囲に数値でない値があります');
+  }
+  if (!(imageWidth > 0) || !(imageHeight > 0)) {
+    throw new Error(`元画像サイズが不正です（${imageWidth}×${imageHeight}）`);
+  }
+  const x0 = Math.max(0, Math.floor(Math.min(rect.x, rect.x + rect.width)));
+  const y0 = Math.max(0, Math.floor(Math.min(rect.y, rect.y + rect.height)));
+  const x1 = Math.min(imageWidth, Math.ceil(Math.max(rect.x, rect.x + rect.width)));
+  const y1 = Math.min(imageHeight, Math.ceil(Math.max(rect.y, rect.y + rect.height)));
+  const width = x1 - x0;
+  const height = y1 - y0;
+  if (width < TEMPLATE_MIN_SIZE || height < TEMPLATE_MIN_SIZE) {
+    throw new Error(`テンプレート範囲が小さすぎます（${width}×${height}px、最小${TEMPLATE_MIN_SIZE}×${TEMPLATE_MIN_SIZE}px）。範囲を大きく描いてください`);
+  }
+  return { x: x0, y: y0, width, height };
+}
+
+/** The range editor works on one rect Roi (same drawing operation as a
+ * system ROI); this converts it to the stored template rectangle.
+ * Non-rect shapes are rejected explicitly, never approximated. */
+export function templateRectFromRoi(roi: Roi, imageWidth: number, imageHeight: number): TemplateRect {
+  if (roi.shape !== 'rect') {
+    throw new Error(`テンプレート範囲は矩形のみです（${roi.shape}は使えません）。角度探索はブロック側の探索パラメータで行います`);
+  }
+  return normalizeTemplateRect(roi, imageWidth, imageHeight);
+}
+
+/** Initial editor rect for re-editing a kept template source. The Roi
+ * is a transient editor value only; it is never saved as a system ROI. */
+export function roiFromTemplateRect(rect: TemplateRect, name: string): Roi {
+  return {
+    id: 'template-range', name, shape: 'rect',
+    x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+    maskMode: 'inside',
+  };
+}
+
+/** Model definition after a confirmed crop: file = cropped template,
+ * templateSource = kept source image + range (for re-editing). */
+export function withTemplateCrop(
+  model: ModelDef,
+  croppedFile: string,
+  source: Omit<TemplateSource, 'rect'> & { rect: TemplateRect },
+): ModelDef {
+  if (!isTemplateKind(model.kind)) {
+    throw new Error(`モデル「${model.name}」（${model.kind}）は範囲設定の対象ではありません（ONNXはファイル選択のみ）`);
+  }
+  const rect = normalizeTemplateRect(source.rect, source.width, source.height);
+  return { ...model, file: croppedFile, templateSource: { ...source, rect } };
+}
+
+/** Direct file selection replaces the template image as-is; any kept
+ * source/range no longer describes it, so it is dropped explicitly
+ * rather than left stale. */
+export function withDirectModelFile(model: ModelDef, file: string): ModelDef {
+  const next: ModelDef = { ...model, file };
+  delete next.templateSource;
+  return next;
+}
+
+/** Structural errors of a templateSource value (validator + UI share
+ * this). Empty array = usable. Provenance names are not checked
+ * against existing definitions: they are records, not references. */
+export function templateSourceErrors(model: Pick<ModelDef, 'kind' | 'templateSource'>): string[] {
+  const src = model.templateSource;
+  if (src === undefined) return [];
+  const errors: string[] = [];
+  if (!isTemplateKind(model.kind)) {
+    errors.push(`templateSourceはテンプレート系モデル（${TEMPLATE_KINDS.join(' / ')}）でのみ使えます（ONNXはファイル選択のみ）`);
+    return errors;
+  }
+  if (!src || typeof src !== 'object') return ['templateSourceはオブジェクトでなければなりません'];
+  if (typeof src.file !== 'string' || !src.file) errors.push('templateSource.file（保持した元画像）が必要です');
+  if (!Number.isInteger(src.width) || !(src.width > 0) || !Number.isInteger(src.height) || !(src.height > 0)) {
+    errors.push('templateSource.width / heightは正の整数でなければなりません');
+  }
+  if (!['file', 'capture'].includes(src.origin)) errors.push(`templateSource.originはfile / captureです: ${String(src.origin)}`);
+  const r = src.rect;
+  if (!r || typeof r !== 'object') errors.push('templateSource.rect（元画像上の範囲）が必要です');
+  else if (![r.x, r.y, r.width, r.height].every((v) => Number.isInteger(v))) {
+    errors.push('templateSource.rectのx / y / width / heightは整数（元画像ピクセル）でなければなりません');
+  } else {
+    if (r.x < 0 || r.y < 0) errors.push('templateSource.rectのx / yは0以上でなければなりません');
+    if (r.width < TEMPLATE_MIN_SIZE || r.height < TEMPLATE_MIN_SIZE) {
+      errors.push(`templateSource.rectは最小${TEMPLATE_MIN_SIZE}×${TEMPLATE_MIN_SIZE}pxです（現在${r.width}×${r.height}）`);
+    }
+    if (Number.isInteger(src.width) && Number.isInteger(src.height) &&
+        (r.x + r.width > src.width || r.y + r.height > src.height)) {
+      errors.push(`templateSource.rect（${r.x},${r.y} ${r.width}×${r.height}）が元画像（${src.width}×${src.height}）の外にはみ出しています`);
+    }
+  }
+  return errors;
 }

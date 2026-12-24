@@ -3274,7 +3274,82 @@
               },
               "file": {
                 "type": "string",
-                "description": "モデルファイル（テンプレート画像／.onnx）のパスまたはURI"
+                "description": "モデルファイル（切り取り済みテンプレート画像／.onnx）のパスまたはURI"
+              },
+              "templateSource": {
+                "type": "object",
+                "description": "テンプレート作成記録（形状/NCC/ORBのみ、ONNXには付けない）。ファイルまたは撮像から取り込んだ元画像を保持し、その上の矩形範囲を切り取ってfileにした。範囲設定の描画操作はシステムROIと同じだが、これはモデル定義自体でありシステムROI・マスター画像には登録されない。省略時はファイル直接選択（従来形式）でそのまま使える。captureConditionName/sourceNameは由来の記録で参照ではない（撮像条件を消してもモデルは壊れない）。",
+                "required": [
+                  "file",
+                  "width",
+                  "height",
+                  "origin",
+                  "rect"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "description": "保持した元画像（アプリ内保存）のパスまたはURI。再編集はこの画像上で行う"
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "元画像の幅px"
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "元画像の高さpx"
+                  },
+                  "origin": {
+                    "enum": [
+                      "file",
+                      "capture"
+                    ],
+                    "description": "取り込み方法"
+                  },
+                  "rect": {
+                    "type": "object",
+                    "description": "元画像ピクセル座標の切り取り矩形（整数、最小4×4、元画像内に収まること。検証器で確認）。矩形のみで回転矩形は使わない（角度探索はブロック側パラメータ）",
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ],
+                    "properties": {
+                      "x": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "y": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "width": {
+                        "type": "integer",
+                        "minimum": 4
+                      },
+                      "height": {
+                        "type": "integer",
+                        "minimum": 4
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "captureConditionName": {
+                    "type": "string",
+                    "description": "撮像時の撮像条件名（由来記録）"
+                  },
+                  "sourceName": {
+                    "type": "string",
+                    "description": "取り込み元（画像ソース名等、由来記録）"
+                  },
+                  "createdAt": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
               },
               "params": {
                 "type": "object",
@@ -3447,7 +3522,82 @@
               },
               "file": {
                 "type": "string",
-                "description": "モデルファイル（テンプレート画像／.onnx）のパスまたはURI"
+                "description": "モデルファイル（切り取り済みテンプレート画像／.onnx）のパスまたはURI"
+              },
+              "templateSource": {
+                "type": "object",
+                "description": "テンプレート作成記録（形状/NCC/ORBのみ、ONNXには付けない）。ファイルまたは撮像から取り込んだ元画像を保持し、その上の矩形範囲を切り取ってfileにした。範囲設定の描画操作はシステムROIと同じだが、これはモデル定義自体でありシステムROI・マスター画像には登録されない。省略時はファイル直接選択（従来形式）でそのまま使える。captureConditionName/sourceNameは由来の記録で参照ではない（撮像条件を消してもモデルは壊れない）。",
+                "required": [
+                  "file",
+                  "width",
+                  "height",
+                  "origin",
+                  "rect"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "description": "保持した元画像（アプリ内保存）のパスまたはURI。再編集はこの画像上で行う"
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "元画像の幅px"
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "元画像の高さpx"
+                  },
+                  "origin": {
+                    "enum": [
+                      "file",
+                      "capture"
+                    ],
+                    "description": "取り込み方法"
+                  },
+                  "rect": {
+                    "type": "object",
+                    "description": "元画像ピクセル座標の切り取り矩形（整数、最小4×4、元画像内に収まること。検証器で確認）。矩形のみで回転矩形は使わない（角度探索はブロック側パラメータ）",
+                    "required": [
+                      "x",
+                      "y",
+                      "width",
+                      "height"
+                    ],
+                    "properties": {
+                      "x": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "y": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "width": {
+                        "type": "integer",
+                        "minimum": 4
+                      },
+                      "height": {
+                        "type": "integer",
+                        "minimum": 4
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "captureConditionName": {
+                    "type": "string",
+                    "description": "撮像時の撮像条件名（由来記録）"
+                  },
+                  "sourceName": {
+                    "type": "string",
+                    "description": "取り込み元（画像ソース名等、由来記録）"
+                  },
+                  "createdAt": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
               },
               "params": {
                 "type": "object",
