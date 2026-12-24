@@ -705,17 +705,20 @@ function pointInRoiLocal(x: number, y: number, roi: Roi): boolean {
     inside = roi.shape === 'circle' ? d <= 1 : d <= 1 && d >= (roi.innerRadius ?? 0.5) ** 2;
   } else if ((roi.shape === 'polygon' || roi.shape === 'free') && roi.points?.length) {
     inside = pointInPolygonLocal(x, y, roi.points);
-  } else if (roi.shape === 'line' && roi.points && roi.points.length >= 2) {
-    const p1 = roi.points[0];
-    const p2 = roi.points[1];
-    const dx = p2.x - p1.x;
-    const dy = p2.y - p1.y;
-    const len2 = dx * dx + dy * dy || 1;
-    const t = Math.max(0, Math.min(1, ((x - p1.x) * dx + (y - p1.y) * dy) / len2));
-    const px = p1.x + t * dx;
-    const py = p1.y + t * dy;
+  } else if ((roi.shape === 'line' || roi.shape === 'polyline') && roi.points && roi.points.length >= 2) {
+    // Open line band: distance to the nearest segment <= lineWidth/2.
     const half = (roi.lineWidth ?? 8) / 2;
-    inside = (x - px) ** 2 + (y - py) ** 2 <= half * half;
+    for (let i = 1; i < roi.points.length && !inside; i++) {
+      const p1 = roi.points[i - 1];
+      const p2 = roi.points[i];
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((x - p1.x) * dx + (y - p1.y) * dy) / len2));
+      const px = p1.x + t * dx;
+      const py = p1.y + t * dy;
+      inside = (x - px) ** 2 + (y - py) ** 2 <= half * half;
+    }
   }
   return roi.maskMode === 'outside' ? !inside : inside;
 }
@@ -743,10 +746,24 @@ export function roiToRegion(roi: Roi, width: number, height: number): RunLengthR
     return roi.maskMode === 'outside' ? regionComplement(r) : r;
   }
   const triples: number[] = [];
-  const xStart = roi.maskMode === 'outside' ? 0 : Math.max(0, Math.floor(roi.x - roi.width));
-  const xEnd = roi.maskMode === 'outside' ? width : Math.min(width, Math.ceil(roi.x + roi.width * 2));
-  const yStart = roi.maskMode === 'outside' ? 0 : Math.max(0, Math.floor(roi.y - roi.height));
-  const yEnd = roi.maskMode === 'outside' ? height : Math.min(height, Math.ceil(roi.y + roi.height * 2));
+  // Line / polyline scan bounds come from the points plus half the
+  // line width; x/y/width/height alone would miss the band when the
+  // line is axis-aligned (zero width or height).
+  const lineBand = (roi.shape === 'line' || roi.shape === 'polyline') && roi.points?.length
+    ? (() => {
+        const half = (roi.lineWidth ?? 8) / 2 + 1;
+        const xs = roi.points!.map((pt) => pt.x);
+        const ys = roi.points!.map((pt) => pt.y);
+        return {
+          x0: Math.min(...xs) - half, x1: Math.max(...xs) + half,
+          y0: Math.min(...ys) - half, y1: Math.max(...ys) + half,
+        };
+      })()
+    : null;
+  const xStart = roi.maskMode === 'outside' ? 0 : Math.max(0, Math.floor(lineBand ? lineBand.x0 : roi.x - roi.width));
+  const xEnd = roi.maskMode === 'outside' ? width : Math.min(width, Math.ceil(lineBand ? lineBand.x1 : roi.x + roi.width * 2));
+  const yStart = roi.maskMode === 'outside' ? 0 : Math.max(0, Math.floor(lineBand ? lineBand.y0 : roi.y - roi.height));
+  const yEnd = roi.maskMode === 'outside' ? height : Math.min(height, Math.ceil(lineBand ? lineBand.y1 : roi.y + roi.height * 2));
   for (let y = yStart; y < yEnd; y++) {
     let runStart = -1;
     for (let x = xStart; x < xEnd; x++) {

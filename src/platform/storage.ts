@@ -155,7 +155,17 @@ function summarizeForCard(run: RunResult): RunResult {
     }
     return v;
   };
-  return { ...run, units: run.units.map(u => ({ ...u, outputs: trim(u.outputs) })) };
+  // Overlay items are kept (capped) so the log tab can redraw them;
+  // region runs are already capped at creation time. Old logs have
+  // no overlay field and display as text only.
+  return {
+    ...run,
+    units: run.units.map(u => ({
+      ...u,
+      outputs: trim(u.outputs),
+      overlay: u.overlay ? u.overlay.slice(0, 500) : undefined,
+    })),
+  };
 }
 export async function latestRuns(jobId: string, filter: 'ALL'|'OK'|'NG', limit = 10): Promise<RunResult[]> {
   const d = await db();

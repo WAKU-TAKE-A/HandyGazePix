@@ -9,7 +9,7 @@ execSync(
   { stdio: 'inherit' },
 );
 const require = createRequire(import.meta.url);
-const { INSPECTION_TYPES, UNIT_KINDS, PREPROCESS_TYPES } = require('../.test-build/unitCatalog.js');
+const { INSPECTION_TYPES, UNIT_KINDS, PREPROCESS_TYPES, MODEL_PARAM_DEFS, MODEL_KIND_LABELS } = require('../.test-build/unitCatalog.js');
 
 const NAME_PATTERN = '^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$';
 
@@ -36,6 +36,7 @@ const schema = {
   'x-schemaVersion': 2,
   'x-unitTypes': [...UNIT_KINDS, ...INSPECTION_TYPES].map(unitTypeExtension),
   'x-preprocessTypes': PREPROCESS_TYPES,
+  'x-modelTypes': Object.entries(MODEL_KIND_LABELS).map(([kind, label]) => ({ kind, label, params: MODEL_PARAM_DEFS[kind] ?? [] })),
   $defs: {
     name: { type: 'string', pattern: NAME_PATTERN, description: '半角英数・日本語・アンダースコアのみ。全角英数・半角カタカナ禁止。' },
     roi: {
@@ -44,14 +45,14 @@ const schema = {
       properties: {
         id: { type: 'string' },
         name: { $ref: '#/$defs/name' },
-        shape: { enum: ['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line', 'region'], description: 'region=ランレングスregion（ランレングス表現のROI）。実体はファイルに保存し、regionFileで参照する。円・矩形等のシステムROIはJSON管理。' },
+        shape: { enum: ['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line', 'polyline', 'region'], description: 'polyline=フリーライン（閉じない折れ線。points＋lineWidthの帯状領域）。free=フリーハンド閉領域とは別物。region=ランレングスregion（ランレングス表現のROI）。実体はファイルに保存し、regionFileで参照する。円・矩形等のシステムROIはJSON管理。' },
         regionFile: { type: 'string', description: 'shape=regionのとき必須。保存済みランレングスregionファイル（hgp-region-v1）への参照。ラン実体はJSONに書かない。' },
         x: { type: 'number' }, y: { type: 'number' },
-        width: { type: 'number', exclusiveMinimum: 0 },
-        height: { type: 'number', exclusiveMinimum: 0 },
-        points: { type: 'array', items: { type: 'object', required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } } } },
+        width: { type: 'number', minimum: 0, description: 'line / polylineは外接矩形の幅で、軸平行な線では0になり得る。それ以外は正の数（検証器で確認）' },
+        height: { type: 'number', minimum: 0, description: 'line / polylineは外接矩形の高さで、軸平行な線では0になり得る。それ以外は正の数（検証器で確認）' },
+        points: { type: 'array', description: 'polygon / free / line / polylineの点列。line・polylineは2点以上必須（検証器で確認）', items: { type: 'object', required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } } } },
         angle: { type: 'number', description: 'rotated-rectの回転角（度、中心まわり）' },
-        lineWidth: { type: 'number', exclusiveMinimum: 0, description: 'lineの太さ（px）' },
+        lineWidth: { type: 'number', exclusiveMinimum: 0, description: 'line / polylineの太さ（px）。線分列への距離がlineWidth/2以内の画素がROI内' },
         innerRadius: { type: 'number', minimum: 0, maximum: 1 },
         maskMode: { enum: ['inside', 'outside'] },
         anchor: { enum: ['full', 'center', 'top-left', 'top-right', 'bottom-right', 'bottom-left', 'arbitrary'], description: '撮像条件にぶら下がらないROIの決め方。中央・四隅は幅高さだけ設定し画像サイズに追随。' },
@@ -186,6 +187,22 @@ const schema = {
         name: { $ref: '#/$defs/name' },
         version: { type: 'integer', minimum: 1 },
         units: { type: 'array', items: { $ref: '#/$defs/unit' } },
+        models: {
+          type: 'array',
+          description: 'システムモデル定義。形状/NCC/ORBテンプレートとONNXモデル。ジョブのブロックがmodelNameで名前参照する。paramsはモデル生成に関わるものだけ（探索・判定パラメータはブロック側）。編集はモデルタブのみ。旧params.templateUri/modelUriはインポート・読み込み時にここへ自動変換される。',
+          items: {
+            type: 'object',
+            required: ['id', 'name', 'kind', 'file'],
+            properties: {
+              id: { type: 'string' },
+              name: { $ref: '#/$defs/name' },
+              kind: { enum: Object.keys(MODEL_KIND_LABELS), description: Object.entries(MODEL_KIND_LABELS).map(([k, v]) => `${k}=${v}`).join(' / ') },
+              file: { type: 'string', description: 'モデルファイル（テンプレート画像／.onnx）のパスまたはURI' },
+              params: { type: 'object', description: 'kindごとのモデル生成パラメータ。' + Object.entries(MODEL_PARAM_DEFS).map(([kind, defs]) => `${kind}: ${defs.map((d) => d.key).join(', ') || 'なし'}`).join(' / '), additionalProperties: true },
+            },
+            additionalProperties: true,
+          },
+        },
         variables: { type: 'array', items: { $ref: '#/$defs/variable' } },
         finalJudgementExpression: { type: 'string', description: '例: 濃淡検査.判定 = OK and ブロブ検査.判定 = OK' },
         imageSave: { enum: ['OK', 'NG', 'all', 'none'] },
@@ -218,6 +235,22 @@ const schema = {
               sourceName: { type: 'string', description: '何のソースからのマスター画像か' },
               captureConditionName: { $ref: '#/$defs/name', description: 'マスター画像がぶら下がる撮像条件' },
               createdAt: { type: 'string' },
+            },
+            additionalProperties: true,
+          },
+        },
+        models: {
+          type: 'array',
+          description: 'システムモデル定義。形状/NCC/ORBテンプレートとONNXモデル。ジョブのブロックがmodelNameで名前参照する。paramsはモデル生成に関わるものだけ（探索・判定パラメータはブロック側）。編集はモデルタブのみ。旧params.templateUri/modelUriはインポート・読み込み時にここへ自動変換される。',
+          items: {
+            type: 'object',
+            required: ['id', 'name', 'kind', 'file'],
+            properties: {
+              id: { type: 'string' },
+              name: { $ref: '#/$defs/name' },
+              kind: { enum: Object.keys(MODEL_KIND_LABELS), description: Object.entries(MODEL_KIND_LABELS).map(([k, v]) => `${k}=${v}`).join(' / ') },
+              file: { type: 'string', description: 'モデルファイル（テンプレート画像／.onnx）のパスまたはURI' },
+              params: { type: 'object', description: 'kindごとのモデル生成パラメータ。' + Object.entries(MODEL_PARAM_DEFS).map(([kind, defs]) => `${kind}: ${defs.map((d) => d.key).join(', ') || 'なし'}`).join(' / '), additionalProperties: true },
             },
             additionalProperties: true,
           },

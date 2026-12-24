@@ -1,6 +1,9 @@
 import { ExpressionEvaluator } from './expression';
 import type { FlowUnit, Job, SystemDef } from './types';
-import { LEGACY_JUDGEMENT_PARAMS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
+import { LEGACY_JUDGEMENT_PARAMS, MODEL_PARAM_DEFS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
+import { MODEL_KINDS, modelParamKeys, requiredModelKind } from './models';
+import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
+import { profileRoiError } from './profile';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -195,10 +198,14 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         c.error(p, 'ユニットはオブジェクトでなければなりません');
         return;
       }
-      checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'preprocessGroups', 'params', 'cases', 'body']);
+      checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'modelName', 'preprocessGroups', 'params', 'cases', 'body']);
       if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名「${String(unit.name)}」は半角英数・日本語・アンダースコアのみ使えます`);
       else if (RESERVED_UNIT_NAMES.has(unit.name)) c.error(`${p}.name`, `ユニット名「${unit.name}」は式の予約語のため使えません（true / false / OK / NG / and / or）`);
-      const def = findUnitType(unit.kind, unit.inspectionType);
+      const legacyAreaColor = unit.kind === 'inspection' && unit.inspectionType === 'area-color';
+      if (legacyAreaColor) {
+        c.warn(`${p}.inspectionType`, 'エリア＋色（area-color）は廃止されました。濃淡検査（gray）へ自動変換されます', 'legacy-inspection-type');
+      }
+      const def = findUnitType(unit.kind, legacyAreaColor ? 'gray' : unit.inspectionType);
       if (!def) {
         c.error(p, unit.kind === 'inspection'
           ? `未知のinspectionTypeです: ${String(unit.inspectionType)}`
@@ -326,6 +333,41 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (unit.kind !== 'preprocess') c.error(p, 'preprocessRefNameは前処理ブロックでのみ使えます');
         else if (ctx.system && !(ctx.system.preprocessDefs ?? []).some((d: any) => d.name === unit.preprocessRefName)) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
       }
+      // Model reference (modelName): system model definition, kind must
+      // match the block. Legacy templateUri/modelUri and model-generation
+      // params on the block are warnings (import migrates them).
+      const requiredKind = requiredModelKind(unit);
+      if (unit.params && typeof unit.params === 'object') {
+        for (const legacyKey of ['templateUri', 'modelUri']) {
+          if (legacyKey in unit.params) c.warn(`${p}.params.${legacyKey}`, `旧形式の${legacyKey}です。システムモデル定義（modelName）へ自動変換されます`, 'legacy-model-uri');
+        }
+        if (requiredKind) {
+          for (const key of modelParamKeys(requiredKind)) {
+            if (key in unit.params) c.warn(`${p}.params.${key}`, `モデル生成パラメータ「${key}」はモデル定義側へ移りました（旧形式はインポート時に変換されます）`, 'legacy-model-param');
+          }
+        }
+      }
+      if (unit.modelName !== undefined && !requiredKind) {
+        c.error(p, 'modelNameはモデルを使うブロック（形状/NCC/ORB/ONNX検査・位置補正）でのみ使えます');
+      }
+      if (requiredKind) {
+        const legacyUri = unit.params?.templateUri || unit.params?.modelUri;
+        if (!unit.modelName && !legacyUri) {
+          // Position correction can still run from a master image.
+          if (!(unit.kind === 'position-correction' && (unit.masterImageName || unit.masterImageId))) {
+            c.error(p, `モデル（modelName）が未設定です。モデルタブで${requiredKind}を定義して選択してください`, 'broken-reference');
+          }
+        } else if (unit.modelName && ctx.system) {
+          const model = (ctx.system.models ?? []).find((m: any) => m.name === unit.modelName);
+          if (!model) c.reassign(p, `モデル「${unit.modelName}」がシステムにありません。再割り当てが必要です`);
+          else if (model.kind !== requiredKind) c.error(p, `モデル「${unit.modelName}」の種別（${model.kind}）がブロックに必要な種別（${requiredKind}）と一致しません`, 'model-kind-mismatch');
+          else if (requiredKind === 'onnx' && unit.inspectionType) {
+            const contract = String(model.params?.contract ?? ONNX_CONTRACTS[unit.inspectionType as OnnxInspectionType]?.[0] ?? '');
+            const allowed = ONNX_CONTRACTS[unit.inspectionType as OnnxInspectionType] ?? [];
+            if (contract && !allowed.includes(contract)) c.error(p, `モデル「${unit.modelName}」の出力契約（${contract}）は${unit.inspectionType}では使えません（選択肢: ${allowed.join(' / ')}）`, 'model-kind-mismatch');
+          }
+        }
+      }
       // ROI setting (roiRefs): image blocks only. Inspection measures inside
       // it (required); preprocess applies only inside it (unset = full
       // frame); position-correction searches inside it (unset = full frame).
@@ -373,6 +415,21 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         const roi = ctx.system?.rois.find((r: any) => r.name === ref);
         if (ctx.system && !roi) c.reassign(p, `システムROI「${ref}」がシステムにありません。再割り当てが必要です`);
         else if (roi?.masterImageId && unit.masterImageId && roi.masterImageId !== unit.masterImageId) c.error(p, `システムROI「${ref}」は別マスター画像用です`, 'master-mismatch');
+      }
+      if (unit.kind === 'inspection' && unit.inspectionType === 'profile') {
+        // Profile needs a projection axis (rect / rotated-rect / line /
+        // polyline). Catch it at import time when the ROI is known;
+        // the engine re-checks at run time for roiBlockName regions.
+        if (unit.roiBlockName) {
+          c.error(p, 'プロファイル検査にはROI出力ブロック（region）を使えません。投影軸が定義できる矩形・回転矩形・直線・フリーラインのシステムROIをroiRefsで指定してください', 'profile-roi-shape');
+        }
+        for (const ref of unit.roiRefs ?? []) {
+          const roi = ctx.system?.rois.find((r: any) => r.name === ref);
+          if (roi) {
+            const shapeError = profileRoiError(roi);
+            if (shapeError) c.error(p, shapeError, 'profile-roi-shape');
+          }
+        }
       }
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
@@ -439,7 +496,7 @@ export function validateSystem(system: any): ValidationResult {
     c.error('system', 'システムはオブジェクトでなければなりません');
     return c.result();
   }
-  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'variables', 'debugLog', 'runLog']);
+  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'models', 'variables', 'debugLog', 'runLog']);
   const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
   const sourceNames = new Set<string>();
   for (const [i, s] of (system.sources ?? []).entries()) {
@@ -470,9 +527,16 @@ export function validateSystem(system: any): ValidationResult {
     if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, 'システムROI名は半角英数・日本語・アンダースコアのみ使えます');
     if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `システムROI名「${r.name}」が重複しています`, 'duplicate-name');
     roiNames.add(r.name);
-    if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line', 'region'].includes(r.shape)) c.error(`system.rois[${i}].shape`, `未知のROI形状です: ${String(r.shape)}`);
+    if (!['rect', 'rotated-rect', 'circle', 'polygon', 'annulus', 'free', 'line', 'polyline', 'region'].includes(r.shape)) c.error(`system.rois[${i}].shape`, `未知のROI形状です: ${String(r.shape)}`);
     if (!['inside', 'outside'].includes(r.maskMode)) c.error(`system.rois[${i}].maskMode`, 'maskModeはinside / outsideです');
-    if (!(r.width > 0) || !(r.height > 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは正の数でなければなりません');
+    if (r.shape === 'line' || r.shape === 'polyline') {
+      // Open line band: points define the shape; width/height are the
+      // bounding box and may be zero on one axis (axis-aligned line).
+      if (!Array.isArray(r.points) || r.points.length < 2) c.error(`system.rois[${i}].points`, `${r.shape === 'polyline' ? 'フリーライン' : '直線'}ROIにはpointsが2点以上必要です`);
+      else if (r.points.some((pt: any) => typeof pt?.x !== 'number' || typeof pt?.y !== 'number')) c.error(`system.rois[${i}].points`, 'pointsの各点には数値のx / yが必要です');
+      if (r.lineWidth !== undefined && !(r.lineWidth > 0)) c.error(`system.rois[${i}].lineWidth`, 'lineWidth（線の太さ）は正の数でなければなりません');
+      if (!(r.width >= 0) || !(r.height >= 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは0以上でなければなりません');
+    } else if (!(r.width > 0) || !(r.height > 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは正の数でなければなりません');
     if (r.anchor && !['full','center','top-left','top-right','bottom-right','bottom-left','arbitrary'].includes(r.anchor)) c.error(`system.rois[${i}].anchor`, `未知の決め方です: ${String(r.anchor)}`);
     if (r.captureConditionName && !(system.captureUnits ?? []).some((cu: any) => cu.name === r.captureConditionName)) c.error(`system.rois[${i}]`, `撮像条件「${r.captureConditionName}」がありません`, 'broken-reference');
     if (r.shape === 'region' && !r.regionFile) c.error(`system.rois[${i}].regionFile`, 'region形状のシステムROIにはregionFile（保存済みランレングスファイルへの参照）が必要です');
@@ -499,6 +563,15 @@ export function validateSystem(system: any): ValidationResult {
       else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
       if (step.enabled !== undefined && typeof step.enabled !== 'boolean') c.error(`system.preprocessDefs[${i}].steps[${j}].enabled`, 'enabledは真偽値でなければなりません（省略時は有効）');
     }
+  }
+  const modelNames = new Set<string>();
+  for (const [i, m] of (system.models ?? []).entries()) {
+    if (!isValidName(m.name)) c.error(`system.models[${i}].name`, 'モデル名は半角英数・日本語・アンダースコアのみ使えます');
+    if (modelNames.has(m.name)) c.error(`system.models[${i}]`, `モデル名「${m.name}」が重複しています`, 'duplicate-name');
+    modelNames.add(m.name);
+    if (!MODEL_KINDS.includes(m.kind)) c.error(`system.models[${i}].kind`, `未知のモデル種別です: ${String(m.kind)}（${MODEL_KINDS.join(' / ')}）`);
+    if (typeof m.file !== 'string' || !m.file) c.error(`system.models[${i}].file`, 'モデルファイル（file）が必要です');
+    else checkParams(c, `system.models[${i}].params`, m.params ?? {}, MODEL_PARAM_DEFS[m.kind] ?? [], false);
   }
   if (system.debugLog) {
     const { maxFileKiB, generations } = system.debugLog;

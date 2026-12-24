@@ -1,5 +1,6 @@
 import type { PreprocessGroup, PreprocessStep, RasterImage, Roi, RunLengthRegion } from './types';
 import { assertColorInput, channelsFromSteps, hasEnabledSteps } from './domain';
+import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from './profile';
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionContains, regionFromSortedRuns, regionHoles, regionIntersection, regionPerimeter, regionTranslate, regionUnionAll, roiToRegion } from './region';
 export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data),domain:im.domain,channels:im.channels});
 /** X-intervals [x0,x1) of the domain on row y, intersected with
@@ -96,15 +97,32 @@ function assertStepColorInput(step:PreprocessStep,channels:1|3):void{
  * channel count: grayscale/threshold/auto-threshold/edge/
  * channel-extract/color-extract/range-threshold make the image
  * 1-channel and it never goes back to color. `domain` (default:
- * input.domain) limits the threshold histogram to valid pixels; step
- * writes outside the domain still happen but those pixels are invalid
- * and never measured. */
+ * input.domain) limits the threshold histogram to valid pixels, and
+ * outside-domain pixels are blanked (0) before every step so
+ * neighbourhood steps never read invalid raw pixels. */
 export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[],domain?:RunLengthRegion):RasterImage{
   let im=cloneRaster(input);
   if(domain)im.domain=domain;
   let channels:1|3=im.channels??3;
+  // Outside the domain is invalid/blank: zero it before every step so
+  // neighbourhood steps (blur / median / morphology / edge / ...)
+  // never read raw invalid pixels into valid ones, and a step that
+  // writes outside (invert etc.) cannot leak back in at the next step.
+  // Blank is value-independent (0), matching the native path.
+  const blankOutsideDomain=()=>{
+    if(!im.domain)return;
+    for(let y=0;y<im.height;y++){
+      let x=0;
+      for(const[sx0,sx1]of domainSpans(im.domain,y,0,im.width)){
+        for(;x<sx0;x++){const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=0}
+        x=Math.max(x,sx1);
+      }
+      for(;x<im.width;x++){const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=0}
+    }
+  };
   for(const step of steps){
     if(step.enabled===false)continue;
+    blankOutsideDomain();
     assertStepColorInput(step,channels);
     const p=step.params;
     if(step.type==='median'){const k0=Math.max(1,Math.round(Number(p.ksize??3)));const k=k0%2===0?k0+1:k0;const r=Math.floor(k/2);const src=cloneRaster(im);const grayOnly=k>5;for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const vals:number[][]=[[],[],[]];for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){const i=(yy*im.width+xx)*4;if(grayOnly)vals[0].push((src.data[i]+src.data[i+1]+src.data[i+2])/3);else{vals[0].push(src.data[i]);vals[1].push(src.data[i+1]);vals[2].push(src.data[i+2])}}const o=(y*im.width+x)*4;const med=(a:number[])=>{a.sort((u,v)=>u-v);return a[Math.floor(a.length/2)]};if(grayOnly){const v=med(vals[0]);im.data[o]=im.data[o+1]=im.data[o+2]=v}else{im.data[o]=med(vals[0]);im.data[o+1]=med(vals[1]);im.data[o+2]=med(vals[2])}}}
@@ -133,9 +151,72 @@ export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[],doma
     else if(step.type==='grayscale'){const method=String(p.method??'mean');const offset=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=grayscaleValue(im.data[i],im.data[i+1],im.data[i+2],method,offset);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='channel-extract'){const ch=String(p.channel??'R');for(let i=0;i<im.data.length;i+=4){const v=channelValue(im.data[i],im.data[i+1],im.data[i+2],ch);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='invert'){for(let i=0;i<im.data.length;i+=4){im.data[i]=255-im.data[i];im.data[i+1]=255-im.data[i+1];im.data[i+2]=255-im.data[i+2]}}
-    else if(step.type==='contrast'){const f=Number(p.factor??1.2);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp((im.data[i+c]-128)*f+128,0,255)}
+    else if(step.type==='contrast'){const f=Number(p.factor??1.2),beta=Number(p.beta??0);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp(Math.abs(im.data[i+c]*f+beta),0,255)} // convertScaleAbs parity with native
+    else if(step.type==='morphology'||step.type==='bilateral'){
+      // Simulation equivalents (were silently ignored before the mask
+      // audit). Morphology: per-channel min/max over the structuring
+      // element (rect/cross/ellipse), composed for open/close/
+      // gradient/tophat/blackhat, iterations applied. Bilateral:
+      // spatial+range weighted average per channel.
+      const morph=(src:RasterImage,mode:'erode'|'dilate'):RasterImage=>{
+        const kx=Math.max(1,Math.round(Number(p.ksize_x??3))),ky=Math.max(1,Math.round(Number(p.ksize_y??3)));
+        const rx=Math.floor(kx/2),ry=Math.floor(ky/2),shape=String(p.shape??'MORPH_RECT');
+        const out=cloneRaster(src);
+        for(let y=0;y<src.height;y++)for(let x=0;x<src.width;x++){
+          const acc=[mode==='erode'?255:0,mode==='erode'?255:0,mode==='erode'?255:0];
+          for(let yy=y-ry;yy<=y+ry;yy++)for(let xx=x-rx;xx<=x+rx;xx++){
+            if(xx<0||yy<0||xx>=src.width||yy>=src.height)continue;
+            if(shape==='MORPH_CROSS'&&xx!==x&&yy!==y)continue;
+            if(shape==='MORPH_ELLIPSE'&&rx>0&&ry>0&&((xx-x)/rx)**2+((yy-y)/ry)**2>1)continue;
+            const i=(yy*src.width+xx)*4;
+            for(let c=0;c<3;c++)acc[c]=mode==='erode'?Math.min(acc[c],src.data[i+c]):Math.max(acc[c],src.data[i+c]);
+          }
+          const o=(y*src.width+x)*4;out.data[o]=acc[0];out.data[o+1]=acc[1];out.data[o+2]=acc[2];
+        }
+        return out;
+      };
+      if(step.type==='morphology'){
+        const op=String(p.operation??'MORPH_ERODE');
+        const iterations=Math.max(1,Math.round(Number(p.iterations??1)));
+        const once=(src:RasterImage):RasterImage=>{
+          if(op==='MORPH_ERODE')return morph(src,'erode');
+          if(op==='MORPH_DILATE')return morph(src,'dilate');
+          if(op==='MORPH_OPEN')return morph(morph(src,'erode'),'dilate');
+          if(op==='MORPH_CLOSE')return morph(morph(src,'dilate'),'erode');
+          const out=cloneRaster(src);
+          const base=op==='MORPH_GRADIENT'?null
+            :op==='MORPH_TOPHAT'?morph(morph(src,'erode'),'dilate')
+            :morph(morph(src,'dilate'),'erode'); // MORPH_BLACKHAT
+          const dil=op==='MORPH_GRADIENT'?morph(src,'dilate'):null;
+          const ero=op==='MORPH_GRADIENT'?morph(src,'erode'):null;
+          for(let i=0;i<src.data.length;i+=4)for(let c=0;c<3;c++){
+            out.data[i+c]=op==='MORPH_GRADIENT'?clamp(dil!.data[i+c]-ero!.data[i+c],0,255)
+              :op==='MORPH_TOPHAT'?clamp(src.data[i+c]-base!.data[i+c],0,255)
+              :clamp(base!.data[i+c]-src.data[i+c],0,255);
+          }
+          return out;
+        };
+        for(let it=0;it<iterations;it++)im=once(im);
+      }else{
+        const diameter=Math.max(0,Math.round(Number(p.diameter??5)));
+        const r=diameter>0?Math.floor(diameter/2):Math.max(1,Math.round(Number(p.sigmaSpace??8)*1.5));
+        const sigmaColor=Math.max(1,Number(p.sigmaColor??15)),sigmaSpace=Math.max(1,Number(p.sigmaSpace??8));
+        const src=cloneRaster(im);
+        for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){
+          const o=(y*im.width+x)*4;const acc=[0,0,0];let wsum=0;
+          for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){
+            const i=(yy*im.width+xx)*4;
+            const dColor=Math.hypot(src.data[i]-src.data[o],src.data[i+1]-src.data[o+1],src.data[i+2]-src.data[o+2]);
+            const w=Math.exp(-((xx-x)**2+(yy-y)**2)/(2*sigmaSpace*sigmaSpace)-dColor*dColor/(2*sigmaColor*sigmaColor));
+            wsum+=w;for(let c=0;c<3;c++)acc[c]+=w*src.data[i+c];
+          }
+          for(let c=0;c<3;c++)im.data[o+c]=acc[c]/Math.max(1e-9,wsum);
+        }
+      }
+    }
     else if(step.type==='edge'){const src=cloneRaster(im);for(let y=1;y<im.height-1;y++)for(let x=1;x<im.width-1;x++){const gx=grayAt(src,x+1,y)-grayAt(src,x-1,y);const gy=grayAt(src,x,y+1)-grayAt(src,x,y-1);const v=clamp(Math.hypot(gx,gy),0,255);const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='color-extract'){const hue=Number(p.hue??0);for(let i=0;i<im.data.length;i+=4){const max=Math.max(im.data[i],im.data[i+1],im.data[i+2]);const min=Math.min(im.data[i],im.data[i+1],im.data[i+2]);const sat=max? (max-min)/max:0;const v=sat>0.25&&Math.abs(max-hue)<180?max:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else throw new Error(`未対応の前処理です: ${step.type}`);
     channels=channelsFromSteps([step],channels);
   }
   im.channels=channels;
@@ -209,18 +290,25 @@ export function pointInRoi(x:number,y:number,roi:Roi):boolean{
   else if(roi.shape==='rotated-rect'){const cx=roi.x+roi.width/2,cy=roi.y+roi.height/2;const rad=-(roi.angle??0)*Math.PI/180;const dx=x-cx,dy=y-cy;const lx=dx*Math.cos(rad)-dy*Math.sin(rad),ly=dx*Math.sin(rad)+dy*Math.cos(rad);inside=Math.abs(lx)<=roi.width/2&&Math.abs(ly)<=roi.height/2}
   else if(roi.shape==='circle'||roi.shape==='annulus'){const cx=roi.x+roi.width/2,cy=roi.y+roi.height/2;const d=Math.hypot((x-cx)/(roi.width/2),(y-cy)/(roi.height/2));inside=d<=1&&(roi.shape!=='annulus'||d>=(roi.innerRadius??0.5))}
   else if(roi.shape==='polygon'||roi.shape==='free'){const pts=roi.points??[];if(pts.length>=3){let c=false;for(let i=0,j=pts.length-1;i<pts.length;j=i++){const xi=pts[i].x,yi=pts[i].y,xj=pts[j].x,yj=pts[j].y;if(((yi>y)!==(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi)+xi))c=!c}inside=c}}
-  else if(roi.shape==='line'){const pts=roi.points??[];const half=(roi.lineWidth??3)/2;for(let i=0;i+1<pts.length;i++){const a=pts[i],b=pts[i+1];const vx=b.x-a.x,vy=b.y-a.y;const len2=vx*vx+vy*vy||1;const t=Math.max(0,Math.min(1,((x-a.x)*vx+(y-a.y)*vy)/len2));const d=Math.hypot(x-(a.x+t*vx),y-(a.y+t*vy));if(d<=half){inside=true;break}}}
+  else if(roi.shape==='line'||roi.shape==='polyline'){const pts=roi.points??[];const half=(roi.lineWidth??3)/2;for(let i=0;i+1<pts.length;i++){const a=pts[i],b=pts[i+1];const vx=b.x-a.x,vy=b.y-a.y;const len2=vx*vx+vy*vy||1;const t=Math.max(0,Math.min(1,((x-a.x)*vx+(y-a.y)*vy)/len2));const d=Math.hypot(x-(a.x+t*vx),y-(a.y+t*vy));if(d<=half){inside=true;break}}}
   return roi.maskMode==='outside'?!inside:inside;
 }
+export function roiBounds(im:{width:number;height:number},roi?:Roi){
+  if(!roi||roi.maskMode==='outside')return{x0:0,y0:0,x1:im.width,y1:im.height};
+  // Line / polyline: bound by the points themselves plus half the line
+  // width (x/y/width/height are only the editor's bounding box and may
+  // be stale or zero on one axis for a straight vertical/horizontal line).
+  if((roi.shape==='line'||roi.shape==='polyline')&&roi.points?.length){
+    const half=(roi.lineWidth??8)/2+1;
+    const xs=roi.points.map(p=>p.x),ys=roi.points.map(p=>p.y);
+    return{x0:Math.max(0,Math.floor(Math.min(...xs)-half)),y0:Math.max(0,Math.floor(Math.min(...ys)-half)),x1:Math.min(im.width,Math.ceil(Math.max(...xs)+half)),y1:Math.min(im.height,Math.ceil(Math.max(...ys)+half))};
+  }
+  const expand=roi.shape==='rotated-rect'?Math.hypot(roi.width,roi.height)/2:0;
+  return{x0:Math.max(0,Math.floor(roi.x-expand)),y0:Math.max(0,Math.floor(roi.y-expand)),x1:Math.min(im.width,Math.ceil(roi.x+roi.width+expand)),y1:Math.min(im.height,Math.ceil(roi.y+roi.height+expand))}}
 export function roiPixels(im:RasterImage,roi?:Roi){const pts:{x:number;y:number}[]=[];if(!roi){for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++)pts.push({x,y});return pts}
-  // Scan the bounding box, expanded for rotation / line width / outside mask.
-  const expand=roi.shape==='rotated-rect'?Math.hypot(roi.width,roi.height)/2:roi.shape==='line'?(roi.lineWidth??3):0;
-  const full=roi.maskMode==='outside';
-  const x0=full?0:Math.max(0,Math.floor(roi.x-expand)),y0=full?0:Math.max(0,Math.floor(roi.y-expand));
-  const x1=full?im.width:Math.min(im.width,Math.ceil(roi.x+roi.width+expand)),y1=full?im.height:Math.min(im.height,Math.ceil(roi.y+roi.height+expand));
-  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(pointInRoi(x,y,roi))pts.push({x,y});
+  const b=roiBounds(im,roi);
+  for(let y=b.y0;y<b.y1;y++)for(let x=b.x0;x<b.x1;x++)if(pointInRoi(x,y,roi))pts.push({x,y});
   return pts}
-export function roiBounds(im:{width:number;height:number},roi?:Roi){if(!roi||roi.maskMode==='outside')return{x0:0,y0:0,x1:im.width,y1:im.height};const expand=roi.shape==='rotated-rect'?Math.hypot(roi.width,roi.height)/2:roi.shape==='line'?(roi.lineWidth??3):0;return{x0:Math.max(0,Math.floor(roi.x-expand)),y0:Math.max(0,Math.floor(roi.y-expand)),x1:Math.min(im.width,Math.ceil(roi.x+roi.width+expand)),y1:Math.min(im.height,Math.ceil(roi.y+roi.height+expand))}}
 /** Basic measurement over domain ∩ ROI only: count is the number of
  * valid pixels, and mean/min/max never see domain-outside pixels.
  * On a 1-channel image meanR/meanG/meanB equal mean (R=G=B truth). */
@@ -277,9 +365,53 @@ export function extractAreaRegion(im:RasterImage,opts:{threshold?:number;invert?
   return{region:union,components:list};
 }
 export function blobs(im:RasterImage,threshold=128,roi?:Roi){return extractRegions(im,{threshold,invert:true,minArea:3},roi).map(({region,...rest})=>rest)}
-/** Profile over domain ∩ ROI: each position averages valid pixels
- * only, and a column/row with no valid pixel produces no point. */
-export function profile(im:RasterImage,roi?:Roi,direction:'x'|'y'='x'){const b=roiBounds(im,roi);const size=direction==='x'?im.width:im.height;const sums=new Float64Array(size),counts=new Float64Array(size);for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(im.domain,y,b.x0,b.x1))for(let x=sx0;x<sx1;x++){if(roi&&!pointInRoi(x,y,roi))continue;const k=direction==='x'?x:y;sums[k]+=grayAt(im,x,y);counts[k]++}const arr:{pos:number;value:number}[]=[];for(let k=0;k<size;k++)if(counts[k])arr.push({pos:k,value:sums[k]/counts[k]});let edge=arr[0],maxDiff=0;for(let i=1;i<arr.length;i++){const d=Math.abs(arr[i].value-arr[i-1].value);if(d>maxDiff){maxDiff=d;edge=arr[i]}}const vals=arr.map(a=>a.value);return{points:arr,edgePosition:edge?.pos??0,edgeWidth:maxDiff?Math.abs((Math.max(...vals)-Math.min(...vals))/maxDiff):0,peak:arr.reduce((a,b)=>b.value>a.value?b:a,arr[0]),valley:arr.reduce((a,b)=>b.value<a.value?b:a,arr[0]),mean:vals.reduce((a,b)=>a+b,0)/Math.max(1,vals.length),min:Math.min(...vals),max:Math.max(...vals)}}
+/** Profile over domain ∩ ROI. Only rect / rotated-rect / line /
+ * polyline ROIs have a projection axis (see profile.ts); anything
+ * else is a reasoned error. A rect projects onto its width
+ * (direction 'x') or height ('y') axis; a rotated-rect always
+ * projects onto its width axis (the angle direction, direction is
+ * ignored). pos is in local coordinates
+ * (origin at the rectangle's top-left corner); lines sample along
+ * their length with pos = cumulative distance from the first point.
+ * Each position averages valid (domain ∩ ROI) pixels only; a position
+ * with no valid pixel produces no point. */
+export function profile(im:RasterImage,roi?:Roi,direction:'x'|'y'='x',smoothingWidth=1){
+  const shapeError=profileRoiError(roi);
+  if(shapeError)throw new Error(shapeError);
+  const b=roiBounds(im,roi);
+  const sums=new Map<number,number>(),counts=new Map<number,number>();
+  const add=(pos:number,value:number)=>{sums.set(pos,(sums.get(pos)??0)+value);counts.set(pos,(counts.get(pos)??0)+1)};
+  if(roi&&(roi.shape==='line'||roi.shape==='polyline')){
+    const pts=roi.points??[];const lengths=polylineLengths(pts);const half=(roi.lineWidth??8)/2;
+    for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(im.domain,y,b.x0,b.x1))for(let x=sx0;x<sx1;x++){
+      // Closest segment wins, so joint areas are counted once.
+      let bestDist=Infinity,bestS=0;
+      for(let i=1;i<pts.length;i++){
+        const a=pts[i-1],c=pts[i];const vx=c.x-a.x,vy=c.y-a.y;const len2=vx*vx+vy*vy||1;
+        const t=Math.max(0,Math.min(1,((x-a.x)*vx+(y-a.y)*vy)/len2));
+        const d=Math.hypot(x-(a.x+t*vx),y-(a.y+t*vy));
+        if(d<bestDist){bestDist=d;bestS=lengths[i-1]+t*(lengths[i]-lengths[i-1])}
+      }
+      if(bestDist<=half)add(Math.floor(bestS),grayAt(im,x,y));
+    }
+  }else{
+    const rect=roi??{x:0,y:0,width:im.width,height:im.height,angle:0};
+    const angle=roi?.shape==='rotated-rect'?(roi.angle??0):0;
+    const rad=angle*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad);
+    const cx=rect.x+rect.width/2,cy=rect.y+rect.height/2;
+    for(let y=b.y0;y<b.y1;y++)for(const[sx0,sx1]of domainSpans(im.domain,y,b.x0,b.x1))for(let x=sx0;x<sx1;x++){
+      const dx=x-cx,dy=y-cy;
+      const u=dx*cos+dy*sin+rect.width/2;
+      const v=-dx*sin+dy*cos+rect.height/2;
+      if(u<0||u>=rect.width||v<0||v>=rect.height)continue;
+      add(Math.floor(roi?.shape==='rect'&&direction==='y'?v:u),grayAt(im,x,y));
+    }
+  }
+  const raw:ProfilePoint[]=[...sums.keys()].sort((a,c)=>a-c).map(pos=>({pos,value:sums.get(pos)!/counts.get(pos)!}));
+  if(!raw.length)throw new Error(`計測ROI「${roi?.name??''}」とドメイン（前処理ROI）の交差が空です`);
+  const summary=summarizeProfile(raw,smoothingWidth);
+  return{...summary,peak:{pos:summary.points.find(p=>p.value===summary.peak)?.pos??0,value:summary.peak},valley:{pos:summary.points.find(p=>p.value===summary.valley)?.pos??0,value:summary.valley}};
+}
 export function ncc(im:RasterImage,template:RasterImage){let best={score:-1,x:0,y:0};const tw=Math.min(template.width,im.width),th=Math.min(template.height,im.height);for(let y=0;y<=im.height-th;y+=4)for(let x=0;x<=im.width-tw;x+=4){let a=0,b=0,c=0;for(let yy=0;yy<th;yy+=4)for(let xx=0;xx<tw;xx+=4){const u=grayAt(im,x+xx,y+yy)-128,v=grayAt(template,xx,yy)-128;a+=u*v;b+=u*u;c+=v*v}const score=a/Math.max(1,Math.sqrt(b*c));if(score>best.score)best={score,x,y}}return best}
 
 export function downscaleRaster(im:RasterImage,maxDimension=1280):RasterImage{
@@ -349,7 +481,13 @@ export function geometrySim(unit: { params?: Record<string, unknown>; name: stri
   const shape = String(p.shape ?? 'bounding-rect');
   const b = roiBounds(im, roi);
   const gray = new Float64Array(im.width * im.height);
-  for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) gray[y * im.width + x] = grayAt(im, x, y);
+  // Masked field: outside domain ∩ ROI is blank (0), so the Laplacian
+  // at a valid pixel never reads invalid raw neighbours (native path
+  // zeroes outside the mask the same way).
+  for (let y = b.y0; y < b.y1; y++) for (const [sx0, sx1] of domainSpans(im.domain, y, b.x0, b.x1)) for (let x = sx0; x < sx1; x++) {
+    if (roi && !pointInRoi(x, y, roi)) continue;
+    gray[y * im.width + x] = grayAt(im, x, y);
+  }
   let field = gray;
   if (String(p.edgeMode ?? 'none') === 'laplacian') {
     field = new Float64Array(im.width * im.height);

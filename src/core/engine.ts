@@ -1,12 +1,15 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
 import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, geometrySim, measureBasic, profile } from './image';
-import { assertColorInput, channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
+import { profileRoiError } from './profile';
+import { channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
+import { requiredModelKind, resolveModel, withResolvedModel } from './models';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
+import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './overlay';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<'pressed'|'timeout'|'cancelled'>;
@@ -76,6 +79,7 @@ export class ExecutionEngine{
   return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined,domain:undefined})),simulation}}
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
  private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
+  ctx.regionsByBlock.delete(unit.name);ctx.lastRoisByBlock.delete(unit.name);
   try{
    if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit,{simulation:ctx.simulation});ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??'',...(ctx.simulation?{simulated:true}:{})}}
    else if(unit.kind==='preprocess'){if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');const src=ctx.frameByBlock.get(unit.captureBlockName);if(!src)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);if(!unit.preprocessRefName&&!unit.preprocess?.length)throw new Error('システム前処理が未選択です');const refSteps=unit.preprocessRefName?(()=>{const def=(ctx.system.preprocessDefs??[]).find(d=>d.name===unit.preprocessRefName);if(!def)throw new Error(`システム前処理「${unit.preprocessRefName}」がありません`);return def.steps})():[];const rois=await this.resolveBlockRois(unit,ctx,src);ctx.lastRoisByBlock.set(unit.name,rois);const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(unit.captureBlockName)??[]),{steps:[...refSteps,...(unit.preprocess??[])],rois:rois.length?rois:undefined}];ctx.preprocessByBlock.set(unit.name,groups);
@@ -111,7 +115,20 @@ export class ExecutionEngine{
     if(j.reasons.length)outputs.judgementReasons=[...((outputs.judgementReasons as string[])??[]),...j.reasons] as unknown as Value;
    }
   }catch(e){if(e instanceof BreakSignal||e instanceof ContinueSignal||e instanceof EndSignal)throw e;judgement='NG';error=e instanceof Error?e.message:String(e);outputs.error=error}
-  outputs.判定=judgement;const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date())};results.push(result);ctx.outputs.set(unit.name,outputs);
+  outputs.判定=judgement;
+  // Overlay: drawing items in captured-image coordinates, generated
+  // centrally from outputs/ROIs/regions (src/core/overlay.ts) and
+  // stored as data on the result, so the run tab and saved logs can
+  // redraw them over the image. Simulation takes the same path.
+  const overlayFrameRef=unit.kind==='capture'?ctx.frameByBlock.get(unit.name):unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
+  let overlay:UnitResult['overlay'];let overlayFrame:UnitResult['overlayFrame'];let overlayTruncated:number|undefined;
+  if(overlayFrameRef&&overlayFrameRef.width>0&&overlayFrameRef.height>0){
+   overlayFrame={uri:overlayFrameRef.uri,width:overlayFrameRef.width,height:overlayFrameRef.height};
+   const built=buildOverlay({unit,outputs,judgement,rois:ctx.lastRoisByBlock.get(unit.name)??[],regions:ctx.regionsByBlock.get(unit.name),frameWidth:overlayFrameRef.width,frameHeight:overlayFrameRef.height,limits:overlayLimitsFromRunLog(this.system.runLog)});
+   if(built.items.length)overlay=built.items;
+   if(built.truncated)overlayTruncated=built.truncated;
+  }
+  const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date()),overlay,overlayFrame,overlayTruncated};results.push(result);ctx.outputs.set(unit.name,outputs);
   if(this.hooks.onUnitLog&&(unit.saveLog||ctx.forceSaveLog)){
     ctx.stepCounter+=1;
     const frame=unit.kind==='capture'?ctx.frameByBlock.get(unit.name):unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
@@ -184,7 +201,19 @@ export class ExecutionEngine{
   return effective;
  }
  private async runMaskOp(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  // A named input block that produced no frame is a reasoned error,
+  // never a silent fall-back to whatever frame happens to be current.
+  if(unit.captureBlockName&&!ctx.frameByBlock.has(unit.captureBlockName))throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
   const frame=(unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):undefined)??ctx.currentFrame;
+  // Domain restriction: when the input image carries a domain
+  // (preprocess ROI), mask algebra sees domain pixels only — inputs
+  // are intersected with the domain before the operation (so
+  // connection splits at the domain boundary) and outputs are
+  // intersected again after it (so complement / dilation cannot
+  // create mask outside the domain). Without an input image (pure
+  // mask algebra) or without a domain there is no restriction.
+  const domain=frame?.domain;
+  const restrict=(r:RunLengthRegion):RunLengthRegion=>domain?regionIntersection(r,domain):r;
   const correction=unit.captureBlockName?ctx.correctionByBlock.get(unit.captureBlockName):undefined;
   let width=frame?.width??0,height=frame?.height??0;
   const resolvedRois:Roi[]=[];
@@ -194,14 +223,14 @@ export class ExecutionEngine{
   };
   const resolveMaskRef=async(refName:string):Promise<RunLengthRegion[]>=>{
     const produced=ctx.regionsByBlock.get(refName);
-    if(produced)return produced.map(applyCorrection);
+    if(produced)return produced.map(r=>restrict(applyCorrection(r)));
     if(this.system.rois.some(x=>x.name===refName)){
       if(!width||!height)throw new Error('システムROIをマスク演算に使うには基準画像（captureBlockName）が必要です');
       const dummyFrame:FrameRef=frame??{id:'mask-frame',sourceId:'mask',width,height,timestamp:'',orientation:0,mirrored:false};
       const resolved=await this.resolveBlockRois({...unit,roiRefs:[refName],roiBlockName:undefined},ctx,dummyFrame);
       resolvedRois.push(...resolved);
       ctx.lastRoisByBlock.set(unit.name,resolvedRois);
-      return resolved.map(r=>roiToRegion(r,width,height));
+      return resolved.map(r=>restrict(roiToRegion(r,width,height)));
     }
     throw new Error(`マスク入力「${refName}」が見つかりません（先行マスクブロックまたはシステムROIを指定してください）`);
   };
@@ -239,7 +268,7 @@ export class ExecutionEngine{
     }
   }else{
     const inputs:RunLengthRegion[]=[];
-    const pushRegion=(r:RunLengthRegion)=>{inputs.push(applyCorrection(r))};
+    const pushRegion=(r:RunLengthRegion)=>{inputs.push(restrict(applyCorrection(r)))};
     if(unit.roiBlockName){
       const produced=ctx.regionsByBlock.get(unit.roiBlockName);
       if(!produced)throw new Error(`入力マスクブロック「${unit.roiBlockName}」の出力がありません`);
@@ -256,7 +285,7 @@ export class ExecutionEngine{
       const dummyFrame:FrameRef=frame??{id:'mask-frame',sourceId:'mask',width,height,timestamp:'',orientation:0,mirrored:false};
       const resolved=await this.resolveBlockRois({...unit,roiBlockName:undefined},ctx,dummyFrame);
       ctx.lastRoisByBlock.set(unit.name,resolved);
-      for(const r of resolved)inputs.push(roiToRegion(r,width,height));
+      for(const r of resolved)inputs.push(restrict(roiToRegion(r,width,height)));
     }
     if(!inputs.length)throw new Error('マスク演算の入力（maskInput1 / maskInput2 または roiBlockName / maskBlockNames / roiRefs）が未設定です');
     const merged=()=>merge(inputs);
@@ -264,6 +293,12 @@ export class ExecutionEngine{
     else if(op==='intersection')outRegions=[inputs.slice(1).reduce((a,b)=>regionIntersection(a,b),inputs[0])];
     else if(op==='difference')outRegions=[inputs.length>=2?inputs.slice(1).reduce((a,b)=>regionDifference(a,b),inputs[0]):inputs[0]];
     else outRegions=runUnary(merged());
+  }
+  if(domain){
+    outRegions=outRegions.map(restrict);
+    // Connection after restriction can split a component at the
+    // domain boundary; re-split so each RetRoi[i] stays connected.
+    if(op==='connection')outRegions=outRegions.flatMap(r=>regionConnection(r,connectivity));
   }
   ctx.regionsByBlock.set(unit.name,outRegions);
   let files:string[]=outRegions.map(()=>'');
@@ -288,15 +323,24 @@ export class ExecutionEngine{
   const frame=ctx.frameByBlock.get(unit.captureBlockName);
   if(!frame)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
   const master=(this.system.masterImages??[]).find(m=>m.name===unit.masterImageName||m.id===unit.masterImageId);
-  const templateUri=String(unit.params?.templateUri??'')||master?.uri||'';
-  if(!templateUri)throw new Error('位置補正のマスター画像が未設定です（入力値無効）');
+  // Model definition (modelName) wins; a master image remains a valid
+  // template source. Legacy params.templateUri migrates on load/import.
+  let modelParams:Record<string,unknown>={};
+  let templateUri=String(unit.params?.templateUri??'')||master?.uri||'';
+  if(unit.modelName){
+    const resolved=resolveModel(this.system,unit);
+    if('error' in resolved)throw new Error(resolved.error);
+    templateUri=resolved.model.file;
+    modelParams=withResolvedModel(unit,resolved.model).params??{};
+  }
+  if(!templateUri)throw new Error('位置補正のモデル／マスター画像が未設定です（入力値無効）');
   const reference={x:Number(unit.params?.referenceX??(master?master.width/2:frame.width/2)),y:Number(unit.params?.referenceY??(master?master.height/2:frame.height/2))};
   const method=String(unit.params?.method??'orb');
   const searchRois=await this.resolveBlockRois(unit,ctx,frame);
   ctx.lastRoisByBlock.set(unit.name,searchRois);
   if(searchRois.length&&method!=='ncc')throw new Error(`位置補正のROI（探索範囲）はNCC方式のみ対応です（現在: ${method}）。ROIを外すか方式をnccにしてください`);
   const groups=ctx.preprocessByBlock.get(unit.captureBlockName)??[];
-  const probeBase:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...unit.params,templateUri},preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+  const probeBase:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...modelParams,...unit.params,templateUri},preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
   // Multiple search ROIs: probe each, keep the best score (推測・判断待ち).
   let native:Record<string,Value>|null=null;
   let probeError:string|undefined;
@@ -342,15 +386,25 @@ export class ExecutionEngine{
   // runs in the context for downstream roiBlockName blocks.
   const produced:RunLengthRegion[]=[];
   const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(rawUnit.captureBlockName!)??[]),...(rawUnit.preprocess?.length?[{steps:rawUnit.preprocess}]:[])];
-  // Area+color on a 1-channel image (grayscale/binarized upstream) is
-  // a reasoned NG on both paths; judged here before dispatch (the
-  // native path judges the same way, double-checking is fine).
-  if(rawUnit.inspectionType==='area-color')assertColorInput(channelsFromGroups(groups,frame.channels??3),'エリア＋色検査（area-color）');
   for(const roi of list){
     // Measurement sees domain ∩ measurement ROI only. An empty
     // intersection is a reasoned NG, never silently widened.
     if(frame.width>0&&frame.height>0&&regionStats(effectiveRegion(roi,frame.domain,frame.width,frame.height)).area===0)throw new Error(`計測ROI「${roi.name}」とドメイン（前処理ROI）の交差が空です`);
-    const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+    // Profile needs a projection axis: reject other ROI shapes before
+    // either execution path can silently project onto the image axes.
+    if(rawUnit.inspectionType==='profile'){const shapeError=profileRoiError(roi);if(shapeError)throw new Error(shapeError)}
+    let unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+    if(requiredModelKind(rawUnit)){
+      const legacyUri=String(rawUnit.params?.templateUri??rawUnit.params?.modelUri??'');
+      if(rawUnit.modelName||!legacyUri){
+        const resolved=resolveModel(this.system,rawUnit);
+        if('error' in resolved)throw new Error(resolved.error);
+        unit=withResolvedModel(unit,resolved.model);
+      }
+      // Legacy params.templateUri/modelUri: normally migrated on
+      // load/import (validator warns); if one reaches the engine it
+      // still runs as before rather than failing the inspection.
+    }
     const native=await this.hooks.inspectNative?.(unit,frame);
     const one=native??await this.inspectOne(unit,frame,roi);
     const regions=(one as Record<string,unknown>).__regions as RunLengthRegion[]|undefined;
@@ -385,12 +439,18 @@ export class ExecutionEngine{
     out.RetRoi=descriptors as unknown as Value;
     out.rois=descriptors as unknown as Value;
   }
-  return out;
+  // Scalar summaries (labelsText / valuesText / detectionsText) so
+  // CSV columns and judgement expressions can use array outputs.
+  return withScalarSummaries(out);
  }
  private async inspectOne(unit:FlowUnit,frame:FrameRef,roiIn?:Roi):Promise<Record<string,Value>>{let roi=roiIn;let source=frame.raster;let offsetX=0,offsetY=0;
   if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;offsetX=region.offsetX;offsetY=region.offsetY;if(roi&&(offsetX||offsetY))roi={...roi,x:roi.x-offsetX,y:roi.y-offsetY,points:roi.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:roi.region?regionTranslate(roi.region,-offsetX,-offsetY,source.width,source.height):undefined}}}
   const shift=(r:Roi):Roi=>(offsetX||offsetY)?{...r,x:r.x-offsetX,y:r.y-offsetY,points:r.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:r.region?regionTranslate(r.region,-offsetX,-offsetY,source?.width??r.region.width,source?.height??r.region.height):undefined}:r;
   const groups=(unit.preprocessGroups??(unit.preprocess?.length?[{steps:unit.preprocess}]:[])).map(g=>({steps:g.steps,rois:g.rois?.map(shift)}));
+  // A frame with a real image URI whose raster could not be loaded
+  // is a reasoned error, never a silent measurement of the demo
+  // image. The demo raster is only for image-less simulation.
+  if(!source&&frame.uri)throw new Error('撮像画像を読み込めませんでした（シミュレーション経路でラスタ化に失敗）');
   const base=source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480));
   const processed=applyPreprocessGroups(base,groups);
   // Carry the domain/channels onto the raster the measurement sees.
@@ -405,7 +465,7 @@ export class ExecutionEngine{
   }
   const raster:RasterImage={...processed,domain,channels:channelsFromGroups(groups,base.channels??3)};
   const type=unit.inspectionType??'gray';
-  if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
+  if(type==='gray')return measureBasic(raster,roi) as unknown as Record<string,Value>;
   if(type==='blob'||type==='area'){
     const opts={threshold:Number(unit.params?.threshold??128),invert:unit.params?.invert!==false,minArea:Math.max(1,Number(unit.params?.minArea??(type==='blob'?3:1))),maxArea:Math.max(0,Number(unit.params?.maxArea??0)),connectivity:(String(unit.params?.connectivity??'8')==='4'?4:8) as 4|8};
     const back=(region:RunLengthRegion)=>(offsetX||offsetY)?regionTranslate(region,offsetX,offsetY,frame.width,frame.height):region;
@@ -420,7 +480,7 @@ export class ExecutionEngine{
     return{count:list.length,area:list[0]?.area??0,areas:list.map(c=>c.area),centroidX:blobRows[0]?.centroidX??0,centroidY:blobRows[0]?.centroidY??0,blobs:blobRows as unknown as Value,__regions:list.map(c=>back(c.region))} as unknown as Record<string,Value>;
   }
   if(type==='geometry')return geometrySim(unit,raster,roi);
-  if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x');return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
+  if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x',Number(unit.params?.smoothingWidth??1));return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
   if(type.startsWith('onnx'))throw new Error('ONNX推論はネイティブ経路でのみ実行できます（モデル・実画像・ONNX Runtimeが必要です）');
   // Native-only inspections must not fabricate count=0 when the native
   // path is unavailable: "not measured" is NG with a reason, never a

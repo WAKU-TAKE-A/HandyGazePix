@@ -26,7 +26,7 @@ export interface RoiEditorProps {
   imageUri?: string;
 }
 
-type DrawMode = 'rect' | 'rotated-rect' | 'circle' | 'free' | 'line';
+type DrawMode = 'rect' | 'rotated-rect' | 'circle' | 'free' | 'line' | 'polyline';
 type Point = { x: number; y: number };
 type Corner = 'nw' | 'ne' | 'sw' | 'se';
 
@@ -36,6 +36,7 @@ const MODES: { mode: DrawMode; label: string; hint: string }[] = [
   { mode: 'circle', label: '円', hint: 'ドラッグして円（楕円）を描きます' },
   { mode: 'free', label: 'フリーハンド', hint: '指でなぞった形がそのまま領域になります' },
   { mode: 'line', label: '直線', hint: '始点から終点へドラッグします。太さは下で調整できます' },
+  { mode: 'polyline', label: 'フリーライン', hint: '指でなぞった軌跡が閉じない線になります。太さは下で調整できます' },
 ];
 
 const SHAPE_LABELS: Record<Roi['shape'], string> = {
@@ -46,6 +47,7 @@ const SHAPE_LABELS: Record<Roi['shape'], string> = {
   annulus: '円環',
   free: 'フリーハンド',
   line: '直線',
+  polyline: 'フリーライン',
   region: 'region（ファイル参照）',
 };
 
@@ -133,10 +135,12 @@ function hitRoi(roi: Roi, p: Point, toleranceImg: number): boolean {
       if (pointInPolygon(p, pts)) return true;
       return pts.some((pt, i) => distToSegment(p, pt, pts[(i + 1) % pts.length]) <= toleranceImg);
     }
-    case 'line': {
+    case 'line':
+    case 'polyline': {
       const pts = roi.points ?? [];
       if (pts.length < 2) return false;
-      return distToSegment(p, pts[0], pts[1]) <= Math.max((roi.lineWidth ?? 8) / 2, toleranceImg);
+      const tol = Math.max((roi.lineWidth ?? 8) / 2, toleranceImg);
+      return pts.some((pt, i) => i > 0 && distToSegment(p, pts[i - 1], pt) <= tol);
     }
     default:
       return false;
@@ -251,8 +255,8 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
             shape: m,
             x: pt.x, y: pt.y, width: 0, height: 0,
             angle: m === 'rotated-rect' ? 0 : undefined,
-            points: m === 'free' || m === 'line' ? [pt] : undefined,
-            lineWidth: m === 'line' ? lw : undefined,
+            points: m === 'free' || m === 'line' || m === 'polyline' ? [pt] : undefined,
+            lineWidth: m === 'line' || m === 'polyline' ? lw : undefined,
             maskMode: 'inside',
           };
           draftRef.current = base;
@@ -267,7 +271,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
             const d = draftRef.current;
             if (!d) return;
             let next: Roi;
-            if (d.shape === 'free') {
+            if (d.shape === 'free' || d.shape === 'polyline') {
               const pts = d.points ?? [];
               const last = pts[pts.length - 1];
               if (last && dist(pt, last) < 3) return; // thin out points
@@ -345,7 +349,9 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
               ? (d.points?.length ?? 0) < 3
               : d.shape === 'line'
                 ? dist(d.points?.[0] ?? d, d.points?.[1] ?? d) < MIN_SIZE
-                : d.width < MIN_SIZE || d.height < MIN_SIZE;
+                : d.shape === 'polyline'
+                  ? (d.points?.length ?? 0) < 2 || Math.hypot(d.width, d.height) < MIN_SIZE
+                  : d.width < MIN_SIZE || d.height < MIN_SIZE;
           if (tooSmall) {
             setSelectedId(null); // a tap on empty space just deselects
             return;
@@ -447,11 +453,16 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
           ))}
         </>
       );
-    } else if (roi.shape === 'line') {
+    } else if (roi.shape === 'line' || roi.shape === 'polyline') {
       const pts = roi.points ?? [];
-      shapeView = pts.length >= 2
-        ? renderSegment(pts[0], pts[1], Math.max(2, (roi.lineWidth ?? 8) * scale), color, `${roi.id}-line`)
-        : null;
+      const thickness = Math.max(2, (roi.lineWidth ?? 8) * scale);
+      shapeView = pts.length >= 2 ? (
+        <>
+          {pts.map((p, i) => (i > 0
+            ? renderSegment(pts[i - 1], p, thickness, color, `${roi.id}-line-${i}`)
+            : null))}
+        </>
+      ) : null;
     }
     return (
       <React.Fragment key={roi.id}>
@@ -584,21 +595,21 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
         </ScrollView>
       )}
 
-      {(mode === 'line' || selected?.shape === 'line') && (
+      {(mode === 'line' || mode === 'polyline' || selected?.shape === 'line' || selected?.shape === 'polyline') && (
         <View style={styles.numberRow}>
           <Text style={styles.numberLabel}>線の太さ</Text>
           <Pressable style={styles.stepButton} onPress={() => {
             const v = Math.max(1, (selected?.lineWidth ?? lineWidth) - 1);
             setLineWidth(v);
-            if (selected?.shape === 'line') adjust({ lineWidth: v });
+            if (selected?.shape === 'line' || selected?.shape === 'polyline') adjust({ lineWidth: v });
           }}>
             <Text style={styles.stepText}>−</Text>
           </Pressable>
-          <Text style={styles.numberValue}>{selected?.shape === 'line' ? selected.lineWidth ?? 8 : lineWidth}px</Text>
+          <Text style={styles.numberValue}>{selected?.shape === 'line' || selected?.shape === 'polyline' ? selected.lineWidth ?? 8 : lineWidth}px</Text>
           <Pressable style={styles.stepButton} onPress={() => {
             const v = Math.min(100, (selected?.lineWidth ?? lineWidth) + 1);
             setLineWidth(v);
-            if (selected?.shape === 'line') adjust({ lineWidth: v });
+            if (selected?.shape === 'line' || selected?.shape === 'polyline') adjust({ lineWidth: v });
           }}>
             <Text style={styles.stepText}>＋</Text>
           </Pressable>

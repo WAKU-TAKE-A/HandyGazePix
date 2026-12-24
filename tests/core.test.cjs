@@ -289,7 +289,7 @@ test('onnx params: defaults match catalog, invalid values error',()=>{
       assert.equal(resolved,pd.default,`${type}.${pd.key} default drift`);
     }
   }
-  assert.throws(()=>resolveOnnxParams('onnx-detection',{}),/モデルURIが未指定/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{}),/ONNXモデルが未指定/);
   assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',contract:'generic'}),/使えません/);
   assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',stdR:0}),/stdR は正の数/);
   assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',scoreThreshold:2}),/0〜1/);
@@ -880,7 +880,7 @@ function auditSystem(){
     rois:[{id:'r1',name:'ROI左半分',shape:'rect',x:0,y:0,width:2,height:2,maskMode:'inside'},
           {id:'r2',name:'ROI右半分',shape:'rect',x:2,y:0,width:2,height:2,maskMode:'inside'}],
     preprocessDefs:[{id:'p1',name:'前処理_反転',steps:[{id:'s1',type:'invert',params:{}}]}],
-    masterImages:[],variables:[]};
+    masterImages:[],models:[{id:'md1',name:'NCCモデル',kind:'ncc-template',file:'file:///t.png',params:{}}],variables:[]};
 }
 function auditFrame(){
   const raster={width:4,height:2,data:new Uint8ClampedArray(4*2*4)};
@@ -953,7 +953,7 @@ test('simulation: no wait modal, no region save, comm sent parity, native absent
   assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>u.outputs)));
   assert.equal(r.units[1].outputs.RetRoi[0].file,'');
   const r2=await auditRun([auditCap,{id:'u2',name:'探索001',kind:'inspection',inspectionType:'matching-ncc',
-    captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}}],'探索001.判定 = OK',true,{inspectNative:async()=>null});
+    captureBlockName:'撮像001',roiRefs:['ROI左半分'],modelName:'NCCモデル',params:{}}],'探索001.判定 = OK',true,{inspectNative:async()=>null});
   assert.equal(r2.units[1].judgement,'NG'); assert.match(r2.units[1].error,/ネイティブ/);
 });
 test('communication/plc judgement: http ok=false and plc endCode!=0 are NG',async()=>{
@@ -1223,7 +1223,7 @@ test('domain: 1ch input rejects color-dependent steps with reason',()=>{
   assert.throws(()=>applyGroups(im,[{steps:gray},{steps:[step('color-extract',{hue:0})],rois:[rectRoi('P',0,0,1,1)]}]),/カラー画像が必要です/);
 });
 
-test('domain: engine empty intersection and area-color are reasoned NG',async()=>{
+test('domain: engine empty intersection is reasoned NG; gray accepts 3ch and 1ch',async()=>{
   const mkEngine=(inspectionType,preSteps,preRoi,measRoi)=>{
     const system=defSys();
     system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:preSteps}];
@@ -1261,40 +1261,72 @@ test('domain: engine empty intersection and area-color are reasoned NG',async()=
     assert.equal(ins.outputs.max,100);
     assert.equal(ins.outputs.meanR,50);
   }
-  // area-color after grayscale: reasoned NG on the engine path
+  // gray after grayscale (1ch input): measured as-is, meanR/G/B = mean
   {
-    const {job,engine}=mkEngine('area-color',[step('grayscale',{method:'mean'})],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
-    const r=await engine.run(job.id,true);
-    const ins=r.units.find(u=>u.unitName==='検査001');
-    assert.equal(ins.judgement,'NG');
-    assert.match(ins.error,/エリア＋色検査（area-color）にはカラー画像が必要です（グレースケール入力）/);
-  }
-  // area-color on color input still works
-  {
-    const {job,engine}=mkEngine('area-color',[step('invert')],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
+    const {job,engine}=mkEngine('gray',[step('grayscale',{method:'mean'})],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
     const r=await engine.run(job.id,true);
     const ins=r.units.find(u=>u.unitName==='検査001');
     assert.equal(ins.judgement,'OK',ins.error);
     assert.equal(ins.outputs.count,4);
+    assert.equal(ins.outputs.mean,138.75); // (0+100+200+255)/4
+    assert.equal(ins.outputs.meanR,ins.outputs.mean);
+    assert.equal(ins.outputs.meanG,ins.outputs.mean);
+    assert.equal(ins.outputs.meanB,ins.outputs.mean);
   }
-  // the inspection block's own legacy preprocess grayscale also counts
+  // gray on 3ch color input: meanR/G/B are the colour means
   {
     const system=defSys();
-    system.rois=[rectRoi('全体',0,0,4,1)];
-    const job={id:'j',name:'旧形式ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'検査001.ok',variables:[],units:[
+    system.rois=[rectRoi('全体',0,0,2,1)];
+    const job={id:'j',name:'カラージョブ',version:1,imageSave:'NG',finalJudgementExpression:'検査001.ok',variables:[],units:[
       {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
-      {id:'i',name:'検査001',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['全体'],
-       preprocess:[step('grayscale',{method:'mean'})],params:{},judgement:[]},
+      {id:'i',name:'検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['全体'],params:{},judgement:[{output:'meanR',min:100}]},
     ]};
+    const raster={width:2,height:1,data:new Uint8ClampedArray([255,0,0,255, 0,0,255,255])};
     const engine=new ExecutionEngine(system,[job],{
-      capture:async()=>({id:'f',sourceId:'src',width:4,height:1,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
-        raster:grayRaster([[0,100,200,255]])}),
+      capture:async()=>({id:'f',sourceId:'src',width:2,height:1,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster}),
     });
     const r=await engine.run(job.id,true);
     const ins=r.units.find(u=>u.unitName==='検査001');
-    assert.equal(ins.judgement,'NG');
-    assert.match(ins.error,/カラー画像が必要です/);
+    assert.equal(ins.judgement,'OK',ins.error);
+    assert.equal(ins.outputs.meanR,127.5);
+    assert.equal(ins.outputs.meanG,0);
+    assert.equal(ins.outputs.meanB,127.5);
+    assert.equal(ins.outputs.mean,85); // per-pixel channel mean: (85+85)/2
   }
+});
+
+test('area-color removed: legacy jobs migrate to gray with a visible record',()=>{
+  const {migrateAreaColorToGray,migrateLegacyNames}=require('../.test-build/defaults.js');
+  const {INSPECTION_TYPES}=require('../.test-build/unitCatalog.js');
+  assert.ok(!INSPECTION_TYPES.some(t=>t.inspectionType==='area-color'));
+  const system=defSys();
+  const job={id:'j',name:'旧ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'色検査001.ok',variables:[],units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'i',name:'色検査001',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['ROI002'],params:{},judgement:[{output:'meanR',min:200}]},
+    {id:'sw',name:'分岐001',kind:'switch',params:{},cases:[{condition:'色検査001.ok',units:[
+      {id:'i2',name:'色検査002',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['ROI002'],params:{},judgement:[]},
+    ]}]},
+  ]};
+  // validator: warning, not error; judgement outputs checked against gray
+  const vr=validateJob(job,{system,jobs:[job]});
+  assert.deepEqual(vr.errors,[]);
+  assert.ok(vr.warnings.some(w=>w.code==='legacy-inspection-type'&&/gray/.test(w.message)));
+  const vp=validatePackage(makePackage('job',job),{system,jobs:[]});
+  assert.deepEqual(vp.errors,[]);
+  assert.ok(vp.warnings.some(w=>w.code==='legacy-inspection-type'));
+  // migration converts (nested included), reports, does not mutate input
+  const m=migrateAreaColorToGray(system,[job]);
+  assert.deepEqual(m.converted,[{jobName:'旧ジョブ',unitName:'色検査001'},{jobName:'旧ジョブ',unitName:'色検査002'}]);
+  assert.equal(m.jobs[0].units[1].inspectionType,'gray');
+  assert.equal(m.jobs[0].units[2].cases[0].units[0].inspectionType,'gray');
+  assert.equal(job.units[1].inspectionType,'area-color');
+  // idempotent; load-path migration converts too; export writes gray
+  assert.deepEqual(migrateAreaColorToGray(m.system,m.jobs).converted,[]);
+  const loaded=migrateLegacyNames(system,[job]);
+  assert.ok(!JSON.stringify(loaded.jobs).includes('area-color'));
+  const exported=JSON.parse(new TextDecoder().decode(exportPackage(makePackage('job',m.jobs[0]))));
+  assert.equal(exported.payload.units[1].inspectionType,'gray');
+  assert.ok(!JSON.stringify(exported).includes('area-color'));
 });
 
 test('domain: median ksize>5 grayscales in both paths; overlapping ROIs use group-input snapshot',()=>{
@@ -1320,4 +1352,607 @@ test('domain: median ksize>5 grayscales in both paths; overlapping ROIs use grou
   assert.equal(m.count,10);
   assert.equal(m.mean,255); // R extraction from original red in both ROIs
   assert.equal(out.channels,1);
+});
+
+// --- Overlay + ML Kit outputs (JS 2026-12-23.4) ---
+const {buildOverlay,coalesceRuns,formatOutputsSummary,withScalarSummaries}=require('../.test-build/overlay.js');
+test('overlay: object detection mock gives rect+label, labels/detections outputs, expression refs',async()=>{
+  const det={id:'u2',name:'物体検出001',kind:'inspection',inspectionType:'object-mlkit',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{},judgement:[{output:'count',min:1}]};
+  const hooks={inspectNative:async(u)=>u.inspectionType==='object-mlkit'
+    ?{count:2,labels:['Food',''],detections:[
+      {label:'Food',score:0.92,x:0,y:0,width:2,height:1},
+      {label:'',score:0,x:2,y:1,width:1,height:1}]}
+    :null};
+  const r=await auditRun([auditCap,det],
+    '物体検出001.detections[0].label = "Food" and len(物体検出001.detections) = 2 and 物体検出001.labels[0] = "Food"',false,hooks);
+  assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>u.outputs)));
+  const u=r.units[1];
+  assert.equal(u.outputs.labelsText,'Food');
+  assert.equal(u.outputs.detectionsText,'Food:0.92;(無名):0');
+  const rects=u.overlay.filter(i=>i.kind==='rect');
+  // ROI frame + 2 detection rects
+  assert.equal(rects.length,3);
+  assert.ok(rects.some(i=>i.label==='Food 0.92'&&i.x===0&&i.width===2));
+  assert.ok(rects.some(i=>i.label==='物体 0'));
+  assert.equal(u.overlayFrame.width,4);
+  // log round-trip: overlay is plain JSON data
+  const revived=JSON.parse(JSON.stringify(r));
+  assert.deepEqual(revived.units[1].overlay,u.overlay);
+  // CSV carries scalar summaries, not the detections array
+  const csv=runsToCsv([r]);
+  assert.match(csv,/物体検出001\.labelsText/);
+  assert.match(csv,/Food:0\.92/);
+});
+test('overlay: blob region and gray ROI frame from simulation path',async()=>{
+  const blob={id:'u2',name:'ブロブ検査001',kind:'inspection',inspectionType:'blob',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{threshold:128}};
+  const gray={id:'u3',name:'濃淡検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['ROI右半分'],params:{}};
+  const r=await auditRun([auditCap,blob,gray],'true',true);
+  const region=r.units[1].overlay.find(i=>i.kind==='region');
+  assert.ok(region,'blob overlay has region item');
+  assert.equal(region.area,4);
+  assert.ok(Array.isArray(region.runs)&&region.runs.length>=3);
+  assert.match(region.label,/面積 4/);
+  const frame=r.units[2].overlay.find(i=>i.kind==='rect');
+  assert.ok(frame&&/mean=255/.test(frame.label),JSON.stringify(r.units[2].overlay));
+});
+test('overlay: face/barcode/pose/ocr drawings from native outputs',()=>{
+  const base={outputs:{},judgement:'OK',rois:[],frameWidth:100,frameHeight:100};
+  const mk=(inspectionType,outputs)=>buildOverlay({...base,unit:{id:'u',name:'x',kind:'inspection',inspectionType},outputs}).items;
+  assert.ok(mk('face',{count:1,faces:[{x:1,y:2,width:10,height:10}]}).some(i=>i.kind==='rect'&&i.label==='顔'));
+  assert.ok(mk('barcode',{count:1,values:['490'],codes:[{value:'490',format:32,x:1,y:2,width:30,height:10}]})
+    .some(i=>i.kind==='rect'&&i.label==='490'));
+  const pose=mk('pose-mlkit',{count:2,landmarks:[
+    {type:11,name:'leftShoulder',x:10,y:10,z:0,likelihood:1},
+    {type:12,name:'rightShoulder',x:30,y:10,z:0,likelihood:1}]});
+  assert.equal(pose.filter(i=>i.kind==='point').length,2);
+  assert.equal(pose.filter(i=>i.kind==='line').length,1);
+  assert.ok(mk('ocr',{text:'123',count:1,blocks:[{text:'123',x:0,y:0,width:20,height:8}]})
+    .some(i=>i.kind==='rect'&&i.label==='123'));
+  const onnx=mk('onnx-detection',{count:1,detections:[{label:'OK',score:0.5,x:5,y:5,width:10,height:10}]});
+  assert.ok(onnx.some(i=>i.kind==='rect'&&i.label==='OK 0.5'));
+});
+test('overlay: caps keep 1000 detections / thousands of blobs bounded',async()=>{
+  const many=Array.from({length:1000},(_,i)=>({label:'Food',score:0.5,x:i,y:i,width:5,height:5}));
+  const det={id:'u2',name:'物体検出001',kind:'inspection',inspectionType:'object-mlkit',captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}};
+  const hooks={inspectNative:async()=>({count:1000,labels:many.map(d=>d.label),detections:many})};
+  const r=await auditRun([auditCap,det],'物体検出001.count = 1000',false,hooks);
+  const u=r.units[1];
+  assert.equal(u.outputs.detections.length,1000);
+  assert.ok(u.overlay.length<=500,`overlay items ${u.overlay.length}`);
+  assert.ok(u.overlayTruncated>0);
+  const lines=formatOutputsSummary(u.outputs);
+  assert.ok(lines.length<=13);
+  assert.ok(lines.some(l=>/detections: 1000件/.test(l)));
+});
+test('overlay: coalesceRuns merges rows and respects budget; old log without overlay is safe',()=>{
+  const runs=[0,2,5, 1,2,5, 2,2,5, 3,0,1];
+  assert.deepEqual(coalesceRuns(runs,100),[
+    {x:2,y:0,width:3,height:3},{x:0,y:3,width:1,height:1}]);
+  assert.equal(coalesceRuns(runs,1).length,1);
+  assert.deepEqual(coalesceRuns(undefined,10),[]);
+  // pre-overlay log shape: no overlay fields anywhere
+  const old={runId:'r',jobId:'j',jobName:'旧',judgement:'OK',startedAt:'2026-12-22T00:00:00',finishedAt:'2026-12-22T00:00:01',
+    simulation:false,frames:[],variables:{},
+    units:[{unitId:'u',unitName:'物体検出001',judgement:'OK',outputs:{count:1,判定:'OK'},startedAt:'',finishedAt:''}]};
+  assert.match(runsToCsv([old]),/物体検出001\.count/);
+  assert.deepEqual(formatOutputsSummary(old.units[0].outputs),['count: 1']);
+  assert.deepEqual(withScalarSummaries({labels:['A',''],values:['x']}),
+    {labels:['A',''],values:['x'],labelsText:'A',valuesText:'x'});
+});
+
+// ---------------------------------------------------------------------
+// Profile ROI shapes (2026-12-24): rect / rotated-rect / line /
+// polyline only. Direction choice exists for rect only; rotated-rect
+// always projects along its width axis (angle direction); line and
+// polyline sample along the line. Other shapes are reasoned errors.
+const {roiToRegion:roiToRegionFn,regionStats:regionStatsFn}=require('../.test-build/region.js');
+const stepImage=(w,h,fn)=>{const rows=[];for(let y=0;y<h;y++){const row=[];for(let x=0;x<w;x++)row.push(fn(x,y)?255:0);rows.push(row)}return grayRaster(rows)};
+
+test('profile: rotated-rect projects along width axis, local coordinates',()=>{
+  // Edge perpendicular to the 45-degree width axis through the centre.
+  const im=stepImage(100,100,(x,y)=>x+y>=100);
+  const roi={id:'r',name:'回転矩形',shape:'rotated-rect',x:20,y:40,width:60,height:20,angle:45,maskMode:'inside'};
+  const p=profileFn(im,roi,'x');
+  assert.ok(Math.abs(p.edgePosition-30)<=2,`edgePosition=${p.edgePosition}`);
+  assert.equal(p.points[0].pos,0);
+  assert.ok(p.points[p.points.length-1].pos<=59);
+  assert.equal(p.peak.value,255); assert.equal(p.valley.value,0);
+  // direction is ignored for rotated-rect: 'y' gives the same profile.
+  const py=profileFn(im,roi,'y');
+  assert.equal(py.edgePosition,p.edgePosition);
+  assert.deepEqual(py.points,p.points);
+});
+
+test('profile: rect direction y uses local coordinates',()=>{
+  const im=stepImage(100,100,(x,y)=>y>=40);
+  const roi=rectRoi('矩形',10,20,30,40);
+  const p=profileFn(im,roi,'y');
+  assert.ok(Math.abs(p.edgePosition-20)<=1,`edgePosition=${p.edgePosition}`);
+  assert.equal(p.points[0].pos,0);
+});
+
+test('profile: circle / free / outside-mask ROI are reasoned errors',()=>{
+  const im=stepImage(20,20,()=>true);
+  const circle={id:'c',name:'円ROI',shape:'circle',x:0,y:0,width:20,height:20,maskMode:'inside'};
+  assert.throws(()=>profileFn(im,circle,'x'),/投影軸が定義できません/);
+  const free={id:'f',name:'フリーハンド',shape:'free',x:0,y:0,width:20,height:20,points:[{x:2,y:2},{x:18,y:2},{x:18,y:18}],maskMode:'inside'};
+  assert.throws(()=>profileFn(im,free,'x'),/フリーハンド/);
+  const outside={...rectRoi('外側',0,0,10,10),maskMode:'outside'};
+  assert.throws(()=>profileFn(im,outside,'x'),/マスク外側/);
+});
+
+test('polyline ROI: open line band pixel test and region conversion',()=>{
+  const roi={id:'pl',name:'フリーライン',shape:'polyline',x:10,y:10,width:40,height:40,
+    points:[{x:10,y:10},{x:50,y:10},{x:50,y:50}],lineWidth:6,maskMode:'inside'};
+  assert.equal(pointInRoi(30,12,roi),true);   // within 3px of first segment
+  assert.equal(pointInRoi(30,20,roi),false);  // inside the L, but off the line
+  assert.equal(pointInRoi(52,30,roi),true);   // second segment
+  assert.equal(pointInRoi(10,50,roi),false);  // open: no closing segment
+  assert.equal(pointInRoi(30,30,roi),false);
+  const region=roiToRegionFn(roi,100,100);
+  assert.ok(regionStatsFn(region).area>300,`area=${regionStatsFn(region).area}`);
+  // Ordinary inspection over the band: white only near the line.
+  const im=stepImage(100,100,(x,y)=>Math.abs(y-10)<=3&&x>=10&&x<=50);
+  const m=measureBasic(im,roi);
+  assert.ok(m.count>300&&m.mean>100,`count=${m.count} mean=${m.mean}`);
+});
+
+test('profile: polyline samples along cumulative distance',()=>{
+  // White below y=50; the L line crosses it 40px into the second
+  // segment, i.e. at cumulative distance 80+40=120.
+  const im=stepImage(100,100,(x,y)=>y>=50);
+  const roi={id:'pl',name:'フリーライン',shape:'polyline',x:10,y:10,width:80,height:80,
+    points:[{x:10,y:10},{x:90,y:10},{x:90,y:90}],lineWidth:4,maskMode:'inside'};
+  const p=profileFn(im,roi,'x');
+  assert.ok(Math.abs(p.edgePosition-120)<=3,`edgePosition=${p.edgePosition}`);
+  assert.equal(p.points[0].pos,0);
+  assert.ok(p.points[p.points.length-1].pos>=155);
+  // Straight line ROI behaves the same way.
+  const line={id:'ln',name:'直線',shape:'line',x:10,y:50,width:80,height:0,
+    points:[{x:10,y:50},{x:90,y:50}],lineWidth:4,maskMode:'inside'};
+  const im2=stepImage(100,100,(x)=>x>=50);
+  const p2=profileFn(im2,line,'y');
+  assert.ok(Math.abs(p2.edgePosition-40)<=2,`edgePosition=${p2.edgePosition}`);
+});
+
+test('validation: profile ROI shape checked at import; polyline system ROI valid',()=>{
+  const system=defSys();
+  system.rois.push({id:'roi-circle',name:'円ROI',shape:'circle',x:0,y:0,width:100,height:100,maskMode:'inside'});
+  system.rois.push({id:'roi-poly',name:'フリーラインROI',shape:'polyline',x:10,y:10,width:80,height:0,
+    points:[{x:10,y:10},{x:90,y:10}],lineWidth:6,maskMode:'inside'});
+  const mkJob=(roiRef)=>{const job=defJob();job.units=[
+    {id:'u1',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'u2',name:'プロファイル001',kind:'inspection',inspectionType:'profile',captureBlockName:'撮像001',roiRefs:[roiRef],params:{direction:'x'}}];
+    job.finalJudgementExpression='プロファイル001.判定 = OK';return job};
+  const bad=validateJob(mkJob('円ROI'),{system,jobs:[]});
+  assert.ok(bad.errors.some(e=>e.code==='profile-roi-shape'),JSON.stringify(bad.errors));
+  const good=validateJob(mkJob('フリーラインROI'),{system,jobs:[]});
+  assert.deepEqual(good.errors,[],JSON.stringify(good.errors));
+  const sysResult=validatePackage({format:'handygazepix',schemaVersion:2,kind:'system',payload:system});
+  assert.deepEqual(sysResult.errors,[],JSON.stringify(sysResult.errors));
+});
+
+test('overlay: profile edge line converted from local coordinates',()=>{
+  const roi={id:'r',name:'回転矩形',shape:'rotated-rect',x:20,y:40,width:60,height:20,angle:45,maskMode:'inside'};
+  const items=buildOverlay({unit:{id:'u',name:'プロファイル001',kind:'inspection',inspectionType:'profile',params:{direction:'y'}},
+    outputs:{edgePosition:30},judgement:'OK',rois:[roi],frameWidth:100,frameHeight:100}).items;
+  const edge=items.find(i=>i.kind==='line'&&/edge=30/.test(i.label??''));
+  assert.ok(edge,JSON.stringify(items));
+  // Edge at local u=30 is the rectangle centre line: midpoint = centre.
+  assert.ok(Math.abs((edge.x1+edge.x2)/2-50)<0.01&&Math.abs((edge.y1+edge.y2)/2-50)<0.01,JSON.stringify(edge));
+  const poly={id:'pl',name:'フリーライン',shape:'polyline',x:10,y:10,width:80,height:80,
+    points:[{x:10,y:10},{x:90,y:10},{x:90,y:90}],lineWidth:4,maskMode:'inside'};
+  const items2=buildOverlay({unit:{id:'u',name:'プロファイル001',kind:'inspection',inspectionType:'profile',params:{}},
+    outputs:{edgePosition:120},judgement:'OK',rois:[poly],frameWidth:100,frameHeight:100}).items;
+  const edge2=items2.find(i=>i.kind==='line'&&/edge=120/.test(i.label??''));
+  assert.ok(edge2,JSON.stringify(items2));
+  assert.ok(Math.abs((edge2.x1+edge2.x2)/2-90)<0.01&&Math.abs((edge2.y1+edge2.y2)/2-50)<0.01,JSON.stringify(edge2));
+  // ROI frame draws every polyline segment.
+  assert.ok(items2.filter(i=>i.kind==='line').length>=3);
+});
+
+test('profile graph: decimation keeps peaks, edge marker fraction',()=>{
+  const {decimateProfile,profileGraphsFromOutputs}=require('../.test-build/profile.js');
+  const points=Array.from({length:5000},(_,i)=>({pos:i,value:i===2500?255:i===4000?0:128}));
+  const dec=decimateProfile(points,240);
+  assert.ok(dec.length<=242,`decimated=${dec.length}`);
+  assert.ok(dec.some(p=>p.value===255&&p.pos===2500),'peak survives decimation');
+  assert.ok(dec.some(p=>p.value===0&&p.pos===4000),'valley survives decimation');
+  assert.equal(dec[0].pos,0); assert.equal(dec[dec.length-1].pos,4999);
+  const graphs=profileGraphsFromOutputs({profile:points,edgePosition:2500,peak:255,valley:0});
+  assert.equal(graphs.length,1);
+  assert.equal(graphs[0].pointCount,5000);
+  assert.ok(Math.abs(graphs[0].edgeFraction-2500/4999)<1e-9);
+  assert.equal(graphs[0].peak.pos,2500);
+  assert.equal(graphs[0].valley.pos,4000);
+  // multi-ROI prefixed outputs, identical plain copy drawn once
+  const multi=profileGraphsFromOutputs({
+    profile:points.slice(0,10),edgePosition:5,
+    'ROI左.profile':points.slice(0,10),'ROI左.edgePosition':5,
+    'ROI右.profile':points.slice(100,120),'ROI右.edgePosition':110,
+  });
+  assert.equal(multi.length,2);
+  assert.equal(multi[1].label,'ROI右');
+  assert.ok(Math.abs(multi[1].edgeFraction-10/19)<1e-9);
+  // non-profile outputs and old logs: no graph, no crash
+  assert.deepEqual(profileGraphsFromOutputs({count:3,mean:10}),[]);
+  assert.deepEqual(profileGraphsFromOutputs({profile:'x'}),[]);
+});
+
+test('mlkit mask: plan bounds, restriction, preprocess detection',()=>{
+  const {planMlkitInput}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  const roi=(name,x,y,width,height,shape='rect')=>({id:name,name,shape,x,y,width,height,maskMode:'inside'});
+  // full-frame ROI, no preprocess: raw file goes to ML Kit unchanged
+  const full=planMlkitInput({rois:[roi('全画面',0,0,9999,9999)]},frame);
+  assert.equal(full.restricted,false); assert.equal(full.needsProcessing,false);
+  assert.deepEqual(full.bounds,{x0:0,y0:0,x1:640,y1:480});
+  // half ROI: crop bounds are the mask bounding rectangle
+  const left=planMlkitInput({rois:[roi('左',0,0,320,480)]},frame);
+  assert.equal(left.restricted,true); assert.equal(left.needsProcessing,true);
+  assert.deepEqual(left.bounds,{x0:0,y0:0,x1:320,y1:480});
+  // circle ROI: bounds are the circle bbox, mask is the disc
+  const circle=planMlkitInput({rois:[roi('円',220,140,200,200,'circle')]},frame);
+  assert.deepEqual(circle.bounds,{x0:220,y0:140,x1:421,y1:341}); // boundary pixels included
+  assert.equal(circle.restricted,true);
+  // preprocess steps alone (full ROI) still need processing
+  const pre=planMlkitInput({rois:[roi('全画面',0,0,9999,9999)],
+    preprocessGroups:[{steps:[{id:'s',type:'invert',params:{}}]}]},frame);
+  assert.equal(pre.restricted,false); assert.equal(pre.hasPreprocess,true);
+  assert.equal(pre.needsProcessing,true);
+  // preprocess ROI restricts the domain even with a full measurement ROI
+  const dom=planMlkitInput({rois:[roi('全画面',0,0,9999,9999)],
+    preprocessGroups:[{steps:[{id:'s',type:'invert',params:{}}],rois:[roi('P',100,50,200,100)]}]},frame);
+  assert.equal(dom.restricted,true);
+  assert.deepEqual(dom.bounds,{x0:100,y0:50,x1:300,y1:150});
+  // empty intersection is a reasoned error, never full-frame
+  assert.throws(()=>planMlkitInput({rois:[roi('外',1000,1000,10,10)]},frame),/交差が空/);
+});
+
+test('mlkit mask: coordinates translated back, outside-mask results dropped',()=>{
+  const {planMlkitInput,localizeMlkitResult}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  const roi={id:'下',name:'下半分',shape:'rect',x:0,y:240,width:640,height:240,maskMode:'inside'};
+  const plan=planMlkitInput({rois:[roi]},frame);
+  // OCR on the crop (offset y=240): one block inside, one whose center
+  // lands above the ROI after translation (darkened area) -> dropped,
+  // text rebuilt without it.
+  const ocr=localizeMlkitResult('ocr',{
+    text:'XYZ 2026\nABC-987',count:2,
+    blocks:[{text:'XYZ 2026',x:70,y:20,width:300,height:80},
+            {text:'ABC-987',x:70,y:-220,width:300,height:80}],
+  },plan,plan.bounds.x0,plan.bounds.y0);
+  assert.equal(ocr.count,1);
+  assert.equal(ocr.text,'XYZ 2026');
+  assert.deepEqual(ocr.blocks,[{text:'XYZ 2026',x:70,y:260,width:300,height:80}]);
+  // barcode: unlocated code (0x0) is kept unshifted, located code shifts
+  const bar=localizeMlkitResult('barcode',{
+    count:2,values:['A','B'],
+    codes:[{value:'A',format:1,x:10,y:10,width:100,height:50},
+           {value:'B',format:1,x:0,y:0,width:0,height:0}],
+  },plan,0,240);
+  assert.equal(bar.count,2);
+  assert.equal(bar.codes[0].y,250);
+  assert.deepEqual([bar.codes[1].x,bar.codes[1].y],[0,0]);
+  // object/face centers outside the mask are dropped, labels rebuilt
+  const obj=localizeMlkitResult('object-mlkit',{
+    count:2,labels:['cup','chair'],
+    detections:[{label:'cup',score:0.9,x:100,y:100,width:50,height:50},
+                {label:'chair',score:0.8,x:100,y:-300,width:50,height:50}],
+  },plan,0,240);
+  assert.equal(obj.count,1); assert.deepEqual(obj.labels,['cup']);
+  assert.equal(obj.detections[0].y,340);
+  const face=localizeMlkitResult('face',{count:1,faces:[{x:10,y:10,width:40,height:40}]},plan,0,240);
+  assert.equal(face.faces[0].y,250);
+  // pose landmarks: translated only, never dropped
+  const pose=localizeMlkitResult('pose-mlkit',{
+    count:2,landmarks:[{type:0,name:'nose',x:320,y:10,z:0,likelihood:1},
+                       {type:27,name:'leftAnkle',x:300,y:-100,z:0,likelihood:1}],
+  },plan,0,240);
+  assert.equal(pose.landmarks.length,2);
+  assert.equal(pose.landmarks[0].y,250);
+  assert.equal(pose.landmarks[1].y,140);
+  // unrestricted plan: nothing dropped, ML Kit text preserved as-is
+  const fullPlan=planMlkitInput({rois:[{id:'全',name:'全画面',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside'}]},frame);
+  const ocrFull=localizeMlkitResult('ocr',{
+    text:'ABC-987\nXYZ 2026',count:2,
+    blocks:[{text:'ABC-987',x:70,y:60,width:300,height:80},
+            {text:'XYZ 2026',x:70,y:260,width:300,height:80}],
+  },fullPlan,0,0);
+  assert.equal(ocrFull.count,2);
+  assert.equal(ocrFull.text,'ABC-987\nXYZ 2026');
+});
+
+// ---------------------------------------------------------------------
+// Mask audit (2026-12-24): every block sees measurement ROI ∩ domain.
+// Outside-mask pixels must not influence results; native-only blocks
+// are covered through their pure plan/filter functions here and on
+// device through HandyGazePix_Test mask cases.
+
+test('mask audit: preprocess neighbourhood steps never read outside-domain pixels',()=>{
+  // Blur inside a left-half domain: changing the outside (right) raw
+  // values must not change any valid pixel. Before the fix the blur
+  // kernel read raw invalid pixels across the domain boundary.
+  const mk=(outside)=>grayRaster([[100,100,100,100,outside,outside,outside,outside]]);
+  const groups=[{steps:[step('invert'),step('invert')],rois:[rectRoi('P',0,0,4,1)]},
+                {steps:[step('blur',{ksize_x:5,ksize_y:1})]}];
+  const a=applyGroups(mk(0),groups);
+  const b=applyGroups(mk(255),groups);
+  for(let x=0;x<4;x++)assert.equal(a.data[x*4],b.data[x*4],`x=${x}`);
+  // Same for a non-rect ROI group: circle bbox corners are outside
+  // the mask; their raw values must not enter the blur inside.
+  const circle={id:'c',name:'円',shape:'circle',x:1,y:1,width:3,height:3,maskMode:'inside'};
+  const mkC=(corner)=>{
+    const rows=Array.from({length:5},()=>Array(5).fill(corner));
+    rows[2][2]=rows[2][3]=rows[3][2]=rows[3][3]=80;
+    return grayRaster(rows);
+  };
+  const g2=[{steps:[step('blur',{ksize_x:3,ksize_y:3})],rois:[circle]}];
+  const ca=applyGroups(mkC(0),g2), cb=applyGroups(mkC(255),g2);
+  for(const[x,y]of[[2,2],[3,2],[2,3],[3,3]])
+    assert.equal(ca.data[(y*5+x)*4],cb.data[(y*5+x)*4],`${x},${y}`);
+  // Median / morphology / edge steps likewise (value-independence).
+  for(const st of [step('median',{ksize:3}),
+                   step('morphology',{operation:'MORPH_ERODE',ksize_x:3,ksize_y:3,iterations:1}),
+                   step('min-filter',{ksize_x:3,ksize_y:3}),
+                   step('edge',{threshold1:0,threshold2:0})]){
+    const ga=[{steps:[step('invert'),step('invert')],rois:[rectRoi('P',0,0,2,3)]},{steps:[st]}];
+    const imA=grayRaster([[50,50,0,0],[50,50,0,0],[50,50,0,0]]);
+    const imB=grayRaster([[50,50,255,255],[50,50,255,255],[50,50,255,255]]);
+    const oa=applyGroups(imA,ga), ob=applyGroups(imB,ga);
+    for(let y=0;y<3;y++)for(let x=0;x<2;x++)
+      assert.equal(oa.data[(y*4+x)*4],ob.data[(y*4+x)*4],`${st.type} ${x},${y}`);
+  }
+});
+
+test('mask audit: geometry laplacian ignores outside-mask neighbours',()=>{
+  // Valid left half is flat 100; outside right half differs wildly.
+  // Laplacian inside must not see the boundary step from raw outside
+  // pixels (blank 0 is value-independent: same result either way).
+  const unit={name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'fixed',threshold:10,foreground:'light',edgeMode:'laplacian',minArea:1}};
+  const mk=(outside)=>applyGroups(
+    grayRaster(Array.from({length:5},()=>[100,100,100,outside,outside,outside])),
+    [{steps:[step('invert'),step('invert')],rois:[rectRoi('P',0,0,3,5)]}]);
+  const a=geoSim(unit,mk(0));
+  const b=geoSim(unit,mk(255));
+  assert.deepEqual(
+    {count:a.count,x:a.x,y:a.y,width:a.width,height:a.height},
+    {count:b.count,x:b.x,y:b.y,width:b.width,height:b.height});
+});
+
+test('mask audit: mask-op is restricted by the input image domain',async()=>{
+  const defSys2=()=>{const s=defaultSystem();return s};
+  const run=async(op,extra={})=>{
+    const system=defSys2();
+    system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[step('invert')]}];
+    system.rois=[rectRoi('左',0,0,2,2),rectRoi('全体',0,0,4,2)];
+    const job={id:'j',name:'マスクジョブ',version:1,imageSave:'NG',
+      finalJudgementExpression:'マスク001.ok',variables:[],units:[
+      {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+      {id:'p',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocessRefName:'前処理定義001',roiRefs:['左'],judgement:[]},
+      {id:'m',name:'マスク001',kind:'mask-op',captureBlockName:'前処理001',
+       params:{operation:op,...extra},roiRefs:['全体'],judgement:[]},
+    ]};
+    const engine=new ExecutionEngine(system,[job],{
+      capture:async()=>({id:'f',sourceId:'src',width:4,height:2,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
+        raster:grayRaster([[0,0,0,0],[0,0,0,0]])}),
+    });
+    const r=await engine.run(job.id,true);
+    return r.units.find(u=>u.unitName==='マスク001');
+  };
+  // union of the full-frame ROI, restricted to the left-half domain
+  const uni=await run('union');
+  assert.equal(uni.judgement,'OK',uni.error);
+  assert.equal(uni.outputs.area,4); // 2x2 domain, not 4x2
+  // complement: domain \ full = empty; never the outside-domain area
+  const comp=await run('complement');
+  assert.equal(comp.outputs.area,0);
+  // dilation cannot grow the mask outside the domain
+  const dil=await run('dilation',{radius:3});
+  assert.equal(dil.outputs.area,4);
+  // connection splits at the domain boundary: full ROI restricted to
+  // the left half stays one component of area 4
+  const con=await run('connection');
+  assert.equal(con.outputs.count,1);
+  assert.equal(con.outputs.area,4);
+});
+
+test('mask audit: mask-op with a missing input block is a reasoned NG',async()=>{
+  const system=defaultSystem();
+  system.rois=[rectRoi('全体',0,0,4,2)];
+  const job={id:'j',name:'マスクジョブ',version:1,imageSave:'NG',
+    finalJudgementExpression:'マスク001.ok',variables:[],units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'m',name:'マスク001',kind:'mask-op',captureBlockName:'無いブロック',
+     params:{operation:'union'},roiRefs:['全体'],judgement:[]},
+  ]};
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src',width:4,height:2,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
+      raster:grayRaster([[0,0,0,0],[0,0,0,0]])}),
+  });
+  const r=await engine.run(job.id,true);
+  const m=r.units.find(u=>u.unitName==='マスク001');
+  assert.equal(m.judgement,'NG');
+  assert.match(m.error,/入力画像ブロック「無いブロック」の画像がありません/);
+});
+
+test('mask audit: ONNX plan/filter drop outside-mask results, rescale ratios',()=>{
+  const {planMaskInput,filterOnnxResult,pointInPlanMask}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  const circle={id:'円',name:'円',shape:'circle',x:220,y:140,width:200,height:200,maskMode:'inside'};
+  const plan=planMaskInput({rois:[circle]},frame);
+  assert.equal(plan.restricted,true);
+  assert.ok(plan.area<201*201); // disc, not its bounding box
+  assert.equal(pointInPlanMask(plan,320,240),true);  // centre
+  assert.equal(pointInPlanMask(plan,225,145),false); // bbox corner
+  // detection: centre in the bbox corner (outside mask) is dropped
+  const det=filterOnnxResult('onnx-detection',{
+    count:2,bestScore:0.9,bestLabel:'corner',
+    detections:[{label:'corner',score:0.9,x:220,y:140,width:20,height:20},
+                {label:'centre',score:0.8,x:300,y:220,width:40,height:40}],
+  },plan);
+  assert.equal(det.count,1);
+  assert.equal(det.bestLabel,'centre');
+  assert.equal(det.bestScore,0.8);
+  // segmentation: centroid outside dropped; ratio rescaled to mask area
+  const seg=filterOnnxResult('onnx-segmentation',{
+    count:2,bestLabel:'corner',bestScore:0.5,maskAreaRatio:0.5,centroidX:230,centroidY:150,
+    segments:[{label:'corner',score:0.5,maskAreaRatio:0.5,centroidX:230,centroidY:150},
+              {label:'centre',score:0.25,maskAreaRatio:0.25,centroidX:320,centroidY:240}],
+  },plan);
+  assert.equal(seg.count,1);
+  assert.equal(seg.bestLabel,'centre');
+  const cropArea=(plan.bounds.x1-plan.bounds.x0)*(plan.bounds.y1-plan.bounds.y0);
+  assert.ok(Math.abs(seg.maskAreaRatio-Math.min(1,0.25*cropArea/plan.area))<1e-9);
+  assert.equal(seg.centroidX,320);
+  // classification: no location, unchanged
+  const cls=filterOnnxResult('onnx-classification',{label:'a',score:0.9,index:0,topK:[]},plan);
+  assert.equal(cls.label,'a');
+  // unrestricted plan: nothing filtered
+  const full=planMaskInput({rois:[rectRoi('全',0,0,9999,9999)]},frame);
+  const detFull=filterOnnxResult('onnx-detection',{
+    count:1,bestScore:0.9,bestLabel:'corner',
+    detections:[{label:'corner',score:0.9,x:0,y:0,width:20,height:20}],
+  },full);
+  assert.equal(detFull.count,1);
+});
+
+test('mask audit: matching centre outside mask is not found (plan level)',()=>{
+  const {planMaskInput,pointInPlanMask}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  // domain (preprocess ROI left half) cuts a full-frame measurement ROI
+  const plan=planMaskInput({
+    rois:[rectRoi('全',0,0,9999,9999)],
+    preprocessGroups:[{steps:[step('invert')],rois:[rectRoi('左',0,0,320,480)]}],
+  },frame);
+  assert.deepEqual(plan.bounds,{x0:0,y0:0,x1:320,y1:480});
+  assert.equal(pointInPlanMask(plan,100,240),true);
+  assert.equal(pointInPlanMask(plan,500,240),false);
+});
+
+test('mask audit: catalog notes no longer claim mask is not applied',()=>{
+  const {INSPECTION_TYPES,UNIT_KINDS}=require('../.test-build/unitCatalog.js');
+  for(const t of [...INSPECTION_TYPES,...UNIT_KINDS]){
+    assert.ok(!(t.note??'').includes('マスクは適用しない'),t.inspectionType??t.kind);
+    assert.ok(!(t.note??'').includes('マスクは適用されません'),t.inspectionType??t.kind);
+  }
+  // every inspection type documents its mask behaviour or inherits
+  // the common masked-measurement rule in the specification
+  const byType=Object.fromEntries(INSPECTION_TYPES.map(t=>[t.inspectionType,t]));
+  for(const type of ['matching-ncc','shape-matching','feature-matching','analog-meter',
+                     'onnx-detection','onnx-segmentation','onnx-classification',
+                     'ocr','barcode','object-mlkit','pose-mlkit','face'])
+    assert.match(byType[type].note,/マスク/,type);
+});
+
+test('mask audit: simulation morphology/bilateral actually apply; unknown step errors',()=>{
+  const im=grayRaster([[0,0,0],[0,255,0],[0,0,0]]);
+  const ero=applyPreprocess(im,[step('morphology',{operation:'MORPH_ERODE',shape:'MORPH_RECT',ksize_x:3,ksize_y:3,iterations:1})]);
+  assert.equal(ero.data[(1*3+1)*4],0); // isolated white eroded away
+  const dil=applyPreprocess(im,[step('morphology',{operation:'MORPH_DILATE',shape:'MORPH_RECT',ksize_x:3,ksize_y:3,iterations:1})]);
+  assert.equal(dil.data[0],255); // corner reached by dilation
+  const bil=applyPreprocess(grayRaster([[100,100,100]]),
+    [step('bilateral',{diameter:3,sigmaColor:15,sigmaSpace:8})]);
+  assert.equal(bil.data[4],100); // uniform stays uniform
+  assert.throws(()=>applyPreprocess(im,[step('no-such-step')]),/未対応の前処理です/);
+});
+
+test('models: legacy templateUri/modelUri migrate to system model definitions',()=>{
+  const {migrateModelUris,modelCacheKey,requiredModelKind}=require('../.test-build/models.js');
+  const {migrateLegacyNames}=require('../.test-build/defaults.js');
+  const {validateJob,validateSystem}=require('../.test-build/validate.js');
+  const system={version:2,sources:[],captureUnits:[],rois:[],preprocessDefs:[],masterImages:[],variables:[]};
+  const job={id:'j1',name:'旧ジョブ',units:[
+    {id:'c',name:'撮像001',kind:'capture'},
+    {id:'s',name:'形状001',kind:'inspection',inspectionType:'shape-matching',captureBlockName:'撮像001',params:{templateUri:'file:///tpl.png',gradientThreshold:40,maxFeatures:200,angleStepDeg:2}},
+    {id:'s2',name:'形状002',kind:'inspection',inspectionType:'shape-matching',captureBlockName:'撮像001',params:{templateUri:'file:///tpl.png',gradientThreshold:40,maxFeatures:200}},
+    {id:'o',name:'検出001',kind:'inspection',inspectionType:'onnx-detection',captureBlockName:'撮像001',params:{modelUri:'file:///m.onnx',contract:'yolox',inputWidth:416,inputHeight:416,labels:'a,b',scoreThreshold:0.4}},
+    {id:'p',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',params:{method:'ncc',templateUri:'file:///master.png'}},
+    {id:'e',name:'空001',kind:'inspection',inspectionType:'matching-ncc',captureBlockName:'撮像001',params:{templateUri:''}},
+  ]};
+  const m=migrateModelUris(system,[job]);
+  // identical kind+file+params dedupe into one definition
+  assert.equal(m.system.models.length,3);
+  const shape=m.system.models.find(x=>x.kind==='shape-template');
+  assert.deepEqual(shape.params,{gradientThreshold:40,maxFeatures:200});
+  assert.equal(m.jobs[0].units[1].modelName,shape.name);
+  assert.equal(m.jobs[0].units[2].modelName,shape.name);
+  assert.equal(m.jobs[0].units[1].params.templateUri,undefined);
+  assert.equal(m.jobs[0].units[1].params.gradientThreshold,undefined);
+  assert.equal(m.jobs[0].units[1].params.angleStepDeg,2); // search param stays on block
+  const onnx=m.system.models.find(x=>x.kind==='onnx');
+  assert.equal(onnx.params.contract,'yolox'); assert.equal(onnx.params.labels,'a,b');
+  assert.equal(m.jobs[0].units[3].params.scoreThreshold,0.4);
+  assert.equal(m.jobs[0].units[3].params.modelUri,undefined);
+  assert.equal(m.system.models.find(x=>x.kind==='ncc-template').file,'file:///master.png');
+  assert.equal(m.jobs[0].units[5].modelName,undefined); // empty URI dropped, not converted
+  assert.equal(m.converted.length,4);
+  // input not mutated; second run converts nothing (idempotent)
+  assert.equal(job.units[1].params.templateUri,'file:///tpl.png');
+  assert.deepEqual(migrateModelUris(m.system,m.jobs).converted,[]);
+  // load path migrates too
+  const loaded=migrateLegacyNames(JSON.parse(JSON.stringify(system)),[JSON.parse(JSON.stringify(job))]);
+  assert.equal(loaded.system.models.length,3);
+  assert.ok(!JSON.stringify(loaded.jobs).includes('templateUri'));
+  // validator: migrated form clean of model errors; missing/kind-mismatch detected
+  const v=validateJob(m.jobs[0],{system:m.system,jobs:m.jobs});
+  assert.ok(!v.errors.some(e=>/モデル/.test(e.message)&&!e.path.includes('units[5]')),JSON.stringify(v.errors)); // units[5] is the empty-URI block: model-unset error expected
+  assert.deepEqual(validateSystem(m.system).errors,[]);
+  const broken=JSON.parse(JSON.stringify(m.jobs[0]));broken.units[1].modelName='無いモデル';
+  assert.ok(validateJob(broken,{system:m.system}).needsReassign.some(e=>/無いモデル/.test(e.message)));
+  const mismatch=JSON.parse(JSON.stringify(m.jobs[0]));mismatch.units[1].modelName=onnx.name;
+  assert.ok(validateJob(mismatch,{system:m.system}).errors.some(e=>e.code==='model-kind-mismatch'));
+  assert.ok(validateJob(JSON.parse(JSON.stringify(job)),{system}).warnings.some(w=>w.code==='legacy-model-uri'));
+  assert.equal(requiredModelKind({kind:'inspection',inspectionType:'gray'}),null);
+  assert.equal(requiredModelKind({kind:'position-correction',params:{method:'shape'}}),'shape-template');
+});
+
+test('models: cache key changes with file/params, stable across rename',()=>{
+  const {modelCacheKey}=require('../.test-build/models.js');
+  const a={name:'モデルA',kind:'shape-template',file:'file:///t.png',params:{gradientThreshold:30,maxFeatures:300}};
+  assert.equal(modelCacheKey(a),modelCacheKey({...a,name:'別名'}));
+  assert.equal(modelCacheKey(a),modelCacheKey({kind:'shape-template',file:'file:///t.png',params:{maxFeatures:300,gradientThreshold:30}}));
+  assert.notEqual(modelCacheKey(a),modelCacheKey({...a,file:'file:///other.png'}));
+  assert.notEqual(modelCacheKey(a),modelCacheKey({...a,params:{gradientThreshold:31,maxFeatures:300}}));
+  assert.notEqual(modelCacheKey(a),modelCacheKey({...a,kind:'orb-template'}));
+});
+
+test('references: referenced definitions are not deletable, unreferenced are',()=>{
+  const {collectReferences,isReferenced}=require('../.test-build/references.js');
+  const system={version:2,
+    sources:[{id:'src1',name:'背面',kind:'phone-back'},{id:'src2',name:'未使用ソース',kind:'file',uri:'x'}],
+    captureUnits:[{id:'cap1',name:'撮像条件001',sourceId:'src1',sourceName:'背面'},{id:'cap2',name:'未使用条件',sourceId:'src1'}],
+    rois:[{id:'r1',name:'ROI001',shape:'rect',x:0,y:0,width:10,height:10,masterImageName:'マスター001'},
+          {id:'r2',name:'ROI002',shape:'rect',x:0,y:0,width:10,height:10},
+          {id:'r3',name:'ROI003',shape:'rect',x:0,y:0,width:10,height:10}],
+    preprocessDefs:[{id:'p1',name:'前処理001',steps:[]},{id:'p2',name:'前処理002',steps:[]}],
+    masterImages:[{id:'m1',name:'マスター001',uri:'u',width:10,height:10,origin:'file',captureConditionName:'撮像条件001'},
+                  {id:'m2',name:'マスター002',uri:'u',width:10,height:10,origin:'file'}],
+    models:[{id:'md1',name:'形状モデル',kind:'shape-template',file:'f',params:{}},
+            {id:'md2',name:'未使用モデル',kind:'onnx',file:'f',params:{}}],
+    variables:[]};
+  const job={id:'j1',name:'ジョブ001',finalJudgementExpression:'形状001.ROI003.score > 0.5',units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:'撮像条件001'},
+    {id:'pp',name:'前処理ブロック001',kind:'preprocess',captureBlockName:'撮像001',preprocessRefName:'前処理001'},
+    {id:'s',name:'形状001',kind:'inspection',inspectionType:'shape-matching',captureBlockName:'撮像001',roiRefs:['ROI001'],modelName:'形状モデル',judgement:[{output:'ROI002.score',min:0.5}]},
+    {id:'call',name:'呼出001',kind:'job-call',params:{jobName:'ジョブ002'}},
+  ]};
+  const job2={id:'j2',name:'ジョブ002',units:[{id:'c2',name:'撮像001',kind:'capture'}]};
+  const job3={id:'j3',name:'ジョブ003',units:[{id:'c3',name:'撮像001',kind:'capture'}]};
+  const refs=collectReferences(system,[job,job2,job3]);
+  assert.ok(isReferenced(refs,'source','src1')); assert.ok(isReferenced(refs,'source','背面'));
+  assert.ok(!isReferenced(refs,'source','src2'));
+  assert.ok(isReferenced(refs,'captureUnit','撮像条件001'));
+  assert.ok(!isReferenced(refs,'captureUnit','未使用条件'));
+  assert.ok(isReferenced(refs,'roi','ROI001'));       // roiRefs
+  assert.ok(isReferenced(refs,'roi','ROI002'));       // judgement output head
+  assert.ok(isReferenced(refs,'roi','ROI003'));       // final judgement expression
+  assert.ok(isReferenced(refs,'preprocess','前処理001'));
+  assert.ok(!isReferenced(refs,'preprocess','前処理002'));
+  assert.ok(isReferenced(refs,'master','マスター001')); // from ROI
+  assert.ok(!isReferenced(refs,'master','マスター002'));
+  assert.ok(isReferenced(refs,'model','形状モデル'));
+  assert.ok(!isReferenced(refs,'model','未使用モデル'));
+  assert.ok(isReferenced(refs,'job','ジョブ002'));     // job-call from another job
+  assert.ok(!isReferenced(refs,'job','ジョブ003'));
 });

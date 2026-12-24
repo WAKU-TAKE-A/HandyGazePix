@@ -84,6 +84,9 @@ function compactOutputs(outputs: Record<string, unknown>): Record<string, unknow
     } else if (k.endsWith('areas') && Array.isArray(v)) {
       out[`${k}Total`] = v.length;
       out[k] = v.slice(0, 200);
+    } else if (/(detections|codes|faces|landmarks|blocks|segments|labels|values)$/.test(k) && Array.isArray(v)) {
+      out[`${k}Total`] = v.length;
+      out[k] = v.slice(0, 200);
     } else {
       out[k] = v;
     }
@@ -218,6 +221,12 @@ export async function saveUnitLog(session: RunLogSession, info: UnitLogInfo): Pr
       height: r.height,
     })),
     outputs: compactOutputs(info.result.outputs as Record<string, unknown>),
+    // Overlay as data (not only the baked _overlay.jpg): redrawn over
+    // the captured image by the run tab / log tab. Items and region
+    // runs are already capped by the engine's overlay limits.
+    overlay: info.result.overlay,
+    overlayFrame: info.result.overlayFrame,
+    overlayTruncated: info.result.overlayTruncated,
   };
   writeTextFile(`${session.dirPath}/${resultFile}`, JSON.stringify(payload, null, 2));
   session.files.push(resultFile);

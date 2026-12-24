@@ -1,6 +1,8 @@
 import type { FlowUnit, Job, SystemDef } from './types';
+import { migrateModelUris } from './models';
+export { migrateModelUris } from './models';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
-export const defaultSystem=():SystemDef=>({version:2,masterImages:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},runLog:{overlayMaxMasks:20,overlayMaxRunsPerMask:3000,overlayMaxBlobs:500},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
+export const defaultSystem=():SystemDef=>({version:2,masterImages:[],models:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},runLog:{overlayMaxMasks:20,overlayMaxRunsPerMask:3000,overlayMaxBlobs:500},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
  captureUnits:[{id:'cap-back',name:'撮像条件001',sourceId:'src-back',focusMode:'center'}],
  rois:[{id:'roi-001',name:'ROI001',shape:'rect',x:40,y:30,width:240,height:180,maskMode:'inside'},{id:'roi-002',name:'ROI002',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'}],
  variables:[{id:'var-total-ng',name:'累計NG数',scope:'system',type:'number',initial:[0],persist:true}]});
@@ -114,6 +116,29 @@ export function migrateMeanFilterSteps(system:SystemDef,jobs:Job[]):{system:Syst
   };
 }
 
+/** Area+color inspection (area-color) -> gray inspection. The two
+ * returned identical measurements (mean/min/max/count/meanR/meanG/
+ * meanB); area-color was removed 2026-12-24 and gray unified, accepting
+ * both 3-channel input (meanR/G/B are colour means) and 1-channel
+ * input (meanR/G/B equal mean). Existing jobs migrate on load/import;
+ * converted blocks are reported so the change is visible, never silent.
+ * Recursive: switch cases and repeat bodies included. Inputs are not
+ * mutated, so import can prepare a candidate and cancel. */
+export function migrateAreaColorToGray(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[];converted:{jobName:string;unitName:string}[]}{
+  const converted:{jobName:string;unitName:string}[]=[];
+  const walk=(units:any[],jobName:string):any[]=>units.map(u0=>{
+    const u:any={...u0};
+    if(u.body)u.body=walk(u.body,jobName);
+    if(u.cases)u.cases=u.cases.map((c:any)=>({...c,units:walk(c.units??[],jobName)}));
+    if(u.kind==='inspection'&&u.inspectionType==='area-color'){
+      u.inspectionType='gray';
+      converted.push({jobName,unitName:u.name});
+    }
+    return u;
+  });
+  return{system,jobs:jobs.map(job=>({...job,units:walk(job.units as any[],job.name)})),converted};
+}
+
 /** Inline job ROIs (unit.rois) -> system ROIs referenced by roiRefs, and
  * legacy auto names gROI001 -> ROI001. Recursive: switch cases and repeat
  * bodies included, so no ROI stays hidden inside a block (editing lives
@@ -207,6 +232,8 @@ export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDe
   ({system,jobs}=migrateInlinePreprocess(system,jobs));
   ({system,jobs}=migrateInlineRois(system,jobs));
   ({system,jobs}=migrateMeanFilterSteps(system,jobs));
+  ({system,jobs}=migrateAreaColorToGray(system,jobs));
+  ({system,jobs}=migrateModelUris(system,jobs));
   const renames=new Map<string,string>();
   const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
   const condTaken=new Set(system.captureUnits.filter(c=>/^撮像条件\d{3}$/.test(c.name)).map(c=>c.name));

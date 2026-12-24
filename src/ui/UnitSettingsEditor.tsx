@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { AppButton as Button } from './AppButton';
-import type { FlowUnit, JudgementCondition } from '../core/types';
+import type { FlowUnit, JudgementCondition, ModelKind } from '../core/types';
+import { requiredModelKind } from '../core/models';
+import { MODEL_KIND_LABELS } from '../core/unitCatalog';
 import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
 import { isValidName } from '../core/validate';
 import { PreprocessStepsEditor } from './PreprocessStepsEditor';
@@ -20,6 +22,8 @@ export interface UnitSettingsEditorProps {
   captureConditionNames?: string[];
   imageBlockNames?: string[];
   roiNames?: string[];
+  /** System ROI name -> shape, so shape-dependent params can hide. */
+  roiShapes?: Record<string, string>;
   onPreviewPreprocess?: (unit: FlowUnit) => void;
   /** Earlier block names in the job, for AND/OR target selection. */
   blockNames?: string[];
@@ -33,6 +37,15 @@ export interface UnitSettingsEditorProps {
   onEditPreprocess?: (name: string) => void;
   onAddPreprocess?: () => string;
   onAddRoi?: () => string;
+  /** System model names usable by this block (kind already filtered). */
+  modelNames?: string[];
+  onAddModel?: (kind: ModelKind) => string;
+  onEditModel?: (name: string) => void;
+  /** Names that may be deleted from selection screens, per category
+   * ('roi' | 'preprocess' | 'master' | 'captureCondition' | 'model').
+   * Referenced definitions are absent here and show no ✕ mark. */
+  deletableNames?: Partial<Record<string, Set<string>>>;
+  onDeleteDefinition?: (category: string, name: string) => void;
 }
 
 function paramError(def: ParamDef, text: string): string | null {
@@ -45,8 +58,8 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
-  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition'>(null);
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
+  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition' | 'model'>(null);
   const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
   const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'output'; title: string; items: SelectionItem[]; current?: string }>(null);
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
@@ -89,6 +102,21 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
   };
 
   const renderParam = (paramDef: ParamDef) => {
+    // Profile direction only applies to a horizontal rect ROI. When
+    // every selected ROI is known to be another shape (rotated-rect /
+    // line / polyline), hide the control instead of offering a choice
+    // that would be ignored; unknown or mixed selections keep it.
+    if (unit.inspectionType === 'profile' && paramDef.key === 'direction') {
+      const shapes = (unit.roiRefs ?? []).map((name) => roiShapes[name]).filter(Boolean);
+      if (shapes.length > 0 && !shapes.includes('rect')) {
+        return (
+          <View key={paramDef.key} style={styles.field}>
+            <Text style={styles.label}>{paramDef.label}（{paramDef.key}）</Text>
+            <Text style={styles.meta}>方向選択は水平矩形のROIでのみ有効です。回転矩形は常に幅方向（angle方向）、直線・フリーラインは線に沿ってサンプリングします。</Text>
+          </View>
+        );
+      }
+    }
     const value = params[paramDef.key];
     const meta = [
       paramDef.unit ? `単位: ${paramDef.unit}` : null,
@@ -334,10 +362,17 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               <Button title="システムROIを選択" onPress={() => setPickerKind('roi')} />
             </View>
           ) : null}
+          {requiredModelKind(unit) ? (
+            <View style={styles.field}>
+              <Text style={styles.label}>モデル（{MODEL_KIND_LABELS[requiredModelKind(unit)!]}、選択すると参照します）</Text>
+              {unit.modelName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, modelName: undefined })}><Text>{unit.modelName} ×</Text></Pressable>{onEditModel ? <Button title="モデルを編集" onPress={() => onEditModel(unit.modelName!)} /> : null}</View> : <Text style={unit.kind === 'position-correction' ? styles.meta : styles.error}>{unit.kind === 'position-correction' ? '未選択です（マスター画像でも可）' : '未選択です。モデルタブで定義して選択してください'}</Text>}
+              <Button title="モデルを選択" onPress={() => setPickerKind('model')} />
+            </View>
+          ) : null}
           {unit.kind === 'position-correction' ? (
             <View style={styles.field}>
               <Text style={styles.label}>マスター画像</Text>
-              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（テンプレート画像URIで指定も可）</Text>}
+              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（マスター画像を選択）</Text>}
               <Button title="マスター画像を選択" onPress={() => setPickerKind('master')} />
             </View>
           ) : null}
@@ -359,11 +394,22 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           ) : null}
           <SelectionPicker
             visible={pickerKind !== null}
-            title={pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'maskInput1' ? '第1入力（マスクブロック / ROI）を選択' : pickerKind === 'maskInput2' ? '第2入力（マスクブロック / ROI）を選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
-            items={pickerKind === 'roi' ? roiNames : pickerKind === 'preprocessRef' ? preprocessDefNames : pickerKind === 'logic' ? blockNames : pickerKind === 'master' ? masterNames : pickerKind === 'roiBlock' ? (roiBlockNames ?? blockNames) : (pickerKind === 'maskInput1' || pickerKind === 'maskInput2') ? [...(roiBlockNames ?? []), ...roiNames] : pickerKind === 'captureCondition' ? captureConditionNames : imageBlockNames}
-            selectedValue={pickerKind === 'captureCondition' ? unit.captureUnitName : pickerKind === 'preprocessRef' ? unit.preprocessRefName : pickerKind === 'master' ? unit.masterImageName : pickerKind === 'roiBlock' ? unit.roiBlockName : pickerKind === 'maskInput1' ? unit.maskInput1 : pickerKind === 'maskInput2' ? unit.maskInput2 : pickerKind === 'image' ? unit.captureBlockName : undefined}
+            title={pickerKind === 'model' ? 'モデルを選択' : pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'maskInput1' ? '第1入力（マスクブロック / ROI）を選択' : pickerKind === 'maskInput2' ? '第2入力（マスクブロック / ROI）を選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
+            items={pickerKind === 'model' ? modelNames.map((name) => ({ label: name, value: name, deletable: deletableNames.model?.has(name) ?? false }))
+              : pickerKind === 'roi' ? roiNames.map((name) => ({ label: name, value: name, deletable: deletableNames.roi?.has(name) ?? false }))
+              : pickerKind === 'preprocessRef' ? preprocessDefNames.map((name) => ({ label: name, value: name, deletable: deletableNames.preprocess?.has(name) ?? false }))
+              : pickerKind === 'master' ? masterNames.map((name) => ({ label: name, value: name, deletable: deletableNames.master?.has(name) ?? false }))
+              : pickerKind === 'captureCondition' ? captureConditionNames.map((name) => ({ label: name, value: name, deletable: deletableNames.captureCondition?.has(name) ?? false }))
+              : pickerKind === 'logic' ? blockNames : pickerKind === 'roiBlock' ? (roiBlockNames ?? blockNames) : (pickerKind === 'maskInput1' || pickerKind === 'maskInput2') ? [...(roiBlockNames ?? []), ...roiNames] : imageBlockNames}
+            selectedValue={pickerKind === 'model' ? unit.modelName : pickerKind === 'captureCondition' ? unit.captureUnitName : pickerKind === 'preprocessRef' ? unit.preprocessRefName : pickerKind === 'master' ? unit.masterImageName : pickerKind === 'roiBlock' ? unit.roiBlockName : pickerKind === 'maskInput1' ? unit.maskInput1 : pickerKind === 'maskInput2' ? unit.maskInput2 : pickerKind === 'image' ? unit.captureBlockName : undefined}
+            onDelete={onDeleteDefinition ? (item) => {
+              const category = pickerKind === 'model' ? 'model' : pickerKind === 'roi' ? 'roi' : pickerKind === 'preprocessRef' ? 'preprocess' : pickerKind === 'master' ? 'master' : pickerKind === 'captureCondition' ? 'captureCondition' : null;
+              if (category) onDeleteDefinition(category, item);
+            } : undefined}
+            deleteNoun={pickerKind === 'model' ? 'モデル' : pickerKind === 'roi' ? 'ROI' : pickerKind === 'preprocessRef' ? '前処理' : pickerKind === 'master' ? 'マスター画像' : '撮像条件'}
             onPick={(item) => {
-              if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
+              if (pickerKind === 'model') onChange({ ...unit, modelName: item });
+              else if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
               else if (pickerKind === 'preprocessRef') onChange({ ...unit, preprocessRefName: item });
               else if (pickerKind === 'logic') onChange({ ...unit, targetBlockNames: [...new Set([...(unit.targetBlockNames ?? []), item])] });
               else if (pickerKind === 'master') onChange({ ...unit, masterImageName: item });
@@ -375,7 +421,9 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               setPickerKind(null);
             }}
             extraAction={
-              pickerKind === 'preprocessRef' && onAddPreprocess
+              pickerKind === 'model' && onAddModel && requiredModelKind(unit)
+                ? { title: 'モデル追加', onPress: () => { const name = onAddModel(requiredModelKind(unit)!); onChange({ ...unit, modelName: name }); setPickerKind(null); } }
+                : pickerKind === 'preprocessRef' && onAddPreprocess
                 ? { title: '前処理追加', onPress: () => { const name = onAddPreprocess(); onChange({ ...unit, preprocessRefName: name }); setPickerKind(null); } }
                 : pickerKind === 'roi' && onAddRoi
                   ? { title: 'ROI追加', onPress: () => { const name = onAddRoi(); onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), name])] }); setPickerKind(null); } }

@@ -1,7 +1,8 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { NativeModules } from 'react-native';
 import { breadcrumb, logDebug } from './logger';
-import { inspectWithOpenCV } from './opencvInspect';
+import { inspectWithOpenCV, prepareMaskedInput } from './opencvInspect';
+import { MLKIT_TYPES, localizeMlkitResult, pointInPlanMask } from '../core/mlkitMask';
 import { inspectWithOnnx } from './onnxInspect';
 
 // Native modules are loaded lazily, one at a time, only when actually used.
@@ -129,10 +130,15 @@ export async function inspectNative(unit: FlowUnit, frame: FrameRef): Promise<Re
 
 async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Record<string, Value> | null> {
   const type = unit.inspectionType ?? '';
-  if (['ocr', 'barcode', 'object-mlkit', 'pose-mlkit', 'face'].includes(type)) {
+  if (MLKIT_TYPES.includes(type)) {
     const mlkit = loadNativeModule('mlkit');
     if (!mlkit?.analyze || !frame.uri) return null;
-    return mlkit.analyze(type, frame.uri);
+    // ROI ∩ domain mask: crop to the mask's bounding rectangle, darken
+    // the non-processing area, apply preprocess, then translate result
+    // coordinates back to captured-image pixels (core/mlkitMask).
+    const prepared = await prepareMaskedInput(unit, frame, loadNativeModule('opencv'));
+    const raw = await mlkit.analyze(type, prepared.uri);
+    return localizeMlkitResult(type, raw, prepared.plan, prepared.offsetX, prepared.offsetY);
   }
   if (type.startsWith('onnx')) {
     // No null return: model unspecified / load failure / shape mismatch are
@@ -148,14 +154,23 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     const vision = loadNativeModule('hgp-vision');
     const templateUri = String(unit.params?.templateUri ?? '');
     if (!vision || !templateUri || !frame.uri) return null;
+    // Mask (measurement ROI ∩ domain) + preprocess apply to the scene
+    // image exactly as for ML Kit: crop to the mask bounding
+    // rectangle, darken the non-processing area, translate the centre
+    // back to captured-image pixels, and treat a centre outside the
+    // mask as not found. Previously the raw frame went to hgp-vision
+    // and ROI / domain / preprocess had no effect at all.
+    const prepared = await prepareMaskedInput(unit, frame, loadNativeModule('opencv'));
     const result =
       type === 'feature-matching'
-        ? await vision.orbMatch(templateUri, frame.uri, {
+        ? await vision.orbMatch(templateUri, prepared.uri, {
+            cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
             nfeatures: Number(unit.params?.maxFeatures ?? 1000),
             ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
             ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
           })
-        : await vision.shapeMatch(templateUri, frame.uri, {
+        : await vision.shapeMatch(templateUri, prepared.uri, {
+            cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
             angleStartDeg: Number(unit.params?.angleStartDeg ?? -30),
             angleEndDeg: Number(unit.params?.angleEndDeg ?? 30),
             angleStepDeg: Number(unit.params?.angleStepDeg ?? 2),
@@ -175,10 +190,24 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
       }
       throw new Error(errMsg);
     }
+    const centerX = (result.center?.x ?? result.x ?? 0) + prepared.offsetX;
+    const centerY = (result.center?.y ?? result.y ?? 0) + prepared.offsetY;
+    if (!pointInPlanMask(prepared.plan, centerX, centerY)) {
+      // Matched in the darkened non-processing area: not found, the
+      // same output shape as an ORB no-match.
+      const notFound: Record<string, Value> = {
+        score: 0, x: 0, y: 0, angle: 0, scale: 1,
+      };
+      if (type === 'feature-matching') {
+        notFound.matches = 0;
+        notFound.inliers = 0;
+      }
+      return notFound;
+    }
     const base: Record<string, Value> = {
       score: result.score ?? 0,
-      x: result.center?.x ?? result.x ?? 0,
-      y: result.center?.y ?? result.y ?? 0,
+      x: centerX,
+      y: centerY,
       angle: result.angleDeg ?? 0,
       scale: result.scale ?? 1,
     };

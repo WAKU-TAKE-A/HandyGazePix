@@ -3,7 +3,10 @@ import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet
 import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
-import { createRunnableJob, defaultJob, defaultSystem, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, uid } from './src/core/defaults';
+import { createRunnableJob, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, migrateModelUris, uid } from './src/core/defaults';
+import { requiredModelKind } from './src/core/models';
+import { collectReferences, isReferenced } from './src/core/references';
+import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -15,8 +18,9 @@ import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { RoiEditor } from './src/ui/RoiEditor';
 import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
 import { TabIcon } from './src/ui/TabIcon';
-import { SelectionPicker } from './src/ui/SelectionPicker';
-import type { FlowUnit, FrameRef, Job, RunResult, SourceKind, SystemDef } from './src/core/types';
+import { SelectionPicker, type SelectionItem } from './src/ui/SelectionPicker';
+import { ResultView } from './src/ui/ResultView';
+import type { FlowUnit, FrameRef, Job, ModelKind, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
 import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
@@ -30,15 +34,14 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
   {label:'前処理',make:()=>({id:uid('unit'),name:'前処理',kind:'preprocess',preprocessRefName:''})},
   {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[{output:'mean',min:20,max:240}]})},
-  {label:'エリア＋色',make:()=>({id:uid('unit'),name:'エリア色検査',kind:'inspection',inspectionType:'area-color',params:{}})},
   {label:'エリア抽出',make:()=>({id:uid('unit'),name:'エリア抽出',kind:'inspection',inspectionType:'area',params:{threshold:128},judgement:[{output:'area',min:1}]})},
   {label:'ブロブ',make:()=>({id:uid('unit'),name:'ブロブ検査',kind:'inspection',inspectionType:'blob',params:{threshold:128},judgement:[{output:'count',min:1}]})},
   {label:'プロファイル',make:()=>({id:uid('unit'),name:'プロファイル検査',kind:'inspection',inspectionType:'profile',params:{direction:'x'}})},
   {label:'文字認識',make:()=>({id:uid('unit'),name:'文字認識',kind:'inspection',inspectionType:'ocr',method:'mlkit',params:{}})},
   {label:'コード',make:()=>({id:uid('unit'),name:'コード読取',kind:'inspection',inspectionType:'barcode',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
-  {label:'形状マッチング',make:()=>({id:uid('unit'),name:'形状マッチング',kind:'inspection',inspectionType:'shape-matching',params:{templateUri:''},judgement:[{output:'score',min:0.7}]})},
-  {label:'特徴点マッチング',make:()=>({id:uid('unit'),name:'特徴点マッチング',kind:'inspection',inspectionType:'feature-matching',params:{templateUri:''},judgement:[{output:'score',min:0.3}]})},
-  {label:'NCCマッチング',make:()=>({id:uid('unit'),name:'NCCマッチング',kind:'inspection',inspectionType:'matching-ncc',params:{templateUri:''},judgement:[{output:'score',min:0.8}]})},
+  {label:'形状マッチング',make:()=>({id:uid('unit'),name:'形状マッチング',kind:'inspection',inspectionType:'shape-matching',params:{},judgement:[{output:'score',min:0.7}]})},
+  {label:'特徴点マッチング',make:()=>({id:uid('unit'),name:'特徴点マッチング',kind:'inspection',inspectionType:'feature-matching',params:{},judgement:[{output:'score',min:0.3}]})},
+  {label:'NCCマッチング',make:()=>({id:uid('unit'),name:'NCCマッチング',kind:'inspection',inspectionType:'matching-ncc',params:{},judgement:[{output:'score',min:0.8}]})},
   {label:'位置補正',make:()=>({id:uid('unit'),name:'位置補正',kind:'position-correction',params:{method:'orb'}})},
   {label:'マスク演算',make:()=>({id:uid('unit'),name:'マスク演算',kind:'mask-op',params:{operation:'union',connectivity:'8'}})},
   {label:'AND/OR判定',make:()=>({id:uid('unit'),name:'AND判定',kind:'logic',targetBlockNames:[],params:{operation:'and'}})},
@@ -47,9 +50,9 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'物体検出（ML Kit）',make:()=>({id:uid('unit'),name:'物体検出',kind:'inspection',inspectionType:'object-mlkit',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'姿勢検出',make:()=>({id:uid('unit'),name:'姿勢検出',kind:'inspection',inspectionType:'pose-mlkit',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
   {label:'顔検出',make:()=>({id:uid('unit'),name:'顔検出',kind:'inspection',inspectionType:'face',method:'mlkit',params:{},judgement:[{output:'count',min:1}]})},
-  {label:'ONNX物体検出',make:()=>({id:uid('unit'),name:'ONNX物体検出',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{modelUri:''}})},
-  {label:'ONNX分類',make:()=>({id:uid('unit'),name:'ONNX分類',kind:'inspection',inspectionType:'onnx-classification',params:{modelUri:''}})},
-  {label:'ONNXセグメンテーション',make:()=>({id:uid('unit'),name:'ONNXセグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{modelUri:''}})},
+  {label:'ONNX物体検出',make:()=>({id:uid('unit'),name:'ONNX物体検出',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{}})},
+  {label:'ONNX分類',make:()=>({id:uid('unit'),name:'ONNX分類',kind:'inspection',inspectionType:'onnx-classification',params:{}})},
+  {label:'ONNXセグメンテーション',make:()=>({id:uid('unit'),name:'ONNXセグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{}})},
   {label:'switch',make:()=>({id:uid('unit'),name:'分岐',kind:'switch',cases:[{id:uid('case'),label:'OK',condition:'true',units:[]},{id:uid('case'),label:'default',units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
   {label:'手動待機',make:()=>({id:uid('unit'),name:'手動待機',kind:'wait',params:{message:'ステップ2',timeoutSeconds:0,timeoutAction:'ng-next'}})},
@@ -69,11 +72,11 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.3';
+const JS_BUILD='2026-12-23.10';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
-  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'run'|'logs'|'settings'>('jobs');
+  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings'>('jobs');
   const [system,setSystem]=useState<SystemDef>(defaultSystem);
   const [jobs,setJobs]=useState<Job[]>([defaultJob()]);
   const [jobId,setJobId]=useState('job-demo');
@@ -87,15 +90,18 @@ function AppInner(){
   const [insertAt,setInsertAt]=useState<number|null>(null);
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
-  const [picker,setPicker]=useState<null|{title:string;items:string[];onPick:(name:string)=>void}>(null);
+  const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
   const [jobPicker,setJobPicker]=useState(false);
   const [unitMenu,setUnitMenu]=useState<number|null>(null);
   const [running,setRunning]=useState(false);
+  const [lastRun,setLastRun]=useState<RunResult|null>(null);
+  const [showResult,setShowResult]=useState(false);
   const [runFilter,setRunFilter]=useState<'ALL'|'OK'|'NG'>('ALL');
   const [logFrom,setLogFrom]=useState('');
   const [previewUri,setPreviewUri]=useState<string|null>(null);
   const [focusPreprocessId,setFocusPreprocessId]=useState<string|null>(null);
   const [focusRoiId,setFocusRoiId]=useState<string|null>(null);
+  const [focusModelId,setFocusModelId]=useState<string|null>(null);
   const [logTo,setLogTo]=useState('');
   const toggleOpen=(id:string)=>{if(id===focusPreprocessId&&openIds.has(id))setFocusPreprocessId(null);if(id===focusRoiId&&openIds.has(id))setFocusRoiId(null);setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n})};
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
@@ -116,6 +122,37 @@ function AppInner(){
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
   const editRoi=(name:string)=>{setTab('roi');const id=system.rois.find(r=>r.name===name)?.id;if(id){setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id))}};
   const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id){setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id))}};
+  const editModel=(name:string)=>{setTab('models');const id=(system.models??[]).find(m=>m.name===name)?.id;if(id){setFocusModelId(id);setOpenIds(prev=>new Set(prev).add(id))}};
+  // Definition deletion from selection screens: referenced definitions
+  // get no delete mark (core/references collects every name/id path).
+  const references=useMemo(()=>collectReferences(system,jobs),[system,jobs]);
+  const deletableNames=useMemo(()=>({
+    roi:new Set(system.rois.filter(r=>!isReferenced(references,'roi',r.name)).map(r=>r.name)),
+    preprocess:new Set((system.preprocessDefs??[]).filter(d=>!isReferenced(references,'preprocess',d.name)).map(d=>d.name)),
+    master:new Set((system.masterImages??[]).filter(m=>!isReferenced(references,'master',m.name)&&!isReferenced(references,'master',m.id)).map(m=>m.name)),
+    captureCondition:new Set(system.captureUnits.filter(c=>!isReferenced(references,'captureUnit',c.name)&&!isReferenced(references,'captureUnit',c.id)).map(c=>c.name)),
+    model:new Set((system.models??[]).filter(m=>!isReferenced(references,'model',m.name)).map(m=>m.name)),
+  }),[system,references]);
+  const deleteDefinition=(category:string,name:string)=>{
+    // Re-check at deletion time: state may have changed since the
+    // picker rendered, and a referenced definition must never go.
+    const refs=collectReferences(system,jobs);
+    const cat=category==='captureCondition'?'captureUnit':category;
+    if(isReferenced(refs,cat as any,name)){Alert.alert('削除できません',`「${name}」は参照中のため削除できません`);return}
+    if(category==='roi')setSystem(prev=>({...prev,rois:prev.rois.filter(r=>r.name!==name)}));
+    else if(category==='preprocess')setSystem(prev=>({...prev,preprocessDefs:(prev.preprocessDefs??[]).filter(d=>d.name!==name)}));
+    else if(category==='master')setSystem(prev=>({...prev,masterImages:(prev.masterImages??[]).filter(m=>m.name!==name)}));
+    else if(category==='captureCondition')setSystem(prev=>({...prev,captureUnits:prev.captureUnits.filter(c=>c.name!==name)}));
+    else if(category==='model')setSystem(prev=>({...prev,models:(prev.models??[]).filter(m=>m.name!==name)}));
+    else if(category==='source')setSystem(prev=>({...prev,sources:prev.sources.filter(x=>x.id!==name&&x.name!==name)}));
+  };
+  const addModel=(kind:ModelKind):string=>{
+    const base=MODEL_KIND_LABELS[kind]??'モデル';let n=1;while((system.models??[]).some(m=>m.name===`${base}${String(n).padStart(3,'0')}`))n++;
+    const name=`${base}${String(n).padStart(3,'0')}`;const id=uid('model');
+    const params=Object.fromEntries((MODEL_PARAM_DEFS[kind]??[]).filter(d=>d.default!==undefined).map(d=>[d.key,d.default as string|number|boolean]));
+    setSystem(prev=>({...prev,models:[...(prev.models??[]),{id,name,kind,file:'',params}]}));
+    return name;
+  };
   // Processed-image preview from a job preprocess block: upstream preprocess
   // blocks in order, each group carrying that block's ROI setting (roiRefs
   // resolved against the preview image size; unset = full frame).
@@ -199,6 +236,7 @@ function AppInner(){
   const run=async(simulation=false,count=1)=>{
     if(running)return;
     setRunning(true);
+    let completed=false;
     logDebug('info','job','run_start',{job:job.name,simulation,count});
     try{
       setStatus('実行中');
@@ -210,6 +248,7 @@ function AppInner(){
           const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables:await persistentValues(system,job)});
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
+          setLastRun(r);completed=true;
           if(!simulation)await storePersistentValues(system,job,r.variables);
           setStatus(`${r.jobName}: ${r.judgement}`);
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
@@ -219,7 +258,7 @@ function AppInner(){
         }
       }
     }
-    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false)}
+    catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false);if(completed)setShowResult(true)}
   };
 
   // Hidden USB-debugging-only bridge (never rendered in UI; only binds 127.0.0.1 when ADB_ENABLED == 1).
@@ -243,18 +282,21 @@ function AppInner(){
               const raw=JSON.parse(event.body||'{}');
               const bytes=new TextEncoder().encode(JSON.stringify(raw));
               const pkg=importPackage(bytes);
-              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;
+              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;const areaColorConverted:{jobName:string;unitName:string}[]=[];const modelConverted:{jobName:string;unitName:string;modelName:string}[]=[];
               if(pkg.kind==='job'){
                 importedJob=reassignIds(pkg.payload) as Job;
                 importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
                 let migrated=migrateInlinePreprocess(cur.system,[...cur.jobs,importedJob]);
                 migrated=migrateInlineRois(migrated.system,migrated.jobs);
                 migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
                 pkg.payload=importedJob;
               }else if(pkg.kind==='system'){
                 const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
-                candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(candidateSystem,candidateJobs);candidateSystem=mm.system;candidateJobs=mm.jobs;modelConverted.push(...mm.converted)}pkg.payload=candidateSystem;
               }else if(pkg.kind==='units'){
                 if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
                 const targetJob=cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
@@ -264,11 +306,15 @@ function AppInner(){
                 let migrated=migrateInlinePreprocess(cur.system,cur.jobs.map(j=>j.id===targetJob.id?mergedJob:j));
                 migrated=migrateInlineRois(migrated.system,migrated.jobs);
                 migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;
                 importedJob=migrated.jobs.find(j=>j.id===targetJob.id);
                 pkg.payload=importedJob?.units.slice(targetJob.units.length)??appended;
               }
               const val=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+              areaColorConverted.forEach(c=>val.warnings.push({level:'warning',path:'import',code:'legacy-inspection-type',message:`ジョブ「${c.jobName}」のブロック「${c.unitName}」: エリア＋色（area-color）を濃淡検査（gray）へ変換しました`}));
+              modelConverted.forEach(c=>val.warnings.push({level:'warning',path:'import',code:'legacy-model-uri',message:`ジョブ「${c.jobName}」のブロック「${c.unitName}」: テンプレート／モデルURIをシステムモデル「${c.modelName}」へ変換しました`}));
               if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});val.errors.push(...merged.errors);val.warnings.push(...merged.warnings);val.needsReassign.push(...merged.needsReassign)}
               if(val.errors.length){
                 reply(400,{ok:false,errors:val.errors});
@@ -429,18 +475,21 @@ function AppInner(){
       // Legacy forms (unit.rois / inline preprocess steps, gROI names, mean steps)
       // migrate to system definitions + name references before validation;
       // the candidate is only committed if the import goes ahead.
-      let candidateSystem=system;let candidateJobs=jobs;let importedJob:Job|undefined;
+      let candidateSystem=system;let candidateJobs=jobs;let importedJob:Job|undefined;const areaColorConverted:{jobName:string;unitName:string}[]=[];const modelConverted:{jobName:string;unitName:string;modelName:string}[]=[];
       if(pkg.kind==='job'){
         importedJob=reassignIds(pkg.payload) as Job;
         importedJob.name=uniqueJobName(importedJob.name,jobs.map(j=>j.name));
         let migrated=migrateInlinePreprocess(system,[...jobs,importedJob]);
         migrated=migrateInlineRois(migrated.system,migrated.jobs);
         migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
         pkg.payload=importedJob;
       }else if(pkg.kind==='system'){
         const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,jobs);return[m.system,m.jobs] as const})());
-        candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(candidateSystem,candidateJobs);candidateSystem=mm.system;candidateJobs=mm.jobs;modelConverted.push(...mm.converted)}pkg.payload=candidateSystem;
       }else if(pkg.kind==='units'){
         if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
         const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
@@ -448,10 +497,14 @@ function AppInner(){
         let migrated=migrateInlinePreprocess(system,jobs.map(j=>j.id===job.id?mergedJob:j));
         migrated=migrateInlineRois(migrated.system,migrated.jobs);
         migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs.find(j=>j.id===job.id);
         pkg.payload=importedJob?.units.slice(job.units.length)??appended;
       }
       const result=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+      areaColorConverted.forEach(c=>result.warnings.push({level:'warning',path:'import',code:'legacy-inspection-type',message:`ジョブ「${c.jobName}」のブロック「${c.unitName}」: エリア＋色（area-color）を濃淡検査（gray）へ変換しました`}));
+      modelConverted.forEach(c=>result.warnings.push({level:'warning',path:'import',code:'legacy-model-uri',message:`ジョブ「${c.jobName}」のブロック「${c.unitName}」: テンプレート／モデルURIをシステムモデル「${c.modelName}」へ変換しました`}));
       if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});result.errors.push(...merged.errors);result.warnings.push(...merged.warnings);result.needsReassign.push(...merged.needsReassign)}
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
@@ -475,11 +528,10 @@ function AppInner(){
       else doImport();
     }catch(e){logDebug('error','job','import_failed',{error:e});Alert.alert('インポート失敗',e instanceof Error?e.message:String(e))}
   };
-  const pickFile=async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}const r=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(!r.canceled)Alert.alert('ファイル選択',r.assets[0].name)};
 
   return <View style={styles.root}>
     <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
@@ -500,7 +552,7 @@ function AppInner(){
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditionNames={system.captureUnits.map(c=>c.name)} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditionNames={system.captureUnits.map(c=>c.name)} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
                 const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,roiBlockName:u.roiBlockName===old?next.name:u.roiBlockName,maskInput1:u.maskInput1===old?next.name:u.maskInput1,maskInput2:u.maskInput2===old?next.name:u.maskInput2,maskBlockNames:u.maskBlockNames?.map(n=>n===old?next.name:n),targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
                 updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
@@ -536,21 +588,30 @@ function AppInner(){
             <TextInput style={styles.input} keyboardType="numeric" defaultValue={String(source.timeoutMs??10000)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(v>0)setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,timeoutMs:v}:s)})}}/>
           </>}
           {source.kind==='image-file'&&<>
-            <Text style={styles.label}>画像ファイルURI</Text>
-            <Button title="ファイルを選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const r=await DocumentPicker.getDocumentAsync({type:'image/*',copyToCacheDirectory:true});if(!r.canceled&&r.assets?.[0]?.uri){const uri=r.assets[0].uri;setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}}catch(e){Alert.alert('ファイル選択',String(e))}}}/>
-            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+            <Text style={styles.label}>画像ファイル</Text>
+            <Text style={styles.meta}>{source.uri||'未選択'}</Text>
+            <View style={styles.row}>
+              <Button title="ファイルを選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const r=await DocumentPicker.getDocumentAsync({type:'image/*',copyToCacheDirectory:true});if(!r.canceled&&r.assets?.[0]?.uri){const uri=r.assets[0].uri;setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}}catch(e){Alert.alert('ファイル選択',String(e))}}}/>
+              {source.uri?<Button title="クリア" onPress={()=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri:''}:s)}))}/>:null}
+            </View>
           </>}
           {source.kind==='folder'&&<>
-            <Text style={styles.label}>フォルダURI</Text>
-            <Button title="フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
-            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.uri??''} onChangeText={uri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,uri}:s)})}/>
+            <Text style={styles.label}>フォルダ</Text>
+            <Text style={styles.meta}>{source.uri||'未選択'}</Text>
+            <View style={styles.row}>
+              <Button title="フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
+              {source.uri?<Button title="クリア" onPress={()=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,uri:''}:s)}))}/>:null}
+            </View>
             <Text style={styles.label}>読み込み順序</Text>
             <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{([['name','ファイル名順'],['modified','更新時刻順']] as const).map(([v,label])=><Pressable key={v} style={[styles.chip,(source.folderOrder??'name')===v&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,folderOrder:v}:s)})}><Text>{label}</Text></Pressable>)}</View>
             <Text style={styles.label}>対象拡張子（カンマ区切り）</Text>
             <TextInput style={styles.input} autoCapitalize="none" autoCorrect={false} defaultValue={(source.fileExtensions??['jpg','jpeg','png','bmp']).join(',')} onEndEditing={e=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,fileExtensions:e.nativeEvent.text.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)}:s)})}/>
-            <Text style={styles.label}>読み込み後移動フォルダーURI（空なら移動しない）</Text>
-            <Button title="移動先フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
-            <TextInput style={styles.input} placeholder="file:///…" autoCapitalize="none" autoCorrect={false} value={source.moveAfterReadUri??''} onChangeText={moveAfterReadUri=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri}:s)})}/>
+            <Text style={styles.label}>読み込み後移動フォルダー（未選択なら移動しない）</Text>
+            <Text style={styles.meta}>{source.moveAfterReadUri||'未選択（移動しない）'}</Text>
+            <View style={styles.row}>
+              <Button title="移動先フォルダを選択" onPress={async()=>{try{const uri=await pickDirectoryUri();if(uri)setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:uri}:s)}))}catch(e){Alert.alert('フォルダ選択',String(e))}}}/>
+              {source.moveAfterReadUri?<Button title="クリア" onPress={()=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,moveAfterReadUri:''}:s)}))}/>:null}
+            </View>
             <Button title="処理済みリストのリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','処理済みリストをリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
           </>}
           {source.kind==='usb-uvc'&&<Text>USB UVCカメラを接続し、実行タブで撮像します（撮像のみ）。外部カメラが見つからない場合はその旨表示されます。</Text>}
@@ -609,12 +670,39 @@ function AppInner(){
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,name}:x)});setJobs(prev=>{const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,preprocessRefName:u.preprocessRefName===d.name?name:u.preprocessRefName,body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));return prev.map(j=>({...j,units:fix(j.units)}))})}}/>
           <PreprocessStepsEditor steps={d.steps} onChange={steps=>setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,steps}:x)})}/>
-          <Button title="処理後画像を確認" onPress={async()=>{if(focusPreprocessId){const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{setPreviewUri(await preprocessPreview(uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}return}const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>m.name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
+          <Button title="処理後画像を確認" onPress={async()=>{if(focusPreprocessId){const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{setPreviewUri(await preprocessPreview(uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}return}const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>({label:m.name,value:m.name,deletable:deletableNames.master.has(m.name)})),deleteNoun:'マスター画像',onDelete:(name)=>deleteDefinition('master',name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
           <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"preprocessRefName":"${d.name}"`));if(used){Alert.alert('前処理','ジョブで参照中のため削除できません');return}setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).filter(x=>x.id!==d.id)})}}/></>}
         </View>)}
         {focusPreprocessId&&<Button title="ジョブに戻る" onPress={()=>{setFocusPreprocessId(null);setTab('jobs')}}/>}
       </>}
+      {tab==='models'&&<>
+        <Text style={styles.section}>モデル（{MODEL_KIND_LABELS['shape-template']}／NCC／ORB／ONNX、ブロックから名前で参照）</Text>
+        <Text style={styles.meta}>モデル生成に関わるパラメータ（勾配しきい値・最大特徴点数・ONNX入力サイズ/契約/ラベル等）はここ、探索・判定パラメータはブロック側にあります。参照中のモデルは削除できません（選択画面に✕が出ません）。</Text>
+        <View style={styles.row}>
+          {(Object.keys(MODEL_KIND_LABELS) as ModelKind[]).map(kind=><Button key={kind} title={`${MODEL_KIND_LABELS[kind]}追加`} onPress={()=>{const name=addModel(kind);setTab('models')}}/>)}
+        </View>
+        {(system.models??[]).map(model=>{const open=openIds.has(model.id)||model.id===focusModelId;const refs=references.get(`model:${model.name}`)??[];return <View key={model.id} style={styles.card}>
+          <Pressable onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable>
+          <Text style={styles.meta}>{model.file||'ファイル未設定'}{refs.length?` ／ 参照: ${refs.join('、')}`:' ／ 未参照'}</Text>
+          {open&&<>
+            <TextInput style={styles.input} value={model.name} onChangeText={name=>{const old=model.name;setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?{...m,name}:m)}));if(name&&name!==old){const rename=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,modelName:u.modelName===old?name:u.modelName,body:u.body?rename(u.body):u.body,cases:u.cases?.map(c=>({...c,units:rename(c.units)}))}));setJobs(prev=>prev.map(job=>({...job,units:rename(job.units)})))}}} placeholder="モデル名（ブロックのmodelNameで参照）"/>
+            <View style={styles.row}>
+              <Button title="ファイル選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const picked=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(picked.canceled)return;const uri=picked.assets?.[0]?.uri;if(!uri)return;const path=await copyToMasterStorage(uri,model.id);setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?{...m,file:path}:m)}))}catch(e){Alert.alert('モデルファイル',String(e))}}}/>
+              {refs.length===0?<Pressable style={styles.deleteButton} onPress={()=>Alert.alert('モデルの削除',`「${model.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>deleteDefinition('model',model.name)}])}><Text style={styles.deleteButtonText}>モデル削除</Text></Pressable>:null}
+            </View>
+            {(MODEL_PARAM_DEFS[model.kind]??[]).map(def=><View key={def.key} style={{gap:4}}>
+              <Text>{def.label}{def.unit?`（${def.unit}）`:''}</Text>
+              {def.type==='enum'?<View style={styles.row}>{(def.options??[]).map(opt=><Pressable key={opt} style={[styles.chip,(model.params?.[def.key]??def.default)===opt&&styles.chipActive]} onPress={()=>setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?{...m,params:{...(m.params??{}),[def.key]:opt}}:m)}))}><Text>{opt}</Text></Pressable>)}</View>
+              :<TextInput style={styles.input} value={model.params?.[def.key]!==undefined?String(model.params[def.key]):''} placeholder={def.default!==undefined?`既定 ${def.default}`:def.description} keyboardType={def.type==='number'||def.type==='integer'?'numeric':'default'} onChangeText={text=>setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>{if(m.id!==model.id)return m;const params={...(m.params??{})};if(text.trim()==='')delete params[def.key];else params[def.key]=(def.type==='number'||def.type==='integer')?(Number.isNaN(Number(text))?text:Number(text)):text;return {...m,params}})}))}/>}
+              {def.description?<Text style={styles.meta}>{def.description}</Text>:null}
+            </View>)}
+          </>}
+        </View>})}
+      </>}
       {tab==='run'&&<>
+        {showResult&&lastRun&&lastRun.jobId===job.id&&!running
+          ? <ResultView run={lastRun} onRecapture={()=>setShowResult(false)}/>
+          : <>
         <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="外部(UVC)" onPress={()=>setCameraPosition('external')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
         <Text style={styles.section}>{job.name}</Text>
@@ -622,13 +710,15 @@ function AppInner(){
         <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
         <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>
         <Button title="途中終了" onPress={()=>setStatus('途中終了要求')}/>
+        {lastRun&&lastRun.jobId===job.id&&<Button title="前回の結果を表示" onPress={()=>setShowResult(true)}/>}
+          </>}
       </>}
       {tab==='logs'&&<>
         <Text style={styles.section}>実行ログ</Text>
         <Text>{job.name}: 全{stats.total}件 / OK {stats.ok} / NG {stats.ng}{stats.busy?` / BUSY ${stats.busy}`:''}</Text>
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
-        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<>{r.units.map(u=><Text key={u.unitId}>{u.unitName}: {u.judgement} {JSON.stringify(u.outputs)}</Text>)}</>}</View>)}
+        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact/>}</View>)}
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
@@ -662,11 +752,11 @@ function AppInner(){
         <Text style={styles.section}>ネイティブモジュール（個別読み込み確認）</Text>
         <Text>起動時には読み込みません。1つずつ確認すると、落ちるモジュールを特定できます。</Text>
         {NATIVE_MODULE_NAMES.map(name=><View key={name} style={styles.row}><Text>{name}: {nativeStates[name]}</Text><Button title="読み込む" onPress={()=>{checkNativeModule(name);setNativeStates(nativeModuleStates())}}/></View>)}
-        <Button title="システムをエクスポート" onPress={exportSystem}/><Button title="ファイル／モデルを選択" onPress={pickFile}/>
+        <Button title="システムをエクスポート" onPress={exportSystem}/>
         <Text>preview APK＋OTA運用。JS/TS変更はOTA、ネイティブ変更時はAPK再ビルド。</Text>
       </>}
     </ScrollView>
-    <SelectionPicker visible={masterFlow?.step==='source'} title="画像ソースを選択" items={system.sources.map(src=>({label:`${src.name}（${src.kind}）`,value:src.id}))} onPick={async(id)=>{const src=system.sources.find(x=>x.id===id);if(!src)return;if(src.kind!=='phone-front'&&src.kind!=='phone-back'){try{const frame=await captureFromSource(src);if(frame.uri)await addMaster(frame.uri,frame.width,frame.height,'capture',src.name);setMasterFlow(null)}catch(e){Alert.alert('マスター画像',String(e))}return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}} onCancel={()=>setMasterFlow(null)}/>
+    <SelectionPicker visible={masterFlow?.step==='source'} title="画像ソースを選択" items={system.sources.map(src=>({label:`${src.name}（${src.kind}）`,value:src.id,deletable:!isReferenced(references,'source',src.id)&&!isReferenced(references,'source',src.name)}))} deleteNoun="画像ソース" onDelete={id=>deleteDefinition('source',id)} onPick={async(id)=>{const src=system.sources.find(x=>x.id===id);if(!src)return;if(src.kind!=='phone-front'&&src.kind!=='phone-back'){try{const frame=await captureFromSource(src);if(frame.uri)await addMaster(frame.uri,frame.width,frame.height,'capture',src.name);setMasterFlow(null)}catch(e){Alert.alert('マスター画像',String(e))}return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}} onCancel={()=>setMasterFlow(null)}/>
     <Modal visible={masterFlow!==null&&masterFlow.step!=='source'} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12,backgroundColor:'#f4f6f8'}}>
       <Text style={styles.section}>マスター画像登録</Text>
       {masterFlow?.step==='capture'&&<>
@@ -683,8 +773,8 @@ function AppInner(){
       </>}
     </View></Modal>
     <Modal visible={previewUri!==null} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
-    <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
-    <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onCancel={()=>setPicker(null)}/>
+    <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>{if(jobs.length<=1)return;const rest=jobs.filter(j=>j.id!==id);void clearRuns(id);setJobs(rest);if(jobId===id)setJobId(rest[0].id)}} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
+    <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertAt!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const t=unitTemplates.find(x=>x.label===label);if(!t)return;const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture')made.captureUnitName=system.captureUnits[0]?.name??'';if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}} onCancel={()=>setInsertAt(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
     <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
@@ -698,5 +788,6 @@ const styles=StyleSheet.create({
  plus:{alignItems:'center',padding:8},chip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:8,marginRight:8},chipActive:{backgroundColor:'#90caf9'},
  detail:{backgroundColor:'#eef4fa',padding:12,borderRadius:12},section:{fontSize:20,fontWeight:'700',marginTop:12},row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  cameraBox:{height:360,backgroundColor:'#111',borderRadius:16,overflow:'hidden'},center:{flex:1,alignItems:'center',justifyContent:'center',gap:12},
- modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'},logText:{fontSize:11},logBox:{backgroundColor:'white',borderRadius:8,padding:8,borderWidth:1,borderColor:'#ccc',fontSize:11,color:'#111'}
+ modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'},logText:{fontSize:11},logBox:{backgroundColor:'white',borderRadius:8,padding:8,borderWidth:1,borderColor:'#ccc',fontSize:11,color:'#111'},
+ meta:{color:'#555',fontSize:12},deleteButton:{backgroundColor:'#d32f2f',borderRadius:8,paddingHorizontal:14,paddingVertical:8},deleteButtonText:{color:'#ffffff',fontWeight:'700'}
 });

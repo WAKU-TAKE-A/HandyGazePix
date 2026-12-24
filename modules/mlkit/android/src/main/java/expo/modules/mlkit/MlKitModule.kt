@@ -1,4 +1,5 @@
 package expo.modules.mlkit
+import android.graphics.Rect
 import android.net.Uri
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -12,6 +13,30 @@ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
+
+// All coordinates are in captured-image pixels (InputImage.fromFilePath
+// applies no rotation, so they match the file's pixel grid).
+// Rectangles ML Kit could not provide are reported as width/height 0.
+private fun rectMap(box: Rect?): Map<String, Any> = mapOf(
+  "x" to (box?.left ?: 0),
+  "y" to (box?.top ?: 0),
+  "width" to (box?.width() ?: 0),
+  "height" to (box?.height() ?: 0)
+)
+
+// ML Kit pose landmark type numbers 0..32 (PoseLandmark constants).
+private val POSE_LANDMARK_NAMES = listOf(
+  "nose", "leftEyeInner", "leftEye", "leftEyeOuter",
+  "rightEyeInner", "rightEye", "rightEyeOuter",
+  "leftEar", "rightEar", "leftMouth", "rightMouth",
+  "leftShoulder", "rightShoulder", "leftElbow", "rightElbow",
+  "leftWrist", "rightWrist", "leftPinky", "rightPinky",
+  "leftIndex", "rightIndex", "leftThumb", "rightThumb",
+  "leftHip", "rightHip", "leftKnee", "rightKnee",
+  "leftAnkle", "rightAnkle", "leftHeel", "rightHeel",
+  "leftFootIndex", "rightFootIndex"
+)
+
 class MlKitModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("MlKit")
@@ -20,19 +45,79 @@ class MlKitModule : Module() {
         val image = InputImage.fromFilePath(appContext.reactContext!!, Uri.parse(uri))
         when (task) {
           "ocr" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build()).process(image)
-            .addOnSuccessListener { promise.resolve(mapOf("text" to it.text, "count" to it.textBlocks.size)) }
+            .addOnSuccessListener { result ->
+              promise.resolve(mapOf(
+                "text" to result.text,
+                "count" to result.textBlocks.size,
+                "blocks" to result.textBlocks.map { block ->
+                  rectMap(block.boundingBox) + mapOf("text" to block.text)
+                }
+              ))
+            }
             .addOnFailureListener { promise.reject("MLKIT_OCR", it.message, it) }
           "barcode" -> BarcodeScanning.getClient().process(image)
-            .addOnSuccessListener { list -> promise.resolve(mapOf("count" to list.size, "values" to list.map { it.rawValue ?: "" })) }
+            .addOnSuccessListener { list ->
+              promise.resolve(mapOf(
+                "count" to list.size,
+                "values" to list.map { it.rawValue ?: "" },
+                "codes" to list.map { code ->
+                  rectMap(code.boundingBox) + mapOf(
+                    "value" to (code.rawValue ?: ""),
+                    "format" to code.format
+                  )
+                }
+              ))
+            }
             .addOnFailureListener { promise.reject("MLKIT_BARCODE", it.message, it) }
-          "object-mlkit" -> ObjectDetection.getClient(ObjectDetectorOptions.Builder().build()).process(image)
-            .addOnSuccessListener { list -> promise.resolve(mapOf("count" to list.size)) }
+          // Multiple objects + classification: without these options ML
+          // Kit returns at most one object and no labels. A detection
+          // without a classification label gets label "" and score 0.
+          "object-mlkit" -> ObjectDetection.getClient(
+            ObjectDetectorOptions.Builder()
+              .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+              .enableMultipleObjects()
+              .enableClassification()
+              .build()
+          ).process(image)
+            .addOnSuccessListener { list ->
+              val detections = list.map { obj ->
+                val best = obj.labels.maxByOrNull { it.confidence }
+                rectMap(obj.boundingBox) + mapOf(
+                  "label" to (best?.text ?: ""),
+                  "score" to (best?.confidence?.toDouble() ?: 0.0)
+                )
+              }
+              promise.resolve(mapOf(
+                "count" to list.size,
+                "labels" to detections.map { it["label"] },
+                "detections" to detections
+              ))
+            }
             .addOnFailureListener { promise.reject("MLKIT_OBJECT", it.message, it) }
           "pose-mlkit" -> PoseDetection.getClient(PoseDetectorOptions.Builder().build()).process(image)
-            .addOnSuccessListener { pose -> promise.resolve(mapOf("count" to pose.allPoseLandmarks.size)) }
+            .addOnSuccessListener { pose ->
+              promise.resolve(mapOf(
+                "count" to pose.allPoseLandmarks.size,
+                "landmarks" to pose.allPoseLandmarks.map { lm ->
+                  mapOf(
+                    "type" to lm.landmarkType,
+                    "name" to (POSE_LANDMARK_NAMES.getOrNull(lm.landmarkType) ?: ""),
+                    "x" to lm.position.x.toDouble(),
+                    "y" to lm.position.y.toDouble(),
+                    "z" to lm.position3D.z.toDouble(),
+                    "likelihood" to lm.inFrameLikelihood.toDouble()
+                  )
+                }
+              ))
+            }
             .addOnFailureListener { promise.reject("MLKIT_POSE", it.message, it) }
           "face" -> FaceDetection.getClient().process(image)
-            .addOnSuccessListener { list -> promise.resolve(mapOf("count" to list.size)) }
+            .addOnSuccessListener { list ->
+              promise.resolve(mapOf(
+                "count" to list.size,
+                "faces" to list.map { rectMap(it.boundingBox) }
+              ))
+            }
             .addOnFailureListener { promise.reject("MLKIT_FACE", it.message, it) }
           else -> promise.reject("MLKIT_TASK", "未対応タスク: $task", null)
         }
