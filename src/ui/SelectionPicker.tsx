@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AppButton as Button } from './AppButton';
 
 // The one selection screen used everywhere: full screen, title (lowered by
@@ -7,14 +7,22 @@ import { AppButton as Button } from './AppButton';
 // chip-row list, optional extra action above the cancel button at the bottom.
 // Items are plain strings, or {label, value} when the shown text differs
 // from the picked value (e.g. master-image source id).
-export type SelectionItem = string | { label: string; value: string };
+// Deletion (2026-12-24 user instruction): an item with deletable=true
+// shows a ✕ mark at the right end of its row; tapping it asks for
+// confirmation and calls onDelete(value). Referenced definitions must
+// be passed with deletable unset/false so they show no mark at all.
+export type SelectionItem = string | { label: string; value: string; deletable?: boolean };
 
-export function SelectionPicker({ visible, title, items, onPick, onCancel, extraAction, selectedValue }: {
+export function SelectionPicker({ visible, title, items, onPick, onCancel, extraAction, selectedValue, onDelete, deleteNoun }: {
   visible: boolean;
   title: string;
   items: SelectionItem[];
   onPick: (value: string) => void;
   onCancel: () => void;
+  /** Called after the user confirms deletion of a deletable item. */
+  onDelete?: (value: string) => void;
+  /** Noun used in the confirmation dialog, e.g. 'モデル'. */
+  deleteNoun?: string;
   /** e.g. 前処理追加 / ROI追加. Shown above the cancel button. */
   extraAction?: { title: string; onPress: () => void };
   selectedValue?: string;
@@ -39,12 +47,30 @@ export function SelectionPicker({ visible, title, items, onPick, onCancel, extra
           data={filtered}
           keyExtractor={(item, index) => `${item.value}:${index}`}
           renderItem={({ item }) => (
-            <Pressable
-              style={[styles.chip, item.value === selectedValue && styles.chipActive]}
-              onPress={() => onPick(item.value)}
-            >
-              <Text>{item.label}</Text>
-            </Pressable>
+            <View style={[styles.chip, styles.row, item.value === selectedValue && styles.chipActive]}>
+              <Pressable style={styles.rowMain} onPress={() => onPick(item.value)}>
+                <Text>{item.label}</Text>
+              </Pressable>
+              {item.deletable && onDelete ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${item.label}を削除`}
+                  style={styles.deleteMark}
+                  onPress={() => {
+                    Alert.alert(
+                      `${deleteNoun ?? '項目'}の削除`,
+                      `「${item.label}」を削除しますか？`,
+                      [
+                        { text: 'キャンセル', style: 'cancel' },
+                        { text: '削除', style: 'destructive', onPress: () => onDelete(item.value) },
+                      ],
+                    );
+                  }}
+                >
+                  <Text style={styles.deleteMarkText}>✕</Text>
+                </Pressable>
+              ) : null}
+            </View>
           )}
           ListEmptyComponent={<Text style={styles.meta}>{normalized.length === 0 ? '選択できるものがありません' : '検索に一致するものがありません'}</Text>}
         />
@@ -61,6 +87,11 @@ const styles = StyleSheet.create({
   title: { fontSize: 16, fontWeight: '700' },
   input: { backgroundColor: 'white', borderWidth: 1, borderColor: '#bbb', borderRadius: 8, padding: 10 },
   chip: { backgroundColor: '#e3edf7', borderRadius: 16, paddingHorizontal: 16, paddingVertical: 14, marginBottom: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  rowMain: { flex: 1 },
+  // Delete mark: red background, white text (danger colour rule).
+  deleteMark: { backgroundColor: '#d32f2f', borderRadius: 12, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  deleteMarkText: { color: '#ffffff', fontSize: 16, fontWeight: '700', lineHeight: 18 },
   chipActive: { backgroundColor: '#90caf9' },
   meta: { color: '#555', fontSize: 12 },
 });

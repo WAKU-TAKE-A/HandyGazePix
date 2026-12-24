@@ -1,6 +1,8 @@
 import { ExpressionEvaluator } from './expression';
 import type { FlowUnit, Job, SystemDef } from './types';
-import { LEGACY_JUDGEMENT_PARAMS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
+import { LEGACY_JUDGEMENT_PARAMS, MODEL_PARAM_DEFS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
+import { MODEL_KINDS, modelParamKeys, requiredModelKind } from './models';
+import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
 
 // Import validation rules (decided 2026-12-17):
@@ -196,7 +198,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         c.error(p, 'ユニットはオブジェクトでなければなりません');
         return;
       }
-      checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'preprocessGroups', 'params', 'cases', 'body']);
+      checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'modelName', 'preprocessGroups', 'params', 'cases', 'body']);
       if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名「${String(unit.name)}」は半角英数・日本語・アンダースコアのみ使えます`);
       else if (RESERVED_UNIT_NAMES.has(unit.name)) c.error(`${p}.name`, `ユニット名「${unit.name}」は式の予約語のため使えません（true / false / OK / NG / and / or）`);
       const legacyAreaColor = unit.kind === 'inspection' && unit.inspectionType === 'area-color';
@@ -331,6 +333,41 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (unit.kind !== 'preprocess') c.error(p, 'preprocessRefNameは前処理ブロックでのみ使えます');
         else if (ctx.system && !(ctx.system.preprocessDefs ?? []).some((d: any) => d.name === unit.preprocessRefName)) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
       }
+      // Model reference (modelName): system model definition, kind must
+      // match the block. Legacy templateUri/modelUri and model-generation
+      // params on the block are warnings (import migrates them).
+      const requiredKind = requiredModelKind(unit);
+      if (unit.params && typeof unit.params === 'object') {
+        for (const legacyKey of ['templateUri', 'modelUri']) {
+          if (legacyKey in unit.params) c.warn(`${p}.params.${legacyKey}`, `旧形式の${legacyKey}です。システムモデル定義（modelName）へ自動変換されます`, 'legacy-model-uri');
+        }
+        if (requiredKind) {
+          for (const key of modelParamKeys(requiredKind)) {
+            if (key in unit.params) c.warn(`${p}.params.${key}`, `モデル生成パラメータ「${key}」はモデル定義側へ移りました（旧形式はインポート時に変換されます）`, 'legacy-model-param');
+          }
+        }
+      }
+      if (unit.modelName !== undefined && !requiredKind) {
+        c.error(p, 'modelNameはモデルを使うブロック（形状/NCC/ORB/ONNX検査・位置補正）でのみ使えます');
+      }
+      if (requiredKind) {
+        const legacyUri = unit.params?.templateUri || unit.params?.modelUri;
+        if (!unit.modelName && !legacyUri) {
+          // Position correction can still run from a master image.
+          if (!(unit.kind === 'position-correction' && (unit.masterImageName || unit.masterImageId))) {
+            c.error(p, `モデル（modelName）が未設定です。モデルタブで${requiredKind}を定義して選択してください`, 'broken-reference');
+          }
+        } else if (unit.modelName && ctx.system) {
+          const model = (ctx.system.models ?? []).find((m: any) => m.name === unit.modelName);
+          if (!model) c.reassign(p, `モデル「${unit.modelName}」がシステムにありません。再割り当てが必要です`);
+          else if (model.kind !== requiredKind) c.error(p, `モデル「${unit.modelName}」の種別（${model.kind}）がブロックに必要な種別（${requiredKind}）と一致しません`, 'model-kind-mismatch');
+          else if (requiredKind === 'onnx' && unit.inspectionType) {
+            const contract = String(model.params?.contract ?? ONNX_CONTRACTS[unit.inspectionType as OnnxInspectionType]?.[0] ?? '');
+            const allowed = ONNX_CONTRACTS[unit.inspectionType as OnnxInspectionType] ?? [];
+            if (contract && !allowed.includes(contract)) c.error(p, `モデル「${unit.modelName}」の出力契約（${contract}）は${unit.inspectionType}では使えません（選択肢: ${allowed.join(' / ')}）`, 'model-kind-mismatch');
+          }
+        }
+      }
       // ROI setting (roiRefs): image blocks only. Inspection measures inside
       // it (required); preprocess applies only inside it (unset = full
       // frame); position-correction searches inside it (unset = full frame).
@@ -459,7 +496,7 @@ export function validateSystem(system: any): ValidationResult {
     c.error('system', 'システムはオブジェクトでなければなりません');
     return c.result();
   }
-  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'variables', 'debugLog', 'runLog']);
+  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'models', 'variables', 'debugLog', 'runLog']);
   const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
   const sourceNames = new Set<string>();
   for (const [i, s] of (system.sources ?? []).entries()) {
@@ -526,6 +563,15 @@ export function validateSystem(system: any): ValidationResult {
       else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
       if (step.enabled !== undefined && typeof step.enabled !== 'boolean') c.error(`system.preprocessDefs[${i}].steps[${j}].enabled`, 'enabledは真偽値でなければなりません（省略時は有効）');
     }
+  }
+  const modelNames = new Set<string>();
+  for (const [i, m] of (system.models ?? []).entries()) {
+    if (!isValidName(m.name)) c.error(`system.models[${i}].name`, 'モデル名は半角英数・日本語・アンダースコアのみ使えます');
+    if (modelNames.has(m.name)) c.error(`system.models[${i}]`, `モデル名「${m.name}」が重複しています`, 'duplicate-name');
+    modelNames.add(m.name);
+    if (!MODEL_KINDS.includes(m.kind)) c.error(`system.models[${i}].kind`, `未知のモデル種別です: ${String(m.kind)}（${MODEL_KINDS.join(' / ')}）`);
+    if (typeof m.file !== 'string' || !m.file) c.error(`system.models[${i}].file`, 'モデルファイル（file）が必要です');
+    else checkParams(c, `system.models[${i}].params`, m.params ?? {}, MODEL_PARAM_DEFS[m.kind] ?? [], false);
   }
   if (system.debugLog) {
     const { maxFileKiB, generations } = system.debugLog;

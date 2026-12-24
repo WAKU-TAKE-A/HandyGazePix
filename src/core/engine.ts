@@ -6,6 +6,7 @@ import { channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } fro
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
+import { requiredModelKind, resolveModel, withResolvedModel } from './models';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
 import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './overlay';
@@ -322,15 +323,24 @@ export class ExecutionEngine{
   const frame=ctx.frameByBlock.get(unit.captureBlockName);
   if(!frame)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
   const master=(this.system.masterImages??[]).find(m=>m.name===unit.masterImageName||m.id===unit.masterImageId);
-  const templateUri=String(unit.params?.templateUri??'')||master?.uri||'';
-  if(!templateUri)throw new Error('位置補正のマスター画像が未設定です（入力値無効）');
+  // Model definition (modelName) wins; a master image remains a valid
+  // template source. Legacy params.templateUri migrates on load/import.
+  let modelParams:Record<string,unknown>={};
+  let templateUri=String(unit.params?.templateUri??'')||master?.uri||'';
+  if(unit.modelName){
+    const resolved=resolveModel(this.system,unit);
+    if('error' in resolved)throw new Error(resolved.error);
+    templateUri=resolved.model.file;
+    modelParams=withResolvedModel(unit,resolved.model).params??{};
+  }
+  if(!templateUri)throw new Error('位置補正のモデル／マスター画像が未設定です（入力値無効）');
   const reference={x:Number(unit.params?.referenceX??(master?master.width/2:frame.width/2)),y:Number(unit.params?.referenceY??(master?master.height/2:frame.height/2))};
   const method=String(unit.params?.method??'orb');
   const searchRois=await this.resolveBlockRois(unit,ctx,frame);
   ctx.lastRoisByBlock.set(unit.name,searchRois);
   if(searchRois.length&&method!=='ncc')throw new Error(`位置補正のROI（探索範囲）はNCC方式のみ対応です（現在: ${method}）。ROIを外すか方式をnccにしてください`);
   const groups=ctx.preprocessByBlock.get(unit.captureBlockName)??[];
-  const probeBase:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...unit.params,templateUri},preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+  const probeBase:FlowUnit={...unit,kind:'inspection',inspectionType:method==='ncc'?'matching-ncc':method==='shape'?'shape-matching':'feature-matching',params:{...modelParams,...unit.params,templateUri},preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
   // Multiple search ROIs: probe each, keep the best score (推測・判断待ち).
   let native:Record<string,Value>|null=null;
   let probeError:string|undefined;
@@ -383,7 +393,18 @@ export class ExecutionEngine{
     // Profile needs a projection axis: reject other ROI shapes before
     // either execution path can silently project onto the image axes.
     if(rawUnit.inspectionType==='profile'){const shapeError=profileRoiError(roi);if(shapeError)throw new Error(shapeError)}
-    const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+    let unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
+    if(requiredModelKind(rawUnit)){
+      const legacyUri=String(rawUnit.params?.templateUri??rawUnit.params?.modelUri??'');
+      if(rawUnit.modelName||!legacyUri){
+        const resolved=resolveModel(this.system,rawUnit);
+        if('error' in resolved)throw new Error(resolved.error);
+        unit=withResolvedModel(unit,resolved.model);
+      }
+      // Legacy params.templateUri/modelUri: normally migrated on
+      // load/import (validator warns); if one reaches the engine it
+      // still runs as before rather than failing the inspection.
+    }
     const native=await this.hooks.inspectNative?.(unit,frame);
     const one=native??await this.inspectOne(unit,frame,roi);
     const regions=(one as Record<string,unknown>).__regions as RunLengthRegion[]|undefined;

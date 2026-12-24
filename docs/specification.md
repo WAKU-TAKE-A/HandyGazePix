@@ -233,7 +233,6 @@ OpenCV matchTemplate。テンプレート画像URIの指定が必須。形状マ
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
-| templateUri | テンプレート画像URI | string |  |  |  |
 | method | method | enum | TM_CCORR_NORMED | TM_SQDIFF_NORMED / TM_CCORR_NORMED / TM_CCOEFF_NORMED |  |
 | monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
 
@@ -257,7 +256,6 @@ OpenCV matchTemplate。テンプレート画像URIの指定が必須。形状マ
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
-| templateUri | テンプレート画像URI | string |  |  |  |
 | maxFeatures | 最大特徴点数 | integer | 1000 | 10〜5000 |  |
 | ratioThreshold | ratio testしきい値 | number | 0.75 | 0〜1 |  |
 | ransacThreshold | RANSAC再投影しきい値 | number | 3 | 0 | px |
@@ -363,7 +361,6 @@ ML Kitを使用。引数なし・固定。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
-| modelUri | モデルURI | string |  |  |  |
 | contract | 出力契約 | enum | rf-detr | rf-detr / yolox |  |
 | inputWidth | モデル入力幅 | integer | 640 | 1〜4096 | px |
 | inputHeight | モデル入力高さ | integer | 640 | 1〜4096 | px |
@@ -388,7 +385,6 @@ ML Kitを使用。引数なし・固定。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
-| modelUri | モデルURI | string |  |  |  |
 | contract | 出力契約 | enum | rf-detr-seg | rf-detr-seg / generic |  |
 | inputWidth | モデル入力幅 | integer | 640 | 1〜4096 | px |
 | inputHeight | モデル入力高さ | integer | 640 | 1〜4096 | px |
@@ -412,7 +408,6 @@ ML Kitを使用。引数なし・固定。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
-| modelUri | モデルURI | string |  |  |  |
 | contract | 出力契約 | enum | generic | generic |  |
 | inputWidth | モデル入力幅 | integer | 224 | 1〜4096 | px |
 | inputHeight | モデル入力高さ | integer | 224 | 1〜4096 | px |
@@ -526,3 +521,22 @@ ML Kitを使用。引数なし・固定。
 コードとして存在する割合は約70%、実機で動作確認済みは約25%（2026-12-17時点）。
 残りの大物: 形状マッチング、ONNX前後処理、Axis/ONVIF/画像ファイル/フォルダ撮像、位置補正、トリガー配線。
 レンズ歪み補正は、fast-opencvの公開APIにundistort/remapが無いため未対応（前処理項目から削除済み）。
+
+## モデル定義と選択画面の削除マーク（2026-12-24）
+
+形状マッチング・NCC・ORBのテンプレートとONNXモデルは、ジョブパラメータの生URI（旧 `params.templateUri` / `params.modelUri`）ではなく、システム定義 `system.models` に置き、ブロックが `modelName` で名前参照する（ROI・前処理定義と同じ方式）。編集は「モデル」タブのみ。
+
+```json
+"models": [
+  { "id": "model-...", "name": "形状テンプレート001", "kind": "shape-template",
+    "file": "file:///…/template.png", "params": { "gradientThreshold": 30, "maxFeatures": 300 } }
+]
+```
+
+- kind: `shape-template` / `ncc-template` / `orb-template` / `onnx`。ブロック種別との整合は検証器がインポート時に検出する（参照切れは再割り当て対象、kind不一致・ONNX契約不一致はエラー）。
+- モデル側paramsはモデル生成に関わるものだけ: 形状=勾配しきい値・最大特徴点数、ORB=最大特徴点数、NCC=なし、ONNX=出力契約・入力サイズ・正規化（mean/std）・ラベル。探索・判定パラメータ（角度/スケール探索範囲、ratio/RANSACしきい値、NCC方式、ONNXのスコア/NMS/topK等）はブロック側に残る。
+- 位置補正も `modelName` を使える。未設定なら従来通りマスター画像をテンプレートにする。
+- 旧形式ジョブはインポート・読み込み時にモデル定義へ自動変換され、警告が出る。同一kind+file+paramsは1定義に集約。変換後のエクスポートは名前参照になる。エクスポート時のモデルファイル同梱は判断待ち（未実装）。
+- 派生データ（形状の勾配特徴点、ORB記述子）はネイティブ側でキャッシュする。キーはモデル定義（kind+file+params）のハッシュ＋テンプレートファイルのサイズ/mtime。ファイル差し替え・パラメータ変更で無効化。ONNXセッションも同じキーでキャッシュする。キャッシュ有効化にはネイティブ変更を含むAPK再ビルドが必要。
+
+選択画面（検索付き一覧）では、未参照の定義の行右端に削除マーク（✕、赤背景白文字）が出て、確認ダイアログ後に削除できる。参照中の定義には✕が出ない。対象はジョブ選択・ROI・前処理・撮像条件・マスター画像・モデル・画像ソース。参照判定はジョブ／システム定義の名前・ID参照の全経路から行う。ジョブは他ジョブのジョブ呼出から参照中なら削除不可、最後の1件も削除不可。選択中ジョブを削除すると残りの先頭へ切り替わる。

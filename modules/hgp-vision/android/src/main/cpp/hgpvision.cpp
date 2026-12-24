@@ -8,12 +8,18 @@
 // measured numbers and stage logs do.
 #include <jni.h>
 #include <android/log.h>
+#include <sys/stat.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
+#include <list>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -92,6 +98,98 @@ jstring stdToJstring(JNIEnv* env, const std::string& s) {
   return env->NewStringUTF(s.c_str());
 }
 
+// ---------------------------------------------------------------------------
+// Template derived-data cache
+//
+// When the caller passes a non-empty cacheKey (an opaque hash of the
+// template model definition plus the parameters that affect template
+// feature extraction, computed on the JS side), the template-derived data
+// (ORB keypoints/descriptors, shape gradient features, and the template
+// size) is kept in-process so repeated matches against the same model
+// skip template decoding and feature extraction. The cache key combines
+// the caller key with the template file's size and modification time, so
+// replacing the template file invalidates the entry. An empty cacheKey
+// disables caching entirely (recompute on every call, as before).
+//
+// Each matcher has its own cache capped at kMaxTemplateCacheEntries;
+// inserting beyond the cap evicts the least recently used entry. Entries
+// are handed out as shared_ptr<const Entry>, so an entry evicted while
+// another thread is using it stays alive until that call finishes. All
+// map/list access is serialized by a mutex; feature extraction itself
+// runs outside the lock, so two concurrent first calls for the same key
+// may both extract and the later insert simply overwrites the earlier.
+// ---------------------------------------------------------------------------
+
+constexpr size_t kMaxTemplateCacheEntries = 16;
+
+struct TemplateFileStamp {
+  long long size = -1;
+  long long mtimeSec = 0;
+  long mtimeNsec = 0;
+};
+
+bool statTemplateFile(const std::string& path, TemplateFileStamp& stamp) {
+  struct stat st;
+  if (::stat(path.c_str(), &st) != 0) return false;
+  stamp.size = (long long)st.st_size;
+  stamp.mtimeSec = (long long)st.st_mtim.tv_sec;
+  stamp.mtimeNsec = (long)st.st_mtim.tv_nsec;
+  return true;
+}
+
+bool sameStamp(const TemplateFileStamp& a, const TemplateFileStamp& b) {
+  return a.size == b.size && a.mtimeSec == b.mtimeSec &&
+         a.mtimeNsec == b.mtimeNsec;
+}
+
+// Internal key: matcher kind (so ORB and shape entries never collide even
+// for the same caller key), the caller key length-prefixed so its content
+// cannot blur into the file stamp, then file size and mtime (sec.nsec).
+std::string templateCacheKey(const char* kind, const std::string& cacheKey,
+                             const TemplateFileStamp& stamp) {
+  return std::string(kind) + ":" + std::to_string(cacheKey.size()) + ":" +
+         cacheKey + ":" + std::to_string(stamp.size) + ":" +
+         std::to_string(stamp.mtimeSec) + "." +
+         std::to_string(stamp.mtimeNsec);
+}
+
+template <typename Entry>
+struct TemplateCache {
+  std::mutex mutex;
+  // Front is most recently used, back is the eviction candidate.
+  std::list<std::string> order;
+  std::unordered_map<
+      std::string,
+      std::pair<std::shared_ptr<const Entry>, std::list<std::string>::iterator>>
+      entries;
+
+  std::shared_ptr<const Entry> get(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = entries.find(key);
+    if (it == entries.end()) return nullptr;
+    if (it->second.second != order.begin())
+      order.splice(order.begin(), order, it->second.second);
+    return it->second.first;
+  }
+
+  void put(const std::string& key, std::shared_ptr<const Entry> entry) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = entries.find(key);
+    if (it != entries.end()) {
+      it->second.first = std::move(entry);
+      if (it->second.second != order.begin())
+        order.splice(order.begin(), order, it->second.second);
+      return;
+    }
+    order.push_front(key);
+    entries.emplace(key, std::make_pair(std::move(entry), order.begin()));
+    while (entries.size() > kMaxTemplateCacheEntries) {
+      entries.erase(order.back());
+      order.pop_back();
+    }
+  }
+};
+
 std::string pingImpl() {
   StageLog log;
   log.mark("module_loaded");
@@ -103,17 +201,58 @@ std::string pingImpl() {
   return os.str();
 }
 
+struct OrbTemplateCacheEntry {
+  int width = 0;
+  int height = 0;
+  std::vector<cv::KeyPoint> keypoints;
+  cv::Mat descriptors;
+};
+
+TemplateCache<OrbTemplateCacheEntry>& orbTemplateCache() {
+  static TemplateCache<OrbTemplateCacheEntry> cache;
+  return cache;
+}
+
 std::string orbMatchImpl(const std::string& templatePath,
                          const std::string& imagePath,
                          int nfeatures,
                          double ratioThreshold,
-                         double ransacThreshold) {
+                         double ransacThreshold,
+                         const std::string& cacheKey) {
   StageLog log;
   try {
-    cv::Mat templ = cv::imread(templatePath, cv::IMREAD_GRAYSCALE);
-    if (templ.empty()) return errorJson("template decode failed: " + templatePath, log);
+    const bool cacheEnabled = !cacheKey.empty();
+    TemplateFileStamp stamp;
+    const bool stampOk =
+        cacheEnabled && statTemplateFile(templatePath, stamp);
+    const std::string key =
+        stampOk ? templateCacheKey("orb", cacheKey, stamp) : "";
+    std::shared_ptr<const OrbTemplateCacheEntry> cached =
+        stampOk ? orbTemplateCache().get(key) : nullptr;
+    const std::string cacheDetail =
+        !cacheEnabled ? " cache=off" : (cached ? " cache=hit" : " cache=miss");
+
+    cv::Mat templ;
+    int templW = 0;
+    int templH = 0;
+    std::vector<cv::KeyPoint> kpTempl;
+    cv::Mat descTempl;
+    if (cached) {
+      // Template decoding and detection are skipped; the cached size,
+      // keypoints, and descriptors stand in for them.
+      templW = cached->width;
+      templH = cached->height;
+      kpTempl = cached->keypoints;
+      descTempl = cached->descriptors;
+    } else {
+      templ = cv::imread(templatePath, cv::IMREAD_GRAYSCALE);
+      if (templ.empty()) return errorJson("template decode failed: " + templatePath, log);
+      templW = templ.cols;
+      templH = templ.rows;
+    }
     log.mark("decode_template",
-             std::to_string(templ.cols) + "x" + std::to_string(templ.rows));
+             std::to_string(templW) + "x" + std::to_string(templH) +
+                 cacheDetail);
 
     cv::Mat image = cv::imread(imagePath, cv::IMREAD_GRAYSCALE);
     if (image.empty()) return errorJson("image decode failed: " + imagePath, log);
@@ -121,10 +260,27 @@ std::string orbMatchImpl(const std::string& templatePath,
              std::to_string(image.cols) + "x" + std::to_string(image.rows));
 
     auto orb = cv::ORB::create(nfeatures > 0 ? nfeatures : 2000);
-    std::vector<cv::KeyPoint> kpTempl, kpImage;
-    cv::Mat descTempl, descImage;
-    orb->detectAndCompute(templ, cv::noArray(), kpTempl, descTempl);
-    log.mark("detect_template", "keypoints=" + std::to_string(kpTempl.size()));
+    std::vector<cv::KeyPoint> kpImage;
+    cv::Mat descImage;
+    if (!cached) {
+      orb->detectAndCompute(templ, cv::noArray(), kpTempl, descTempl);
+      // Cache only usable extractions, and only if the template file did
+      // not change while it was being decoded/detected.
+      if (stampOk && !kpTempl.empty() && !descTempl.empty()) {
+        TemplateFileStamp stampAfter;
+        if (statTemplateFile(templatePath, stampAfter) &&
+            sameStamp(stamp, stampAfter)) {
+          auto entry = std::make_shared<OrbTemplateCacheEntry>();
+          entry->width = templW;
+          entry->height = templH;
+          entry->keypoints = kpTempl;
+          entry->descriptors = descTempl.clone();
+          orbTemplateCache().put(key, std::move(entry));
+        }
+      }
+    }
+    log.mark("detect_template",
+             "keypoints=" + std::to_string(kpTempl.size()) + cacheDetail);
     orb->detectAndCompute(image, cv::noArray(), kpImage, descImage);
     log.mark("detect_image", "keypoints=" + std::to_string(kpImage.size()));
     if (descTempl.empty() || descImage.empty())
@@ -159,9 +315,9 @@ std::string orbMatchImpl(const std::string& templatePath,
 
     std::vector<cv::Point2f> corners = {
         {0.f, 0.f},
-        {(float)templ.cols, 0.f},
-        {(float)templ.cols, (float)templ.rows},
-        {0.f, (float)templ.rows}};
+        {(float)templW, 0.f},
+        {(float)templW, (float)templH},
+        {0.f, (float)templH}};
     std::vector<cv::Point2f> mapped;
     cv::perspectiveTransform(corners, mapped, H);
     cv::Point2f center(0, 0);
@@ -169,8 +325,8 @@ std::string orbMatchImpl(const std::string& templatePath,
     center *= 0.25f;
     double angleDeg = std::atan2(mapped[1].y - mapped[0].y,
                                  mapped[1].x - mapped[0].x) * 180.0 / CV_PI;
-    double scaleX = templ.cols > 0 ? std::hypot(mapped[1].x - mapped[0].x, mapped[1].y - mapped[0].y) / (double)templ.cols : 1.0;
-    double scaleY = templ.rows > 0 ? std::hypot(mapped[3].x - mapped[0].x, mapped[3].y - mapped[0].y) / (double)templ.rows : 1.0;
+    double scaleX = templW > 0 ? std::hypot(mapped[1].x - mapped[0].x, mapped[1].y - mapped[0].y) / (double)templW : 1.0;
+    double scaleY = templH > 0 ? std::hypot(mapped[3].x - mapped[0].x, mapped[3].y - mapped[0].y) / (double)templH : 1.0;
     double scale = 0.5 * (scaleX + scaleY);
     double score = good.empty() ? 0.0 : (double)inliers / (double)good.size();
     log.mark("result", "score=" + std::to_string(score) + " scale=" + std::to_string(scale));
@@ -239,6 +395,7 @@ struct ShapeOptionsNative {
   double scoreThreshold;
   double gradientThreshold;
   int maxFeatures;
+  std::string cacheKey;
 };
 
 struct TemplateFeature {
@@ -781,6 +938,20 @@ std::string candidateFieldsJson(const ShapeCandidate& c) {
   return os.str();
 }
 
+struct ShapeTemplateCacheEntry {
+  int width = 0;
+  int height = 0;
+  std::vector<TemplateFeature> features;
+  // extractTemplateFeatures detail from when the entry was created, so a
+  // cache hit reports the same extraction numbers as the original miss.
+  std::string detail;
+};
+
+TemplateCache<ShapeTemplateCacheEntry>& shapeTemplateCache() {
+  static TemplateCache<ShapeTemplateCacheEntry> cache;
+  return cache;
+}
+
 std::string shapeMatchImpl(const std::string& templatePath,
                            const std::string& imagePath,
                            const ShapeOptionsNative& options) {
@@ -802,11 +973,39 @@ std::string shapeMatchImpl(const std::string& templatePath,
                  std::to_string(angles.size() * scales.size()) +
                  " scoreThreshold=" + num(options.scoreThreshold, 2));
 
-    cv::Mat templ = cv::imread(templatePath, cv::IMREAD_GRAYSCALE);
-    if (templ.empty())
-      return errorJson("template decode failed: " + templatePath, log);
+    const bool cacheEnabled = !options.cacheKey.empty();
+    TemplateFileStamp stamp;
+    const bool stampOk =
+        cacheEnabled && statTemplateFile(templatePath, stamp);
+    const std::string key =
+        stampOk ? templateCacheKey("shape", options.cacheKey, stamp) : "";
+    std::shared_ptr<const ShapeTemplateCacheEntry> cached =
+        stampOk ? shapeTemplateCache().get(key) : nullptr;
+    const std::string cacheDetail =
+        !cacheEnabled ? " cache=off" : (cached ? " cache=hit" : " cache=miss");
+
+    cv::Mat templ;
+    int templW = 0;
+    int templH = 0;
+    std::vector<TemplateFeature> baseFeatures;
+    std::string detail;
+    if (cached) {
+      // Template decoding and feature extraction are skipped; the cached
+      // size and gradient features stand in for them.
+      templW = cached->width;
+      templH = cached->height;
+      baseFeatures = cached->features;
+      detail = cached->detail;
+    } else {
+      templ = cv::imread(templatePath, cv::IMREAD_GRAYSCALE);
+      if (templ.empty())
+        return errorJson("template decode failed: " + templatePath, log);
+      templW = templ.cols;
+      templH = templ.rows;
+    }
     log.mark("decode_template",
-             std::to_string(templ.cols) + "x" + std::to_string(templ.rows));
+             std::to_string(templW) + "x" + std::to_string(templH) +
+                 cacheDetail);
 
     cv::Mat image = cv::imread(imagePath, cv::IMREAD_GRAYSCALE);
     if (image.empty())
@@ -814,19 +1013,36 @@ std::string shapeMatchImpl(const std::string& templatePath,
     log.mark("decode_image",
              std::to_string(image.cols) + "x" + std::to_string(image.rows));
 
-    std::vector<TemplateFeature> baseFeatures;
-    std::string detail, error;
-    bool extracted = extractTemplateFeatures(templ, options, baseFeatures,
-                                             detail, error);
-    log.mark("extract_template_features", detail);
-    if (!extracted) return errorJson(error, log);
+    if (!cached) {
+      std::string error;
+      bool extracted = extractTemplateFeatures(templ, options, baseFeatures,
+                                               detail, error);
+      log.mark("extract_template_features", detail + cacheDetail);
+      if (!extracted) return errorJson(error, log);
+      // Cache only successful extractions, and only if the template file
+      // did not change while it was being decoded/extracted.
+      if (stampOk) {
+        TemplateFileStamp stampAfter;
+        if (statTemplateFile(templatePath, stampAfter) &&
+            sameStamp(stamp, stampAfter)) {
+          auto entry = std::make_shared<ShapeTemplateCacheEntry>();
+          entry->width = templW;
+          entry->height = templH;
+          entry->features = baseFeatures;
+          entry->detail = detail;
+          shapeTemplateCache().put(key, std::move(entry));
+        }
+      }
+    } else {
+      log.mark("extract_template_features", detail + cacheDetail);
+    }
 
     // Pyramid level: long side <= 800, but keep the template short side
     // near 40 px when possible; cap total pixels to bound map memory.
     double scaleBySearch =
         std::min(1.0, kCoarseLongSide / std::max(image.cols, image.rows));
     double scaleByTemplate =
-        40.0 / std::min(templ.cols, templ.rows);
+        40.0 / std::min(templW, templH);
     double coarseScale = std::min(
         1.0, std::max(scaleBySearch, std::min(scaleByTemplate, 1.0)));
     double scaleByPixels =
@@ -854,7 +1070,7 @@ std::string shapeMatchImpl(const std::string& templatePath,
     ShapeCandidate candidate;
     CoarseStats coarseStats;
     bool coarseFound =
-        coarseSearch(maps, baseFeatures, templ.cols, templ.rows, coarseScale,
+        coarseSearch(maps, baseFeatures, templW, templH, coarseScale,
                      angles, scales, candidate, coarseStats);
     double scaleX = (double)coarseImage.cols / image.cols;
     double scaleY = (double)coarseImage.rows / image.rows;
@@ -897,8 +1113,8 @@ std::string shapeMatchImpl(const std::string& templatePath,
     radius = std::min(48, std::max(3, radius));
     int posStride = std::max(1, (radius + 11) / 12);
     double halfDiagonal =
-        0.5 * std::sqrt((double)templ.cols * templ.cols +
-                        (double)templ.rows * templ.rows) *
+        0.5 * std::sqrt((double)templW * templW +
+                        (double)templH * templH) *
         options.scaleMax;
     double cropExtent = radius + halfDiagonal + 19.0;
     int cropX0 = std::max(0, (int)std::floor(candidate.x - cropExtent));
@@ -988,11 +1204,13 @@ Java_expo_modules_hgpvision_HgpVisionModule_nativePing(JNIEnv* env, jobject) {
 JNIEXPORT jstring JNICALL
 Java_expo_modules_hgpvision_HgpVisionModule_nativeOrbMatch(
     JNIEnv* env, jobject, jstring templatePath, jstring imagePath,
-    jint nfeatures, jdouble ratioThreshold, jdouble ransacThreshold) {
+    jint nfeatures, jdouble ratioThreshold, jdouble ransacThreshold,
+    jstring cacheKey) {
   return stdToJstring(env, orbMatchImpl(jstringToStd(env, templatePath),
                                         jstringToStd(env, imagePath),
                                         nfeatures, ratioThreshold,
-                                        ransacThreshold));
+                                        ransacThreshold,
+                                        jstringToStd(env, cacheKey)));
 }
 
 JNIEXPORT jstring JNICALL
@@ -1000,10 +1218,12 @@ Java_expo_modules_hgpvision_HgpVisionModule_nativeShapeMatch(
     JNIEnv* env, jobject, jstring templatePath, jstring imagePath,
     jdouble angleStartDeg, jdouble angleEndDeg, jdouble angleStepDeg,
     jdouble scaleMin, jdouble scaleMax, jdouble scaleStep,
-    jdouble scoreThreshold, jdouble gradientThreshold, jint maxFeatures) {
+    jdouble scoreThreshold, jdouble gradientThreshold, jint maxFeatures,
+    jstring cacheKey) {
   ShapeOptionsNative options{angleStartDeg, angleEndDeg, angleStepDeg,
                              scaleMin,      scaleMax,    scaleStep,
-                             scoreThreshold, gradientThreshold, maxFeatures};
+                             scoreThreshold, gradientThreshold, maxFeatures,
+                             jstringToStd(env, cacheKey)};
   return stdToJstring(env, shapeMatchImpl(jstringToStd(env, templatePath),
                                           jstringToStd(env, imagePath),
                                           options));

@@ -9,7 +9,7 @@ execSync(
   { stdio: 'inherit' },
 );
 const require = createRequire(import.meta.url);
-const { INSPECTION_TYPES, UNIT_KINDS, PREPROCESS_TYPES } = require('../.test-build/unitCatalog.js');
+const { INSPECTION_TYPES, UNIT_KINDS, PREPROCESS_TYPES, MODEL_PARAM_DEFS, MODEL_KIND_LABELS } = require('../.test-build/unitCatalog.js');
 
 const NAME_PATTERN = '^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$';
 
@@ -36,6 +36,7 @@ const schema = {
   'x-schemaVersion': 2,
   'x-unitTypes': [...UNIT_KINDS, ...INSPECTION_TYPES].map(unitTypeExtension),
   'x-preprocessTypes': PREPROCESS_TYPES,
+  'x-modelTypes': Object.entries(MODEL_KIND_LABELS).map(([kind, label]) => ({ kind, label, params: MODEL_PARAM_DEFS[kind] ?? [] })),
   $defs: {
     name: { type: 'string', pattern: NAME_PATTERN, description: '半角英数・日本語・アンダースコアのみ。全角英数・半角カタカナ禁止。' },
     roi: {
@@ -186,6 +187,22 @@ const schema = {
         name: { $ref: '#/$defs/name' },
         version: { type: 'integer', minimum: 1 },
         units: { type: 'array', items: { $ref: '#/$defs/unit' } },
+        models: {
+          type: 'array',
+          description: 'システムモデル定義。形状/NCC/ORBテンプレートとONNXモデル。ジョブのブロックがmodelNameで名前参照する。paramsはモデル生成に関わるものだけ（探索・判定パラメータはブロック側）。編集はモデルタブのみ。旧params.templateUri/modelUriはインポート・読み込み時にここへ自動変換される。',
+          items: {
+            type: 'object',
+            required: ['id', 'name', 'kind', 'file'],
+            properties: {
+              id: { type: 'string' },
+              name: { $ref: '#/$defs/name' },
+              kind: { enum: Object.keys(MODEL_KIND_LABELS), description: Object.entries(MODEL_KIND_LABELS).map(([k, v]) => `${k}=${v}`).join(' / ') },
+              file: { type: 'string', description: 'モデルファイル（テンプレート画像／.onnx）のパスまたはURI' },
+              params: { type: 'object', description: 'kindごとのモデル生成パラメータ。' + Object.entries(MODEL_PARAM_DEFS).map(([kind, defs]) => `${kind}: ${defs.map((d) => d.key).join(', ') || 'なし'}`).join(' / '), additionalProperties: true },
+            },
+            additionalProperties: true,
+          },
+        },
         variables: { type: 'array', items: { $ref: '#/$defs/variable' } },
         finalJudgementExpression: { type: 'string', description: '例: 濃淡検査.判定 = OK and ブロブ検査.判定 = OK' },
         imageSave: { enum: ['OK', 'NG', 'all', 'none'] },
@@ -218,6 +235,22 @@ const schema = {
               sourceName: { type: 'string', description: '何のソースからのマスター画像か' },
               captureConditionName: { $ref: '#/$defs/name', description: 'マスター画像がぶら下がる撮像条件' },
               createdAt: { type: 'string' },
+            },
+            additionalProperties: true,
+          },
+        },
+        models: {
+          type: 'array',
+          description: 'システムモデル定義。形状/NCC/ORBテンプレートとONNXモデル。ジョブのブロックがmodelNameで名前参照する。paramsはモデル生成に関わるものだけ（探索・判定パラメータはブロック側）。編集はモデルタブのみ。旧params.templateUri/modelUriはインポート・読み込み時にここへ自動変換される。',
+          items: {
+            type: 'object',
+            required: ['id', 'name', 'kind', 'file'],
+            properties: {
+              id: { type: 'string' },
+              name: { $ref: '#/$defs/name' },
+              kind: { enum: Object.keys(MODEL_KIND_LABELS), description: Object.entries(MODEL_KIND_LABELS).map(([k, v]) => `${k}=${v}`).join(' / ') },
+              file: { type: 'string', description: 'モデルファイル（テンプレート画像／.onnx）のパスまたはURI' },
+              params: { type: 'object', description: 'kindごとのモデル生成パラメータ。' + Object.entries(MODEL_PARAM_DEFS).map(([kind, defs]) => `${kind}: ${defs.map((d) => d.key).join(', ') || 'なし'}`).join(' / '), additionalProperties: true },
             },
             additionalProperties: true,
           },

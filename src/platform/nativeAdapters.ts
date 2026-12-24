@@ -164,11 +164,13 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     const result =
       type === 'feature-matching'
         ? await vision.orbMatch(templateUri, prepared.uri, {
+            cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
             nfeatures: Number(unit.params?.maxFeatures ?? 1000),
             ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
             ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
           })
         : await vision.shapeMatch(templateUri, prepared.uri, {
+            cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
             angleStartDeg: Number(unit.params?.angleStartDeg ?? -30),
             angleEndDeg: Number(unit.params?.angleEndDeg ?? 30),
             angleStepDeg: Number(unit.params?.angleStepDeg ?? 2),

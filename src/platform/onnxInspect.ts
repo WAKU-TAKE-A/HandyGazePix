@@ -23,25 +23,28 @@ import { loadNativeModule } from './nativeAdapters';
 // Every failure is a reasoned error; there is no null return that would
 // fall back to a fake JS result.
 
-// Sessions are cached per model URI; creating one per inspection would
-// reload the model every run. A failed create is evicted so a fixed file
-// can be retried without restarting the app.
+// Sessions are cached per model definition (cache key = hash of kind +
+// file + model params, injected by the engine as __modelCacheKey);
+// creating one per inspection would reload the model every run. A
+// failed create is evicted so a fixed file can be retried without
+// restarting the app.
 const sessionCache = new Map<string, Promise<any>>();
 
-function getSession(ort: any, modelUri: string): Promise<any> {
-  let cached = sessionCache.get(modelUri);
+function getSession(ort: any, modelUri: string, cacheKey?: string): Promise<any> {
+  const key = cacheKey || modelUri;
+  let cached = sessionCache.get(key);
   if (!cached) {
     cached = (async () => {
       try {
         return await ort.InferenceSession.create(modelUri);
       } catch (e) {
-        sessionCache.delete(modelUri);
+        sessionCache.delete(key);
         throw new Error(
           `ONNXモデルを読み込めませんでした（${modelUri}）: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
     })();
-    sessionCache.set(modelUri, cached);
+    sessionCache.set(key, cached);
   }
   return cached;
 }
@@ -154,7 +157,7 @@ export async function inspectWithOnnx(
     params.std,
   );
 
-  const session = await getSession(ort, params.modelUri);
+  const session = await getSession(ort, params.modelUri, typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined);
   const inputName = session.inputNames?.[0];
   if (!inputName) {
     throw new Error(`ONNXモデルに入力がありません（${params.modelUri}）`);

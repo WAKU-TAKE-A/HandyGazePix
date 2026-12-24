@@ -289,7 +289,7 @@ test('onnx params: defaults match catalog, invalid values error',()=>{
       assert.equal(resolved,pd.default,`${type}.${pd.key} default drift`);
     }
   }
-  assert.throws(()=>resolveOnnxParams('onnx-detection',{}),/モデルURIが未指定/);
+  assert.throws(()=>resolveOnnxParams('onnx-detection',{}),/ONNXモデルが未指定/);
   assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',contract:'generic'}),/使えません/);
   assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',stdR:0}),/stdR は正の数/);
   assert.throws(()=>resolveOnnxParams('onnx-detection',{modelUri:'x',scoreThreshold:2}),/0〜1/);
@@ -880,7 +880,7 @@ function auditSystem(){
     rois:[{id:'r1',name:'ROI左半分',shape:'rect',x:0,y:0,width:2,height:2,maskMode:'inside'},
           {id:'r2',name:'ROI右半分',shape:'rect',x:2,y:0,width:2,height:2,maskMode:'inside'}],
     preprocessDefs:[{id:'p1',name:'前処理_反転',steps:[{id:'s1',type:'invert',params:{}}]}],
-    masterImages:[],variables:[]};
+    masterImages:[],models:[{id:'md1',name:'NCCモデル',kind:'ncc-template',file:'file:///t.png',params:{}}],variables:[]};
 }
 function auditFrame(){
   const raster={width:4,height:2,data:new Uint8ClampedArray(4*2*4)};
@@ -953,7 +953,7 @@ test('simulation: no wait modal, no region save, comm sent parity, native absent
   assert.equal(r.judgement,'OK',JSON.stringify(r.units.map(u=>u.outputs)));
   assert.equal(r.units[1].outputs.RetRoi[0].file,'');
   const r2=await auditRun([auditCap,{id:'u2',name:'探索001',kind:'inspection',inspectionType:'matching-ncc',
-    captureBlockName:'撮像001',roiRefs:['ROI左半分'],params:{}}],'探索001.判定 = OK',true,{inspectNative:async()=>null});
+    captureBlockName:'撮像001',roiRefs:['ROI左半分'],modelName:'NCCモデル',params:{}}],'探索001.判定 = OK',true,{inspectNative:async()=>null});
   assert.equal(r2.units[1].judgement,'NG'); assert.match(r2.units[1].error,/ネイティブ/);
 });
 test('communication/plc judgement: http ok=false and plc endCode!=0 are NG',async()=>{
@@ -1855,4 +1855,104 @@ test('mask audit: simulation morphology/bilateral actually apply; unknown step e
     [step('bilateral',{diameter:3,sigmaColor:15,sigmaSpace:8})]);
   assert.equal(bil.data[4],100); // uniform stays uniform
   assert.throws(()=>applyPreprocess(im,[step('no-such-step')]),/未対応の前処理です/);
+});
+
+test('models: legacy templateUri/modelUri migrate to system model definitions',()=>{
+  const {migrateModelUris,modelCacheKey,requiredModelKind}=require('../.test-build/models.js');
+  const {migrateLegacyNames}=require('../.test-build/defaults.js');
+  const {validateJob,validateSystem}=require('../.test-build/validate.js');
+  const system={version:2,sources:[],captureUnits:[],rois:[],preprocessDefs:[],masterImages:[],variables:[]};
+  const job={id:'j1',name:'旧ジョブ',units:[
+    {id:'c',name:'撮像001',kind:'capture'},
+    {id:'s',name:'形状001',kind:'inspection',inspectionType:'shape-matching',captureBlockName:'撮像001',params:{templateUri:'file:///tpl.png',gradientThreshold:40,maxFeatures:200,angleStepDeg:2}},
+    {id:'s2',name:'形状002',kind:'inspection',inspectionType:'shape-matching',captureBlockName:'撮像001',params:{templateUri:'file:///tpl.png',gradientThreshold:40,maxFeatures:200}},
+    {id:'o',name:'検出001',kind:'inspection',inspectionType:'onnx-detection',captureBlockName:'撮像001',params:{modelUri:'file:///m.onnx',contract:'yolox',inputWidth:416,inputHeight:416,labels:'a,b',scoreThreshold:0.4}},
+    {id:'p',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',params:{method:'ncc',templateUri:'file:///master.png'}},
+    {id:'e',name:'空001',kind:'inspection',inspectionType:'matching-ncc',captureBlockName:'撮像001',params:{templateUri:''}},
+  ]};
+  const m=migrateModelUris(system,[job]);
+  // identical kind+file+params dedupe into one definition
+  assert.equal(m.system.models.length,3);
+  const shape=m.system.models.find(x=>x.kind==='shape-template');
+  assert.deepEqual(shape.params,{gradientThreshold:40,maxFeatures:200});
+  assert.equal(m.jobs[0].units[1].modelName,shape.name);
+  assert.equal(m.jobs[0].units[2].modelName,shape.name);
+  assert.equal(m.jobs[0].units[1].params.templateUri,undefined);
+  assert.equal(m.jobs[0].units[1].params.gradientThreshold,undefined);
+  assert.equal(m.jobs[0].units[1].params.angleStepDeg,2); // search param stays on block
+  const onnx=m.system.models.find(x=>x.kind==='onnx');
+  assert.equal(onnx.params.contract,'yolox'); assert.equal(onnx.params.labels,'a,b');
+  assert.equal(m.jobs[0].units[3].params.scoreThreshold,0.4);
+  assert.equal(m.jobs[0].units[3].params.modelUri,undefined);
+  assert.equal(m.system.models.find(x=>x.kind==='ncc-template').file,'file:///master.png');
+  assert.equal(m.jobs[0].units[5].modelName,undefined); // empty URI dropped, not converted
+  assert.equal(m.converted.length,4);
+  // input not mutated; second run converts nothing (idempotent)
+  assert.equal(job.units[1].params.templateUri,'file:///tpl.png');
+  assert.deepEqual(migrateModelUris(m.system,m.jobs).converted,[]);
+  // load path migrates too
+  const loaded=migrateLegacyNames(JSON.parse(JSON.stringify(system)),[JSON.parse(JSON.stringify(job))]);
+  assert.equal(loaded.system.models.length,3);
+  assert.ok(!JSON.stringify(loaded.jobs).includes('templateUri'));
+  // validator: migrated form clean of model errors; missing/kind-mismatch detected
+  const v=validateJob(m.jobs[0],{system:m.system,jobs:m.jobs});
+  assert.ok(!v.errors.some(e=>/モデル/.test(e.message)&&!e.path.includes('units[5]')),JSON.stringify(v.errors)); // units[5] is the empty-URI block: model-unset error expected
+  assert.deepEqual(validateSystem(m.system).errors,[]);
+  const broken=JSON.parse(JSON.stringify(m.jobs[0]));broken.units[1].modelName='無いモデル';
+  assert.ok(validateJob(broken,{system:m.system}).needsReassign.some(e=>/無いモデル/.test(e.message)));
+  const mismatch=JSON.parse(JSON.stringify(m.jobs[0]));mismatch.units[1].modelName=onnx.name;
+  assert.ok(validateJob(mismatch,{system:m.system}).errors.some(e=>e.code==='model-kind-mismatch'));
+  assert.ok(validateJob(JSON.parse(JSON.stringify(job)),{system}).warnings.some(w=>w.code==='legacy-model-uri'));
+  assert.equal(requiredModelKind({kind:'inspection',inspectionType:'gray'}),null);
+  assert.equal(requiredModelKind({kind:'position-correction',params:{method:'shape'}}),'shape-template');
+});
+
+test('models: cache key changes with file/params, stable across rename',()=>{
+  const {modelCacheKey}=require('../.test-build/models.js');
+  const a={name:'モデルA',kind:'shape-template',file:'file:///t.png',params:{gradientThreshold:30,maxFeatures:300}};
+  assert.equal(modelCacheKey(a),modelCacheKey({...a,name:'別名'}));
+  assert.equal(modelCacheKey(a),modelCacheKey({kind:'shape-template',file:'file:///t.png',params:{maxFeatures:300,gradientThreshold:30}}));
+  assert.notEqual(modelCacheKey(a),modelCacheKey({...a,file:'file:///other.png'}));
+  assert.notEqual(modelCacheKey(a),modelCacheKey({...a,params:{gradientThreshold:31,maxFeatures:300}}));
+  assert.notEqual(modelCacheKey(a),modelCacheKey({...a,kind:'orb-template'}));
+});
+
+test('references: referenced definitions are not deletable, unreferenced are',()=>{
+  const {collectReferences,isReferenced}=require('../.test-build/references.js');
+  const system={version:2,
+    sources:[{id:'src1',name:'背面',kind:'phone-back'},{id:'src2',name:'未使用ソース',kind:'file',uri:'x'}],
+    captureUnits:[{id:'cap1',name:'撮像条件001',sourceId:'src1',sourceName:'背面'},{id:'cap2',name:'未使用条件',sourceId:'src1'}],
+    rois:[{id:'r1',name:'ROI001',shape:'rect',x:0,y:0,width:10,height:10,masterImageName:'マスター001'},
+          {id:'r2',name:'ROI002',shape:'rect',x:0,y:0,width:10,height:10},
+          {id:'r3',name:'ROI003',shape:'rect',x:0,y:0,width:10,height:10}],
+    preprocessDefs:[{id:'p1',name:'前処理001',steps:[]},{id:'p2',name:'前処理002',steps:[]}],
+    masterImages:[{id:'m1',name:'マスター001',uri:'u',width:10,height:10,origin:'file',captureConditionName:'撮像条件001'},
+                  {id:'m2',name:'マスター002',uri:'u',width:10,height:10,origin:'file'}],
+    models:[{id:'md1',name:'形状モデル',kind:'shape-template',file:'f',params:{}},
+            {id:'md2',name:'未使用モデル',kind:'onnx',file:'f',params:{}}],
+    variables:[]};
+  const job={id:'j1',name:'ジョブ001',finalJudgementExpression:'形状001.ROI003.score > 0.5',units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:'撮像条件001'},
+    {id:'pp',name:'前処理ブロック001',kind:'preprocess',captureBlockName:'撮像001',preprocessRefName:'前処理001'},
+    {id:'s',name:'形状001',kind:'inspection',inspectionType:'shape-matching',captureBlockName:'撮像001',roiRefs:['ROI001'],modelName:'形状モデル',judgement:[{output:'ROI002.score',min:0.5}]},
+    {id:'call',name:'呼出001',kind:'job-call',params:{jobName:'ジョブ002'}},
+  ]};
+  const job2={id:'j2',name:'ジョブ002',units:[{id:'c2',name:'撮像001',kind:'capture'}]};
+  const job3={id:'j3',name:'ジョブ003',units:[{id:'c3',name:'撮像001',kind:'capture'}]};
+  const refs=collectReferences(system,[job,job2,job3]);
+  assert.ok(isReferenced(refs,'source','src1')); assert.ok(isReferenced(refs,'source','背面'));
+  assert.ok(!isReferenced(refs,'source','src2'));
+  assert.ok(isReferenced(refs,'captureUnit','撮像条件001'));
+  assert.ok(!isReferenced(refs,'captureUnit','未使用条件'));
+  assert.ok(isReferenced(refs,'roi','ROI001'));       // roiRefs
+  assert.ok(isReferenced(refs,'roi','ROI002'));       // judgement output head
+  assert.ok(isReferenced(refs,'roi','ROI003'));       // final judgement expression
+  assert.ok(isReferenced(refs,'preprocess','前処理001'));
+  assert.ok(!isReferenced(refs,'preprocess','前処理002'));
+  assert.ok(isReferenced(refs,'master','マスター001')); // from ROI
+  assert.ok(!isReferenced(refs,'master','マスター002'));
+  assert.ok(isReferenced(refs,'model','形状モデル'));
+  assert.ok(!isReferenced(refs,'model','未使用モデル'));
+  assert.ok(isReferenced(refs,'job','ジョブ002'));     // job-call from another job
+  assert.ok(!isReferenced(refs,'job','ジョブ003'));
 });

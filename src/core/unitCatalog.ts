@@ -51,30 +51,47 @@ const out = (key: string, label: string, type: OutputDef['type'] = 'number', uni
   key, label, type, unit,
 });
 
-// ONNX params (推測契約・判断待ち, 2026-12-19). Defaults must match
-// resolveOnnxParams in src/core/onnx.ts (a test asserts this). Every param
-// here is read by the inference path; per-type extras are appended by the
-// caller so no ineffective item is listed (classification has no
-// scoreThreshold: it always returns top1 and judgement uses score bounds).
-const onnxCommonParams = (
-  contractOptions: string[],
-  contractDescription: string,
-  sizeDefault: number,
-  extra: ParamDef[],
-): ParamDef[] => [
-  str('modelUri', 'モデルURI', { default: '', description: '端末内のモデルファイル（.onnx）のURI。未指定はエラー' }),
-  en('contract', '出力契約', contractOptions, { default: contractOptions[0], description: contractDescription }),
-  int('inputWidth', 'モデル入力幅', { min: 1, max: 4096, default: sizeDefault, unit: 'px', description: 'ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる' }),
-  int('inputHeight', 'モデル入力高さ', { min: 1, max: 4096, default: sizeDefault, unit: 'px' }),
-  num('meanR', '正規化mean R', { min: -2, max: 2, default: 0.485, description: '(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）' }),
-  num('meanG', '正規化mean G', { min: -2, max: 2, default: 0.456 }),
-  num('meanB', '正規化mean B', { min: -2, max: 2, default: 0.406 }),
-  num('stdR', '正規化std R', { min: 0.0001, max: 10, default: 0.229 }),
-  num('stdG', '正規化std G', { min: 0.0001, max: 10, default: 0.224 }),
-  num('stdB', '正規化std B', { min: 0.0001, max: 10, default: 0.225 }),
-  str('labels', 'クラス名（カンマ区切り）', { default: '', description: '例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示' }),
-  ...extra,
-];
+// Model definitions (system-level, 2026-12-24): templates and ONNX
+// models live in system.models and job blocks reference them by name
+// (modelName). MODEL_PARAM_DEFS is the single source for the params
+// stored on a model definition: only what is involved in generating
+// the model. Search / judgement params stay on the block (angle/scale
+// search ranges, ratio/RANSAC thresholds, NCC method, ONNX score/NMS
+// thresholds). The settings editor (model tab) and the validator read
+// this table; defaults must match resolveOnnxParams in src/core/onnx.ts
+// (a test asserts the ONNX defaults).
+export const MODEL_KIND_LABELS: Record<string, string> = {
+  'shape-template': '形状テンプレート',
+  'ncc-template': 'NCCテンプレート',
+  'orb-template': 'ORBテンプレート',
+  'onnx': 'ONNXモデル',
+};
+export const MODEL_PARAM_DEFS: Record<string, ParamDef[]> = {
+  'shape-template': [
+    num('gradientThreshold', '勾配強度しきい値', { min: 0, max: 1000, default: 30, description: 'テンプレート特徴点の抽出に使う。変更すると派生データ（勾配特徴点）を作り直す' }),
+    int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 300 }),
+  ],
+  'ncc-template': [],
+  'orb-template': [
+    int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 1000, description: 'ORB記述子の抽出に使う。変更すると派生データを作り直す' }),
+  ],
+  'onnx': [
+    en('contract', '出力契約', ['rf-detr', 'yolox', 'rf-detr-seg', 'generic'], { default: 'rf-detr', description: 'rf-detr=pred_logits+pred_boxes（物体検出）、yolox=[1,N,5+C]デコード済み出力、rf-detr-seg=pred_logits+pred_boxes+pred_masks（セグメンテーション）、generic=分類[1,C]logits または セグメンテーション[1,C,H,W]argmax。ブロック種別と合わない契約は検証エラー' }),
+    int('inputWidth', 'モデル入力幅', { min: 1, max: 4096, default: 640, unit: 'px', description: 'ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる' }),
+    int('inputHeight', 'モデル入力高さ', { min: 1, max: 4096, default: 640, unit: 'px' }),
+    num('meanR', '正規化mean R', { min: -2, max: 2, default: 0.485, description: '(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）' }),
+    num('meanG', '正規化mean G', { min: -2, max: 2, default: 0.456 }),
+    num('meanB', '正規化mean B', { min: -2, max: 2, default: 0.406 }),
+    num('stdR', '正規化std R', { min: 0.0001, max: 10, default: 0.229 }),
+    num('stdG', '正規化std G', { min: 0.0001, max: 10, default: 0.224 }),
+    num('stdB', '正規化std B', { min: 0.0001, max: 10, default: 0.225 }),
+    str('labels', 'クラス名（カンマ区切り）', { default: '', description: '例: OK,NG。空ならクラス番号を表示。クラス数より不足した分は番号表示' }),
+  ],
+};
+// ONNX block params: search/judgement side only. The model side
+// (contract / input size / normalization / labels) is on the model
+// definition; see MODEL_PARAM_DEFS.onnx.
+const onnxBlockParams = (extra: ParamDef[]): ParamDef[] => extra;
 
 export const INSPECTION_TYPES: UnitTypeDef[] = [
   {
@@ -128,33 +145,29 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'matching-ncc', label: 'NCCマッチング', implemented: 'native',
-    note: 'OpenCV matchTemplate。テンプレート画像URIの指定が必須。形状マッチングとは別物。マスク（計測ROI∩ドメイン）外は空白化（0）し、テンプレート中心がマスク内に入る位置だけを探索する。ドメインがROI矩形より狭くてもエラーにせずマスク内で計算する。前処理も適用される。',
+    note: 'OpenCV matchTemplate。モデル（ncc-template）をmodelNameで参照する。形状マッチングとは別物。マスク（計測ROI∩ドメイン）外は空白化（0）し、テンプレート中心がマスク内に入る位置だけを探索する。ドメインがROI矩形より狭くてもエラーにせずマスク内で計算する。前処理も適用される。',
     params: [
-      str('templateUri', 'テンプレート画像URI', { default: '' }),
       en('method', 'method', ['TM_SQDIFF_NORMED', 'TM_CCORR_NORMED', 'TM_CCOEFF_NORMED'], { default: 'TM_CCORR_NORMED', description: 'IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致' }),
     ],
     outputs: [out('score', '相関スコア'), out('x', '位置X', 'number', 'px'), out('y', '位置Y', 'number', 'px')],
   },
   {
     kind: 'inspection', inspectionType: 'shape-matching', label: '形状マッチング', implemented: 'native',
-    note: '勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。実機・性能未検証。',
+    note: '勾配方向方式（推測実装・判断待ち）。モデル（shape-template）をmodelNameで参照し、勾配しきい値・最大特徴点数はモデル側、角度・スケール探索範囲はブロック側。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。実機・性能未検証。',
     params: [
-      str('templateUri', 'テンプレート画像URI', { default: '' }),
       num('angleStartDeg', '角度探索開始', { min: -360, max: 360, default: -30, unit: 'deg' }),
       num('angleEndDeg', '角度探索終了', { min: -360, max: 360, default: 30, unit: 'deg' }),
       num('angleStepDeg', '角度刻み', { min: 0.1, max: 45, default: 2, unit: 'deg' }),
       num('scaleMin', 'スケール下限', { min: 0.1, max: 4, default: 0.9 }),
       num('scaleMax', 'スケール上限', { min: 0.1, max: 4, default: 1.1 }),
       num('scaleStep', 'スケール刻み', { min: 0.01, max: 1, default: 0.1 }),
-      num('gradientThreshold', '勾配強度しきい値', { min: 0, max: 1000, default: 30 }),
-      int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 300 }),
     ],
     outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('scale', 'スケール')],
   },
   {
     kind: 'inspection', inspectionType: 'feature-matching', label: '特徴点マッチング（ORB）', implemented: 'native',
-    note: '自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。',
-    params: [str('templateUri', 'テンプレート画像URI', { default: '' }), int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 1000 }), num('ratioThreshold', 'ratio testしきい値', { min: 0, max: 1, default: 0.75 }), num('ransacThreshold', 'RANSAC再投影しきい値', { min: 0, default: 3, unit: 'px' })],
+    note: '自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。モデル（orb-template）をmodelNameで参照し、最大特徴点数はモデル側、ratio/RANSACしきい値はブロック側。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。',
+    params: [num('ratioThreshold', 'ratio testしきい値', { min: 0, max: 1, default: 0.75 }), num('ransacThreshold', 'RANSAC再投影しきい値', { min: 0, default: 3, unit: 'px' })],
     outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('scale', 'スケール'), out('matches', '対応点数', 'integer'), out('inliers', 'インライア数', 'integer')],
   },
   {
@@ -207,43 +220,28 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   {
     kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'native',
     note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
-    params: onnxCommonParams(
-      ['rf-detr', 'yolox'],
-      'rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力',
-      640,
-      [
+    params: onnxBlockParams([
         num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'この値以上の検出だけを返す' }),
         num('nmsThreshold', 'NMS IoUしきい値', { min: 0, max: 1, default: 0.5, description: 'クラス別NMSで重なりがこの値を超えた低スコア検出を除く' }),
         int('maxDetections', '最大検出数', { min: 1, max: 10000, default: 100 }),
-      ],
-    ),
+    ]),
     outputs: [out('count', '検出数', 'integer'), out('bestScore', '最高スコア'), out('bestLabel', '最高スコアのクラス名', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、元画像座標px）', 'array'), out('detectionsText', '検出要約（label:score;…）', 'string')],
   },
   {
     kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'native',
     note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
-    params: onnxCommonParams(
-      ['rf-detr-seg', 'generic'],
-      'rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax',
-      640,
-      [
+    params: onnxBlockParams([
         num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでこの値以上のインスタンスだけを返す。genericでは使わない（argmax面積比のため）' }),
         num('maskThreshold', 'マスクしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでsigmoid(マスクlogit)がこの値以上の画素をマスクとする。genericでは使わない' }),
-      ],
-    ),
+    ]),
     outputs: [out('count', 'セグメント数', 'integer'), out('bestLabel', '最良セグメントのクラス名', 'string'), out('bestScore', '最良スコア（genericでは最大面積比）'), out('maskAreaRatio', '最良マスク面積比（ROI比）'), out('centroidX', '最良マスク重心X', 'number', 'px'), out('centroidY', '最良マスク重心Y', 'number', 'px'), out('segments', 'セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'native',
     note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズする。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
-    params: onnxCommonParams(
-      ['generic'],
-      'generic=[1,C]または[C]のlogitsをsoftmax',
-      224,
-      [
+    params: onnxBlockParams([
         int('topK', 'topK件数', { min: 1, max: 1000, default: 5, description: 'topK出力に含める上位件数（クラス数で頭打ち）' }),
-      ],
-    ),
+    ]),
     outputs: [out('label', '分類クラス名', 'string'), out('score', '分類スコア'), out('index', '分類クラス番号', 'integer'), out('topK', '上位一覧（label/score/index）', 'array')],
   },
 ];
@@ -258,10 +256,9 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。ROI付き前処理は結果画像のドメインをそのROIへ制限し（外側は無効・空白）、以降の計測はドメイン∩計測ROIのみ。近傍ステップもドメイン外の生画素を読まない（空白化してから適用）。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px'),out('roiCount','ROI数','integer'),out('roiNames','ROI名一覧','array')] },
   {
     kind: 'position-correction', label: '位置補正', implemented: 'native',
-    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。探索にもマスク（探索ROI∩ドメイン）と前処理が適用される。ドメインは画像座標のまま運ばれ、補正はROI座標へだけ適用される。',
+    note: '推測実装・判断待ち。入力画像ブロックとモデル（modelName。方式に応じたテンプレートkind）またはマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。探索にもマスク（探索ROI∩ドメイン）と前処理が適用される。ドメインは画像座標のまま運ばれ、補正はROI座標へだけ適用される。',
     params: [
       en('method', '方式', ['orb', 'ncc', 'shape'], { default: 'orb', description: 'orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング' }),
-      str('templateUri', 'マスター画像URI（空ならマスター画像名で解決）', { default: '' }),
       num('referenceX', '基準点X（マスター座標）', { unit: 'px', description: '未設定ならマスター中心' }),
       num('referenceY', '基準点Y（マスター座標）', { unit: 'px' }),
       num('minScore', '最小スコア', { min: 0, max: 1, default: 0.3 }),

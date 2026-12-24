@@ -49,7 +49,8 @@ class HgpVisionModule : Module() {
     imagePath: String,
     nfeatures: Int,
     ratioThreshold: Double,
-    ransacThreshold: Double
+    ransacThreshold: Double,
+    cacheKey: String
   ): String
   private external fun nativeShapeMatch(
     templatePath: String,
@@ -62,7 +63,8 @@ class HgpVisionModule : Module() {
     scaleStep: Double,
     scoreThreshold: Double,
     gradientThreshold: Double,
-    maxFeatures: Int
+    maxFeatures: Int,
+    cacheKey: String
   ): String
 
   override fun definition() = ModuleDefinition {
@@ -217,7 +219,8 @@ class HgpVisionModule : Module() {
           stripFileScheme(imagePath),
           (options["nfeatures"] as? Number)?.toInt() ?: 2000,
           (options["ratioThreshold"] as? Number)?.toDouble() ?: 0.75,
-          (options["ransacThreshold"] as? Number)?.toDouble() ?: 3.0
+          (options["ransacThreshold"] as? Number)?.toDouble() ?: 3.0,
+          (options["cacheKey"] as? String) ?: ""
         )
       )
     }
@@ -235,7 +238,8 @@ class HgpVisionModule : Module() {
           (options["scaleStep"] as? Number)?.toDouble() ?: 0.05,
           (options["scoreThreshold"] as? Number)?.toDouble() ?: 0.7,
           (options["gradientThreshold"] as? Number)?.toDouble() ?: 10.0,
-          (options["maxFeatures"] as? Number)?.toInt() ?: 128
+          (options["maxFeatures"] as? Number)?.toInt() ?: 128,
+          (options["cacheKey"] as? String) ?: ""
         )
       )
     }

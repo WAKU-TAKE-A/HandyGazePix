@@ -17,6 +17,16 @@ export interface OrbOptions {
   nfeatures?: number;
   ratioThreshold?: number;
   ransacThreshold?: number;
+  /**
+   * Opaque key identifying the template model definition and the
+   * parameters that affect template keypoint/descriptor extraction
+   * (computed by the JS side as a hash). When non-empty, the native side
+   * caches the template keypoints/descriptors in-process, keyed by this
+   * value plus the template file's size and modification time, so a
+   * replaced template file invalidates the entry. Omit or pass an empty
+   * string to recompute on every call.
+   */
+  cacheKey?: string;
 }
 
 export interface OrbResult {
@@ -54,6 +64,16 @@ export interface ShapeOptions {
   gradientThreshold?: number;
   /** Cap on scattered template edge points used. Default 128. */
   maxFeatures?: number;
+  /**
+   * Opaque key identifying the template model definition and the
+   * parameters that affect template gradient-feature extraction
+   * (computed by the JS side as a hash). When non-empty, the native side
+   * caches the template gradient features in-process, keyed by this
+   * value plus the template file's size and modification time, so a
+   * replaced template file invalidates the entry. Omit or pass an empty
+   * string to recompute on every call.
+   */
+  cacheKey?: string;
 }
 
 export interface ShapeResult {

@@ -140,7 +140,7 @@ export function resolveOnnxParams(
   const p = params ?? {};
   const modelUri = typeof p.modelUri === 'string' ? p.modelUri.trim() : '';
   if (!modelUri) {
-    throw new Error('ONNXモデルURIが未指定です（ブロック設定でモデルファイルを指定してください）');
+    throw new Error('ONNXモデルが未指定です（モデルタブで定義し、ブロックでmodelNameを選択してください）');
   }
   const contracts = ONNX_CONTRACTS[type];
   const contract = typeof p.contract === 'string' && p.contract !== '' ? p.contract : contracts[0];
