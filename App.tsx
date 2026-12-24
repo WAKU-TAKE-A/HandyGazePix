@@ -13,6 +13,8 @@ import { runsToCsv } from './src/core/log';
 import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
 import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
+import { StageTimer } from './src/core/timing';
+import { MLKIT_TYPES } from './src/core/mlkitMask';
 import { preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { RoiEditor } from './src/ui/RoiEditor';
@@ -73,7 +75,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.12';
+const JS_BUILD='2026-12-23.13';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -272,8 +274,14 @@ function AppInner(){
     const source=system.sources.find(s=>s.id===cap.sourceId||s.name===cap.sourceName);
     if(!source)throw new Error(`画像ソースが見つかりません: ${cap.sourceName??cap.sourceId}`);
     logDebug('info','camera','capture_start',{source:source.name,kind:source.kind,focusMode:cap.focusMode});
+    // Stage timing (2026-12-25): one capture_timing line per capture
+    // shows where the wait went (permission / camera_ready / focus /
+    // take_photo, or source_capture for file/network sources).
+    const timer=new StageTimer();
     if(source.kind==='axis-vapix'||source.kind==='onvif'||source.kind==='image-file'||source.kind==='folder'){
       const frame=await captureFromSource(source,{simulation:options?.simulation});
+      timer.mark('source_capture');
+      logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,...timer.summary()});
       if(frame.uri){setLastFrameUri(frame.uri);setLastFrameSize({width:frame.width,height:frame.height})}
       return frame;
     }
@@ -284,13 +292,28 @@ function AppInner(){
         if(lastFrameUri)return{id:uid('frame'),sourceId:source.id,uri:lastFrameUri,width:lastFrameSize.width,height:lastFrameSize.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:source.kind==='phone-front'};
         throw new Error('シミュレーションでは実撮像しません。先に通常実行で保存画像を作るか、画像ファイル／フォルダ撮像条件を使ってください');
       }
-      const pos=source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back';setCameraPosition(pos);
+      const pos=source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back';
+      const positionSwitched=pos!==cameraPosition;setCameraPosition(pos);
       if(!hasPermission)await cameraRef.current?.requestPermission();
+      timer.mark('permission');
       if(cap.focusMode==='manual-distance')throw new Error('手動距離フォーカスは未対応です。撮像条件のフォーカスを tap / center / continuous にしてください');
+      // After a position switch the session restarts; focusing or
+      // shooting before it is running made the first capture wait
+      // inside takePhoto (or silently lose the focus call). Wait for
+      // the started signal, bounded so a stuck session still errors
+      // through the normal capture_failed path instead of hanging.
+      if(positionSwitched||!cameraRef.current?.isReady()){
+        const ready=await cameraRef.current?.waitReady(3000);
+        timer.mark('camera_ready');
+        if(!ready)logDebug('warn','camera','camera_ready_timeout',{source:source.name,kind:source.kind,positionSwitched});
+      }
       if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
+      timer.mark('focus');
       // tap: focus point is set by tapping the preview (CameraPanel).
       // continuous: no one-shot focus call; the device keeps autofocusing.
       const photo=await cameraRef.current?.takePhoto();
+      timer.mark('take_photo');
+      logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,...timer.summary()});
       if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:pos==='front'}};
     }
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
@@ -309,7 +332,7 @@ function AppInner(){
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
     onUnitLog:async(info)=>{if(activeLogSessionRef.current)await saveUnitLog(activeLogSessionRef.current,info)},
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
-  }),[system,jobs,hasPermission]);
+  }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize]);
 
   // Persistent variables (persist:true): start from the saved value,
   // write back after a real run. Simulation expands the saved value
@@ -327,10 +350,19 @@ function AppInner(){
       setStatus('実行中');
       const needLog=hasSaveLogUnit(job.units)||job.imageSave!=='none';
       for(let i=0;i<count;i++){
-        const session=needLog?await createRunLogSession(job.name,system.runLog,job.imageSave):null;
+        // Preparation before the first capture (log session + persistent
+        // variables) runs in parallel; it used to serialize in front of
+        // the shutter. run_timing shows press-to-engine-start cost.
+        const prepTimer=new StageTimer();
+        const [session,initialVariables]=await Promise.all([
+          needLog?createRunLogSession(job.name,system.runLog,job.imageSave):Promise.resolve(null),
+          persistentValues(system,job),
+        ]);
+        prepTimer.mark('prepare');
+        logDebug('info','job','run_timing',{job:job.name,iteration:i,...prepTimer.summary()});
         activeLogSessionRef.current=session;
         try{
-          const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables:await persistentValues(system,job)});
+          const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables});
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
           setLastRun(r);completed=true;
@@ -345,6 +377,30 @@ function AppInner(){
     }
     catch(e){logDebug('error','job','run_failed',{error:e});Alert.alert('実行エラー',e instanceof Error?e.message:String(e));setStatus('エラー')}finally{setRunning(false);if(completed)setShowResult(true)}
   };
+
+  // Warm-up (2026-12-25): when the run tab is shown, load the native
+  // modules this job will need so first-use require/.so load cost does
+  // not land between shutter press and inspection result. Only modules
+  // the job actually uses; delayed so tab transition stays smooth.
+  useEffect(()=>{
+    if(tab!=='run')return;
+    const timer=setTimeout(()=>{
+      const needed=new Set<string>();
+      for(const u of collectUnits(job.units)){
+        const t=u.inspectionType??'';
+        if(MLKIT_TYPES.includes(t)){needed.add('mlkit');needed.add('opencv')}
+        else if(t.startsWith('onnx'))needed.add('onnx');
+        else if(t==='feature-matching'||t==='shape-matching'){needed.add('hgp-vision');needed.add('opencv')}
+        else if(u.kind==='inspection'||u.kind==='preprocess'||u.kind==='position-correction'||u.kind==='mask-op')needed.add('opencv');
+      }
+      for(const name of needed){
+        const started=Date.now();
+        const mod=loadNativeModule(name as any);
+        logDebug('info','native',`warmup:${name}`,{ms:Date.now()-started,ok:Boolean(mod)});
+      }
+    },300);
+    return ()=>clearTimeout(timer);
+  },[tab,job]);
 
   // Hidden USB-debugging-only bridge (never rendered in UI; only binds 127.0.0.1 when ADB_ENABLED == 1).
   useEffect(()=>{
@@ -789,10 +845,13 @@ function AppInner(){
         </View>})}
       </>}
       {tab==='run'&&<>
+        {/* CameraPanel stays mounted under the result view (collapsed,
+            session active) so returning to capture does not pay camera
+            session restart on the next shutter press (2026-12-25). */}
+        <View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
         {showResult&&lastRun&&lastRun.jobId===job.id&&!running
           ? <ResultView run={lastRun} onRecapture={()=>setShowResult(false)}/>
           : <>
-        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="外部(UVC)" onPress={()=>setCameraPosition('external')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
         <Text style={styles.section}>{job.name}</Text>
         <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>

@@ -11,25 +11,55 @@ export interface CameraPanelHandle {
   takePhoto: () => Promise<{ path: string; width: number; height: number } | null>;
   focusCenter: () => Promise<void>;
   requestPermission: () => Promise<boolean>;
+  /** Resolves true once the camera session has started (preview running)
+   * for the current position, false on timeout. Capture waits on this
+   * after a position switch instead of focusing/shooting into a session
+   * that is still starting (2026-12-25 first-capture latency work). */
+  waitReady: (timeoutMs: number) => Promise<boolean>;
+  isReady: () => boolean;
 }
 
 interface Props {
   position: 'back' | 'front' | 'external';
   onPermissionChange?: (granted: boolean) => void;
+  /** Keep the session warm while hidden (result view on the run tab).
+   * Defaults to true; the panel is only mounted where a camera is wanted. */
+  isActive?: boolean;
 }
 
 const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(function CameraPanelInner(
-  { position, onPermissionChange, vc },
+  { position, onPermissionChange, isActive = true, vc },
   ref,
 ) {
   const cameraRef = useRef<any>(null);
   const layoutRef = useRef({ width: 0, height: 0 });
+  // Readiness: onStarted fires when the session is running. A position
+  // change restarts the session, so readiness resets until the next
+  // onStarted. mountedAt/positionChangedAt anchor the timing logs.
+  const mountedAtRef = useRef(Date.now());
+  const positionChangedAtRef = useRef(Date.now());
+  const readyRef = useRef(false);
+  const readyWaitersRef = useRef<Array<() => void>>([]);
+  const setReady = (ready: boolean) => {
+    readyRef.current = ready;
+    if (ready) {
+      const waiters = readyWaitersRef.current;
+      readyWaitersRef.current = [];
+      waiters.forEach((w) => w());
+    }
+  };
+  useEffect(() => {
+    positionChangedAtRef.current = Date.now();
+    setReady(false);
+  }, [position]);
   const focusAt = async (x: number, y: number) => {
+    const started = Date.now();
     await cameraRef.current?.focus({ x, y }).catch((e: unknown) => {
       // A newer focus request cancels the previous one; that is normal.
       if (String((e as Error)?.message ?? e).includes('focus-canceled')) return;
       logDebug('warn', 'camera', 'focus_failed', { error: e, x, y });
     });
+    logDebug('info', 'camera', 'focus_done', { ms: Date.now() - started, ready: readyRef.current });
   };
   // External (USB UVC) cameras have no fixed position slot; pick the first
   // device VisionCamera reports as 'external'. Both hooks run unconditionally.
@@ -55,9 +85,14 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
         logDebug('warn', 'camera', 'take_photo_without_camera');
         return null;
       }
-      logDebug('info', 'camera', 'take_photo_start', { position });
+      const started = Date.now();
+      logDebug('info', 'camera', 'take_photo_start', { position, ready: readyRef.current });
       const photo = await cameraRef.current.takePhoto({ flash: 'off' });
-      logDebug('info', 'camera', 'take_photo_ok', { width: photo.width, height: photo.height });
+      logDebug('info', 'camera', 'take_photo_ok', {
+        width: photo.width,
+        height: photo.height,
+        ms: Date.now() - started,
+      });
       return photo;
     },
     focusCenter: async () => {
@@ -69,6 +104,16 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
       logDebug('info', 'camera', 'permission_request', { granted });
       return granted;
     },
+    waitReady: (timeoutMs: number) =>
+      new Promise<boolean>((resolve) => {
+        if (readyRef.current) return resolve(true);
+        const timer = setTimeout(() => resolve(readyRef.current), timeoutMs);
+        readyWaitersRef.current.push(() => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      }),
+    isReady: () => readyRef.current,
   }));
 
   if (!hasPermission) {
@@ -97,7 +142,33 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
       onLayout={(e) => { layoutRef.current = e.nativeEvent.layout; }}
       onPress={(e) => { void focusAt(e.nativeEvent.locationX, e.nativeEvent.locationY); }}
     >
-      <Camera ref={cameraRef} style={StyleSheet.absoluteFill} device={device} isActive photo />
+      <Camera
+        ref={cameraRef}
+        style={StyleSheet.absoluteFill}
+        device={device}
+        isActive={isActive}
+        photo
+        onInitialized={() =>
+          logDebug('info', 'camera', 'camera_initialized', {
+            position,
+            msSinceMount: Date.now() - mountedAtRef.current,
+            msSincePositionChange: Date.now() - positionChangedAtRef.current,
+          })
+        }
+        onStarted={() => {
+          setReady(true);
+          logDebug('info', 'camera', 'camera_started', {
+            position,
+            msSinceMount: Date.now() - mountedAtRef.current,
+            msSincePositionChange: Date.now() - positionChangedAtRef.current,
+          });
+        }}
+        onStopped={() => {
+          setReady(false);
+          logDebug('info', 'camera', 'camera_stopped', { position });
+        }}
+        onError={(e: unknown) => logDebug('error', 'camera', 'camera_error', { error: e })}
+      />
     </Pressable>
   );
 });

@@ -2023,3 +2023,32 @@ test('template creation: validator accepts templateSource, rejects broken forms'
     templateSource:{file:'s.jpg',width:640,height:480,origin:'file',masterImageName:'マスター001',rect:{x:0,y:0,width:100,height:80}}}]};
   assert.ok(validateSystem(unknown).warnings.some(w=>/masterImageName/.test(w.path)));
 });
+
+const {StageTimer}=require('../.test-build/timing.js');
+test('stage timer splits elapsed time by mark',()=>{
+  let t=1000; const timer=new StageTimer(()=>t);
+  t+=30; assert.equal(timer.mark('permission'),30);
+  t+=1500; timer.mark('focus');
+  t+=880; timer.mark('take_photo');
+  t+=20; timer.mark('focus'); // repeated names accumulate
+  assert.deepEqual(timer.summary(),{totalMs:2430,stages:{permission:30,focus:1520,take_photo:880}});
+  assert.equal(timer.elapsedMs(),2430);
+});
+
+const {parseImageHeader,imageHeaderFromBase64}=require('../.test-build/imageHeader.js');
+test('image header parse avoids full-frame toJSValue',()=>{
+  // Minimal JPEG: SOI, APP0, SOF0 4032x3024 3 components
+  const jpeg=Buffer.from([0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,1,1,0,0,1,0,1,0,0,
+    0xff,0xc0,0x00,0x11,0x08,0x0b,0xd0,0x0f,0xc0,0x03,1,0x22,0,2,0x11,1,3,0x11,1]);
+  assert.deepEqual(parseImageHeader(new Uint8Array(jpeg)),{width:4032,height:3024,channels:3});
+  assert.deepEqual(imageHeaderFromBase64(jpeg.toString('base64')),{width:4032,height:3024,channels:3});
+  const gray=Buffer.from(jpeg); gray[29]=1;
+  assert.equal(parseImageHeader(new Uint8Array(gray)).channels,1);
+  // PNG IHDR 640x480 gray
+  const png=Buffer.alloc(26); png.set([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a],0);
+  png.writeUInt32BE(13,8); png.write('IHDR',12,'ascii'); png.writeUInt32BE(640,16); png.writeUInt32BE(480,20);
+  png[24]=8; png[25]=0;
+  assert.deepEqual(parseImageHeader(new Uint8Array(png)),{width:640,height:480,channels:1});
+  assert.equal(parseImageHeader(new Uint8Array([1,2,3])),null);
+  assert.equal(parseImageHeader(new Uint8Array(jpeg.subarray(0,10))),null);
+});
