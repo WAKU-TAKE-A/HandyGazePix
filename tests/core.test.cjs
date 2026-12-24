@@ -1662,3 +1662,197 @@ test('mlkit mask: coordinates translated back, outside-mask results dropped',()=
   assert.equal(ocrFull.count,2);
   assert.equal(ocrFull.text,'ABC-987\nXYZ 2026');
 });
+
+// ---------------------------------------------------------------------
+// Mask audit (2026-12-24): every block sees measurement ROI ∩ domain.
+// Outside-mask pixels must not influence results; native-only blocks
+// are covered through their pure plan/filter functions here and on
+// device through HandyGazePix_Test mask cases.
+
+test('mask audit: preprocess neighbourhood steps never read outside-domain pixels',()=>{
+  // Blur inside a left-half domain: changing the outside (right) raw
+  // values must not change any valid pixel. Before the fix the blur
+  // kernel read raw invalid pixels across the domain boundary.
+  const mk=(outside)=>grayRaster([[100,100,100,100,outside,outside,outside,outside]]);
+  const groups=[{steps:[step('invert'),step('invert')],rois:[rectRoi('P',0,0,4,1)]},
+                {steps:[step('blur',{ksize_x:5,ksize_y:1})]}];
+  const a=applyGroups(mk(0),groups);
+  const b=applyGroups(mk(255),groups);
+  for(let x=0;x<4;x++)assert.equal(a.data[x*4],b.data[x*4],`x=${x}`);
+  // Same for a non-rect ROI group: circle bbox corners are outside
+  // the mask; their raw values must not enter the blur inside.
+  const circle={id:'c',name:'円',shape:'circle',x:1,y:1,width:3,height:3,maskMode:'inside'};
+  const mkC=(corner)=>{
+    const rows=Array.from({length:5},()=>Array(5).fill(corner));
+    rows[2][2]=rows[2][3]=rows[3][2]=rows[3][3]=80;
+    return grayRaster(rows);
+  };
+  const g2=[{steps:[step('blur',{ksize_x:3,ksize_y:3})],rois:[circle]}];
+  const ca=applyGroups(mkC(0),g2), cb=applyGroups(mkC(255),g2);
+  for(const[x,y]of[[2,2],[3,2],[2,3],[3,3]])
+    assert.equal(ca.data[(y*5+x)*4],cb.data[(y*5+x)*4],`${x},${y}`);
+  // Median / morphology / edge steps likewise (value-independence).
+  for(const st of [step('median',{ksize:3}),
+                   step('morphology',{operation:'MORPH_ERODE',ksize_x:3,ksize_y:3,iterations:1}),
+                   step('min-filter',{ksize_x:3,ksize_y:3}),
+                   step('edge',{threshold1:0,threshold2:0})]){
+    const ga=[{steps:[step('invert'),step('invert')],rois:[rectRoi('P',0,0,2,3)]},{steps:[st]}];
+    const imA=grayRaster([[50,50,0,0],[50,50,0,0],[50,50,0,0]]);
+    const imB=grayRaster([[50,50,255,255],[50,50,255,255],[50,50,255,255]]);
+    const oa=applyGroups(imA,ga), ob=applyGroups(imB,ga);
+    for(let y=0;y<3;y++)for(let x=0;x<2;x++)
+      assert.equal(oa.data[(y*4+x)*4],ob.data[(y*4+x)*4],`${st.type} ${x},${y}`);
+  }
+});
+
+test('mask audit: geometry laplacian ignores outside-mask neighbours',()=>{
+  // Valid left half is flat 100; outside right half differs wildly.
+  // Laplacian inside must not see the boundary step from raw outside
+  // pixels (blank 0 is value-independent: same result either way).
+  const unit={name:'幾何001',params:{shape:'bounding-rect',target:'all',thresholdMode:'fixed',threshold:10,foreground:'light',edgeMode:'laplacian',minArea:1}};
+  const mk=(outside)=>applyGroups(
+    grayRaster(Array.from({length:5},()=>[100,100,100,outside,outside,outside])),
+    [{steps:[step('invert'),step('invert')],rois:[rectRoi('P',0,0,3,5)]}]);
+  const a=geoSim(unit,mk(0));
+  const b=geoSim(unit,mk(255));
+  assert.deepEqual(
+    {count:a.count,x:a.x,y:a.y,width:a.width,height:a.height},
+    {count:b.count,x:b.x,y:b.y,width:b.width,height:b.height});
+});
+
+test('mask audit: mask-op is restricted by the input image domain',async()=>{
+  const defSys2=()=>{const s=defaultSystem();return s};
+  const run=async(op,extra={})=>{
+    const system=defSys2();
+    system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[step('invert')]}];
+    system.rois=[rectRoi('左',0,0,2,2),rectRoi('全体',0,0,4,2)];
+    const job={id:'j',name:'マスクジョブ',version:1,imageSave:'NG',
+      finalJudgementExpression:'マスク001.ok',variables:[],units:[
+      {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+      {id:'p',name:'前処理001',kind:'preprocess',captureBlockName:'撮像001',preprocessRefName:'前処理定義001',roiRefs:['左'],judgement:[]},
+      {id:'m',name:'マスク001',kind:'mask-op',captureBlockName:'前処理001',
+       params:{operation:op,...extra},roiRefs:['全体'],judgement:[]},
+    ]};
+    const engine=new ExecutionEngine(system,[job],{
+      capture:async()=>({id:'f',sourceId:'src',width:4,height:2,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
+        raster:grayRaster([[0,0,0,0],[0,0,0,0]])}),
+    });
+    const r=await engine.run(job.id,true);
+    return r.units.find(u=>u.unitName==='マスク001');
+  };
+  // union of the full-frame ROI, restricted to the left-half domain
+  const uni=await run('union');
+  assert.equal(uni.judgement,'OK',uni.error);
+  assert.equal(uni.outputs.area,4); // 2x2 domain, not 4x2
+  // complement: domain \ full = empty; never the outside-domain area
+  const comp=await run('complement');
+  assert.equal(comp.outputs.area,0);
+  // dilation cannot grow the mask outside the domain
+  const dil=await run('dilation',{radius:3});
+  assert.equal(dil.outputs.area,4);
+  // connection splits at the domain boundary: full ROI restricted to
+  // the left half stays one component of area 4
+  const con=await run('connection');
+  assert.equal(con.outputs.count,1);
+  assert.equal(con.outputs.area,4);
+});
+
+test('mask audit: mask-op with a missing input block is a reasoned NG',async()=>{
+  const system=defaultSystem();
+  system.rois=[rectRoi('全体',0,0,4,2)];
+  const job={id:'j',name:'マスクジョブ',version:1,imageSave:'NG',
+    finalJudgementExpression:'マスク001.ok',variables:[],units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'m',name:'マスク001',kind:'mask-op',captureBlockName:'無いブロック',
+     params:{operation:'union'},roiRefs:['全体'],judgement:[]},
+  ]};
+  const engine=new ExecutionEngine(system,[job],{
+    capture:async()=>({id:'f',sourceId:'src',width:4,height:2,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
+      raster:grayRaster([[0,0,0,0],[0,0,0,0]])}),
+  });
+  const r=await engine.run(job.id,true);
+  const m=r.units.find(u=>u.unitName==='マスク001');
+  assert.equal(m.judgement,'NG');
+  assert.match(m.error,/入力画像ブロック「無いブロック」の画像がありません/);
+});
+
+test('mask audit: ONNX plan/filter drop outside-mask results, rescale ratios',()=>{
+  const {planMaskInput,filterOnnxResult,pointInPlanMask}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  const circle={id:'円',name:'円',shape:'circle',x:220,y:140,width:200,height:200,maskMode:'inside'};
+  const plan=planMaskInput({rois:[circle]},frame);
+  assert.equal(plan.restricted,true);
+  assert.ok(plan.area<201*201); // disc, not its bounding box
+  assert.equal(pointInPlanMask(plan,320,240),true);  // centre
+  assert.equal(pointInPlanMask(plan,225,145),false); // bbox corner
+  // detection: centre in the bbox corner (outside mask) is dropped
+  const det=filterOnnxResult('onnx-detection',{
+    count:2,bestScore:0.9,bestLabel:'corner',
+    detections:[{label:'corner',score:0.9,x:220,y:140,width:20,height:20},
+                {label:'centre',score:0.8,x:300,y:220,width:40,height:40}],
+  },plan);
+  assert.equal(det.count,1);
+  assert.equal(det.bestLabel,'centre');
+  assert.equal(det.bestScore,0.8);
+  // segmentation: centroid outside dropped; ratio rescaled to mask area
+  const seg=filterOnnxResult('onnx-segmentation',{
+    count:2,bestLabel:'corner',bestScore:0.5,maskAreaRatio:0.5,centroidX:230,centroidY:150,
+    segments:[{label:'corner',score:0.5,maskAreaRatio:0.5,centroidX:230,centroidY:150},
+              {label:'centre',score:0.25,maskAreaRatio:0.25,centroidX:320,centroidY:240}],
+  },plan);
+  assert.equal(seg.count,1);
+  assert.equal(seg.bestLabel,'centre');
+  const cropArea=(plan.bounds.x1-plan.bounds.x0)*(plan.bounds.y1-plan.bounds.y0);
+  assert.ok(Math.abs(seg.maskAreaRatio-Math.min(1,0.25*cropArea/plan.area))<1e-9);
+  assert.equal(seg.centroidX,320);
+  // classification: no location, unchanged
+  const cls=filterOnnxResult('onnx-classification',{label:'a',score:0.9,index:0,topK:[]},plan);
+  assert.equal(cls.label,'a');
+  // unrestricted plan: nothing filtered
+  const full=planMaskInput({rois:[rectRoi('全',0,0,9999,9999)]},frame);
+  const detFull=filterOnnxResult('onnx-detection',{
+    count:1,bestScore:0.9,bestLabel:'corner',
+    detections:[{label:'corner',score:0.9,x:0,y:0,width:20,height:20}],
+  },full);
+  assert.equal(detFull.count,1);
+});
+
+test('mask audit: matching centre outside mask is not found (plan level)',()=>{
+  const {planMaskInput,pointInPlanMask}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  // domain (preprocess ROI left half) cuts a full-frame measurement ROI
+  const plan=planMaskInput({
+    rois:[rectRoi('全',0,0,9999,9999)],
+    preprocessGroups:[{steps:[step('invert')],rois:[rectRoi('左',0,0,320,480)]}],
+  },frame);
+  assert.deepEqual(plan.bounds,{x0:0,y0:0,x1:320,y1:480});
+  assert.equal(pointInPlanMask(plan,100,240),true);
+  assert.equal(pointInPlanMask(plan,500,240),false);
+});
+
+test('mask audit: catalog notes no longer claim mask is not applied',()=>{
+  const {INSPECTION_TYPES,UNIT_KINDS}=require('../.test-build/unitCatalog.js');
+  for(const t of [...INSPECTION_TYPES,...UNIT_KINDS]){
+    assert.ok(!(t.note??'').includes('マスクは適用しない'),t.inspectionType??t.kind);
+    assert.ok(!(t.note??'').includes('マスクは適用されません'),t.inspectionType??t.kind);
+  }
+  // every inspection type documents its mask behaviour or inherits
+  // the common masked-measurement rule in the specification
+  const byType=Object.fromEntries(INSPECTION_TYPES.map(t=>[t.inspectionType,t]));
+  for(const type of ['matching-ncc','shape-matching','feature-matching','analog-meter',
+                     'onnx-detection','onnx-segmentation','onnx-classification',
+                     'ocr','barcode','object-mlkit','pose-mlkit','face'])
+    assert.match(byType[type].note,/マスク/,type);
+});
+
+test('mask audit: simulation morphology/bilateral actually apply; unknown step errors',()=>{
+  const im=grayRaster([[0,0,0],[0,255,0],[0,0,0]]);
+  const ero=applyPreprocess(im,[step('morphology',{operation:'MORPH_ERODE',shape:'MORPH_RECT',ksize_x:3,ksize_y:3,iterations:1})]);
+  assert.equal(ero.data[(1*3+1)*4],0); // isolated white eroded away
+  const dil=applyPreprocess(im,[step('morphology',{operation:'MORPH_DILATE',shape:'MORPH_RECT',ksize_x:3,ksize_y:3,iterations:1})]);
+  assert.equal(dil.data[0],255); // corner reached by dilation
+  const bil=applyPreprocess(grayRaster([[100,100,100]]),
+    [step('bilateral',{diameter:3,sigmaColor:15,sigmaSpace:8})]);
+  assert.equal(bil.data[4],100); // uniform stays uniform
+  assert.throws(()=>applyPreprocess(im,[step('no-such-step')]),/未対応の前処理です/);
+});

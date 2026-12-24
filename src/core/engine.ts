@@ -200,7 +200,19 @@ export class ExecutionEngine{
   return effective;
  }
  private async runMaskOp(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  // A named input block that produced no frame is a reasoned error,
+  // never a silent fall-back to whatever frame happens to be current.
+  if(unit.captureBlockName&&!ctx.frameByBlock.has(unit.captureBlockName))throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
   const frame=(unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):undefined)??ctx.currentFrame;
+  // Domain restriction: when the input image carries a domain
+  // (preprocess ROI), mask algebra sees domain pixels only — inputs
+  // are intersected with the domain before the operation (so
+  // connection splits at the domain boundary) and outputs are
+  // intersected again after it (so complement / dilation cannot
+  // create mask outside the domain). Without an input image (pure
+  // mask algebra) or without a domain there is no restriction.
+  const domain=frame?.domain;
+  const restrict=(r:RunLengthRegion):RunLengthRegion=>domain?regionIntersection(r,domain):r;
   const correction=unit.captureBlockName?ctx.correctionByBlock.get(unit.captureBlockName):undefined;
   let width=frame?.width??0,height=frame?.height??0;
   const resolvedRois:Roi[]=[];
@@ -210,14 +222,14 @@ export class ExecutionEngine{
   };
   const resolveMaskRef=async(refName:string):Promise<RunLengthRegion[]>=>{
     const produced=ctx.regionsByBlock.get(refName);
-    if(produced)return produced.map(applyCorrection);
+    if(produced)return produced.map(r=>restrict(applyCorrection(r)));
     if(this.system.rois.some(x=>x.name===refName)){
       if(!width||!height)throw new Error('システムROIをマスク演算に使うには基準画像（captureBlockName）が必要です');
       const dummyFrame:FrameRef=frame??{id:'mask-frame',sourceId:'mask',width,height,timestamp:'',orientation:0,mirrored:false};
       const resolved=await this.resolveBlockRois({...unit,roiRefs:[refName],roiBlockName:undefined},ctx,dummyFrame);
       resolvedRois.push(...resolved);
       ctx.lastRoisByBlock.set(unit.name,resolvedRois);
-      return resolved.map(r=>roiToRegion(r,width,height));
+      return resolved.map(r=>restrict(roiToRegion(r,width,height)));
     }
     throw new Error(`マスク入力「${refName}」が見つかりません（先行マスクブロックまたはシステムROIを指定してください）`);
   };
@@ -255,7 +267,7 @@ export class ExecutionEngine{
     }
   }else{
     const inputs:RunLengthRegion[]=[];
-    const pushRegion=(r:RunLengthRegion)=>{inputs.push(applyCorrection(r))};
+    const pushRegion=(r:RunLengthRegion)=>{inputs.push(restrict(applyCorrection(r)))};
     if(unit.roiBlockName){
       const produced=ctx.regionsByBlock.get(unit.roiBlockName);
       if(!produced)throw new Error(`入力マスクブロック「${unit.roiBlockName}」の出力がありません`);
@@ -272,7 +284,7 @@ export class ExecutionEngine{
       const dummyFrame:FrameRef=frame??{id:'mask-frame',sourceId:'mask',width,height,timestamp:'',orientation:0,mirrored:false};
       const resolved=await this.resolveBlockRois({...unit,roiBlockName:undefined},ctx,dummyFrame);
       ctx.lastRoisByBlock.set(unit.name,resolved);
-      for(const r of resolved)inputs.push(roiToRegion(r,width,height));
+      for(const r of resolved)inputs.push(restrict(roiToRegion(r,width,height)));
     }
     if(!inputs.length)throw new Error('マスク演算の入力（maskInput1 / maskInput2 または roiBlockName / maskBlockNames / roiRefs）が未設定です');
     const merged=()=>merge(inputs);
@@ -280,6 +292,12 @@ export class ExecutionEngine{
     else if(op==='intersection')outRegions=[inputs.slice(1).reduce((a,b)=>regionIntersection(a,b),inputs[0])];
     else if(op==='difference')outRegions=[inputs.length>=2?inputs.slice(1).reduce((a,b)=>regionDifference(a,b),inputs[0]):inputs[0]];
     else outRegions=runUnary(merged());
+  }
+  if(domain){
+    outRegions=outRegions.map(restrict);
+    // Connection after restriction can split a component at the
+    // domain boundary; re-split so each RetRoi[i] stays connected.
+    if(op==='connection')outRegions=outRegions.flatMap(r=>regionConnection(r,connectivity));
   }
   ctx.regionsByBlock.set(unit.name,outRegions);
   let files:string[]=outRegions.map(()=>'');
@@ -408,6 +426,10 @@ export class ExecutionEngine{
   if(!source&&this.hooks.loadRaster){const region=await this.hooks.loadRaster(frame,roi);if(region){source=region.raster;offsetX=region.offsetX;offsetY=region.offsetY;if(roi&&(offsetX||offsetY))roi={...roi,x:roi.x-offsetX,y:roi.y-offsetY,points:roi.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:roi.region?regionTranslate(roi.region,-offsetX,-offsetY,source.width,source.height):undefined}}}
   const shift=(r:Roi):Roi=>(offsetX||offsetY)?{...r,x:r.x-offsetX,y:r.y-offsetY,points:r.points?.map(pt=>({x:pt.x-offsetX,y:pt.y-offsetY})),region:r.region?regionTranslate(r.region,-offsetX,-offsetY,source?.width??r.region.width,source?.height??r.region.height):undefined}:r;
   const groups=(unit.preprocessGroups??(unit.preprocess?.length?[{steps:unit.preprocess}]:[])).map(g=>({steps:g.steps,rois:g.rois?.map(shift)}));
+  // A frame with a real image URI whose raster could not be loaded
+  // is a reasoned error, never a silent measurement of the demo
+  // image. The demo raster is only for image-less simulation.
+  if(!source&&frame.uri)throw new Error('撮像画像を読み込めませんでした（シミュレーション経路でラスタ化に失敗）');
   const base=source??demoRaster(Math.min(frame.width||320,640),Math.min(frame.height||240,480));
   const processed=applyPreprocessGroups(base,groups);
   // Carry the domain/channels onto the raster the measurement sees.

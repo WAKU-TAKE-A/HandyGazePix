@@ -45,7 +45,7 @@
       "kind": "preprocess",
       "label": "前処理",
       "implemented": "js",
-      "note": "captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。",
+      "note": "captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。ROI付き前処理は結果画像のドメインをそのROIへ制限し（外側は無効・空白）、以降の計測はドメイン∩計測ROIのみ。近傍ステップもドメイン外の生画素を読まない（空白化してから適用）。",
       "params": [],
       "outputs": [
         {
@@ -76,7 +76,7 @@
       "kind": "position-correction",
       "label": "位置補正",
       "implemented": "native",
-      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。",
+      "note": "推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。探索にもマスク（探索ROI∩ドメイン）と前処理が適用される。ドメインは画像座標のまま運ばれ、補正はROI座標へだけ適用される。",
       "params": [
         {
           "key": "method",
@@ -269,7 +269,7 @@
       "kind": "mask-op",
       "label": "マスク演算",
       "implemented": "js",
-      "note": "ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)・穴埋め(fill-holes)・膨張(dilation)・収縮(erosion)・オープニング(opening)・クロージング(closing)を実行し、RetRoi[i]として出力する。",
+      "note": "ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)・穴埋め(fill-holes)・膨張(dilation)・収縮(erosion)・オープニング(opening)・クロージング(closing)を実行し、RetRoi[i]として出力する。入力画像ブロック（captureBlockName）の画像がドメイン（前処理ROI）を持つ場合、入力・出力ともドメインで制限される（反転・膨張でもドメイン外にマスクは生じない）。ドメイン制限が要る場合は前処理ブロックを入力画像に指定する。",
       "params": [
         {
           "key": "operation",
@@ -1277,7 +1277,7 @@
       "inspectionType": "matching-ncc",
       "label": "NCCマッチング",
       "implemented": "native",
-      "note": "OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指定が必須。形状マッチングとは別物。",
+      "note": "OpenCV matchTemplate。テンプレート画像URIの指定が必須。形状マッチングとは別物。マスク（計測ROI∩ドメイン）外は空白化（0）し、テンプレート中心がマスク内に入る位置だけを探索する。ドメインがROI矩形より狭くてもエラーにせずマスク内で計算する。前処理も適用される。",
       "params": [
         {
           "key": "templateUri",
@@ -1325,7 +1325,7 @@
       "inspectionType": "shape-matching",
       "label": "形状マッチング",
       "implemented": "native",
-      "note": "勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。実機・性能未検証。",
+      "note": "勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。実機・性能未検証。",
       "params": [
         {
           "key": "templateUri",
@@ -1446,7 +1446,7 @@
       "inspectionType": "feature-matching",
       "label": "特徴点マッチング（ORB）",
       "implemented": "native",
-      "note": "自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。",
+      "note": "自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。",
       "params": [
         {
           "key": "templateUri",
@@ -1508,6 +1508,11 @@
           "unit": "deg"
         },
         {
+          "key": "scale",
+          "label": "スケール",
+          "type": "number"
+        },
+        {
           "key": "matches",
           "label": "対応点数",
           "type": "integer"
@@ -1524,7 +1529,7 @@
       "inspectionType": "ocr",
       "label": "文字認識",
       "implemented": "native",
-      "note": "ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。blocksはテキストブロックごとの文字列と矩形（撮像画像ピクセル座標）。",
+      "note": "ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。blocksはテキストブロックごとの文字列と矩形（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1549,7 +1554,7 @@
       "inspectionType": "barcode",
       "label": "コード読取",
       "implemented": "native",
-      "note": "ML Kitバーコードスキャンを使用。引数なし・固定。codesは値と矩形（撮像画像ピクセル座標、矩形が取れない場合はwidth/height=0）。valuesTextはCSV・判定式用のカンマ区切り要約。",
+      "note": "ML Kitバーコードスキャンを使用。引数なし・固定。codesは値と矩形（撮像画像ピクセル座標、矩形が取れない場合はwidth/height=0）。valuesTextはCSV・判定式用のカンマ区切り要約。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1579,7 +1584,7 @@
       "inspectionType": "object-mlkit",
       "label": "物体検出（ML Kit）",
       "implemented": "native",
-      "note": "ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。",
+      "note": "ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1614,7 +1619,7 @@
       "inspectionType": "pose-mlkit",
       "label": "姿勢検出（ML Kit）",
       "implemented": "native",
-      "note": "ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。",
+      "note": "ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1634,7 +1639,7 @@
       "inspectionType": "face",
       "label": "顔検出",
       "implemented": "native",
-      "note": "ML Kitを使用。引数なし・固定。facesは顔ごとの矩形（撮像画像ピクセル座標）。",
+      "note": "ML Kitを使用。引数なし・固定。facesは顔ごとの矩形（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1654,7 +1659,7 @@
       "inspectionType": "analog-meter",
       "label": "アナログメーター",
       "implemented": "native",
-      "note": "アナログメーター読み取りユニット。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。",
+      "note": "アナログメーター読み取りユニット。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。角度プロファイルはマスク（計測ROI∩ドメイン）内画素だけの平均で計算し、ドメインがROIを切り取ってもエラーにせず有効部分で読む。前処理も適用される。",
       "params": [
         {
           "key": "centerX",
@@ -1820,7 +1825,7 @@
       "inspectionType": "onnx-detection",
       "label": "ONNX物体検出",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
@@ -1989,7 +1994,7 @@
       "inspectionType": "onnx-segmentation",
       "label": "セグメンテーション",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",
@@ -2161,7 +2166,7 @@
       "inspectionType": "onnx-classification",
       "label": "ONNX分類",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズする。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "modelUri",

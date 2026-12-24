@@ -97,15 +97,32 @@ function assertStepColorInput(step:PreprocessStep,channels:1|3):void{
  * channel count: grayscale/threshold/auto-threshold/edge/
  * channel-extract/color-extract/range-threshold make the image
  * 1-channel and it never goes back to color. `domain` (default:
- * input.domain) limits the threshold histogram to valid pixels; step
- * writes outside the domain still happen but those pixels are invalid
- * and never measured. */
+ * input.domain) limits the threshold histogram to valid pixels, and
+ * outside-domain pixels are blanked (0) before every step so
+ * neighbourhood steps never read invalid raw pixels. */
 export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[],domain?:RunLengthRegion):RasterImage{
   let im=cloneRaster(input);
   if(domain)im.domain=domain;
   let channels:1|3=im.channels??3;
+  // Outside the domain is invalid/blank: zero it before every step so
+  // neighbourhood steps (blur / median / morphology / edge / ...)
+  // never read raw invalid pixels into valid ones, and a step that
+  // writes outside (invert etc.) cannot leak back in at the next step.
+  // Blank is value-independent (0), matching the native path.
+  const blankOutsideDomain=()=>{
+    if(!im.domain)return;
+    for(let y=0;y<im.height;y++){
+      let x=0;
+      for(const[sx0,sx1]of domainSpans(im.domain,y,0,im.width)){
+        for(;x<sx0;x++){const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=0}
+        x=Math.max(x,sx1);
+      }
+      for(;x<im.width;x++){const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=0}
+    }
+  };
   for(const step of steps){
     if(step.enabled===false)continue;
+    blankOutsideDomain();
     assertStepColorInput(step,channels);
     const p=step.params;
     if(step.type==='median'){const k0=Math.max(1,Math.round(Number(p.ksize??3)));const k=k0%2===0?k0+1:k0;const r=Math.floor(k/2);const src=cloneRaster(im);const grayOnly=k>5;for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const vals:number[][]=[[],[],[]];for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){const i=(yy*im.width+xx)*4;if(grayOnly)vals[0].push((src.data[i]+src.data[i+1]+src.data[i+2])/3);else{vals[0].push(src.data[i]);vals[1].push(src.data[i+1]);vals[2].push(src.data[i+2])}}const o=(y*im.width+x)*4;const med=(a:number[])=>{a.sort((u,v)=>u-v);return a[Math.floor(a.length/2)]};if(grayOnly){const v=med(vals[0]);im.data[o]=im.data[o+1]=im.data[o+2]=v}else{im.data[o]=med(vals[0]);im.data[o+1]=med(vals[1]);im.data[o+2]=med(vals[2])}}}
@@ -134,9 +151,72 @@ export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[],doma
     else if(step.type==='grayscale'){const method=String(p.method??'mean');const offset=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=grayscaleValue(im.data[i],im.data[i+1],im.data[i+2],method,offset);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='channel-extract'){const ch=String(p.channel??'R');for(let i=0;i<im.data.length;i+=4){const v=channelValue(im.data[i],im.data[i+1],im.data[i+2],ch);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='invert'){for(let i=0;i<im.data.length;i+=4){im.data[i]=255-im.data[i];im.data[i+1]=255-im.data[i+1];im.data[i+2]=255-im.data[i+2]}}
-    else if(step.type==='contrast'){const f=Number(p.factor??1.2);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp((im.data[i+c]-128)*f+128,0,255)}
+    else if(step.type==='contrast'){const f=Number(p.factor??1.2),beta=Number(p.beta??0);for(let i=0;i<im.data.length;i+=4)for(let c=0;c<3;c++)im.data[i+c]=clamp(Math.abs(im.data[i+c]*f+beta),0,255)} // convertScaleAbs parity with native
+    else if(step.type==='morphology'||step.type==='bilateral'){
+      // Simulation equivalents (were silently ignored before the mask
+      // audit). Morphology: per-channel min/max over the structuring
+      // element (rect/cross/ellipse), composed for open/close/
+      // gradient/tophat/blackhat, iterations applied. Bilateral:
+      // spatial+range weighted average per channel.
+      const morph=(src:RasterImage,mode:'erode'|'dilate'):RasterImage=>{
+        const kx=Math.max(1,Math.round(Number(p.ksize_x??3))),ky=Math.max(1,Math.round(Number(p.ksize_y??3)));
+        const rx=Math.floor(kx/2),ry=Math.floor(ky/2),shape=String(p.shape??'MORPH_RECT');
+        const out=cloneRaster(src);
+        for(let y=0;y<src.height;y++)for(let x=0;x<src.width;x++){
+          const acc=[mode==='erode'?255:0,mode==='erode'?255:0,mode==='erode'?255:0];
+          for(let yy=y-ry;yy<=y+ry;yy++)for(let xx=x-rx;xx<=x+rx;xx++){
+            if(xx<0||yy<0||xx>=src.width||yy>=src.height)continue;
+            if(shape==='MORPH_CROSS'&&xx!==x&&yy!==y)continue;
+            if(shape==='MORPH_ELLIPSE'&&rx>0&&ry>0&&((xx-x)/rx)**2+((yy-y)/ry)**2>1)continue;
+            const i=(yy*src.width+xx)*4;
+            for(let c=0;c<3;c++)acc[c]=mode==='erode'?Math.min(acc[c],src.data[i+c]):Math.max(acc[c],src.data[i+c]);
+          }
+          const o=(y*src.width+x)*4;out.data[o]=acc[0];out.data[o+1]=acc[1];out.data[o+2]=acc[2];
+        }
+        return out;
+      };
+      if(step.type==='morphology'){
+        const op=String(p.operation??'MORPH_ERODE');
+        const iterations=Math.max(1,Math.round(Number(p.iterations??1)));
+        const once=(src:RasterImage):RasterImage=>{
+          if(op==='MORPH_ERODE')return morph(src,'erode');
+          if(op==='MORPH_DILATE')return morph(src,'dilate');
+          if(op==='MORPH_OPEN')return morph(morph(src,'erode'),'dilate');
+          if(op==='MORPH_CLOSE')return morph(morph(src,'dilate'),'erode');
+          const out=cloneRaster(src);
+          const base=op==='MORPH_GRADIENT'?null
+            :op==='MORPH_TOPHAT'?morph(morph(src,'erode'),'dilate')
+            :morph(morph(src,'dilate'),'erode'); // MORPH_BLACKHAT
+          const dil=op==='MORPH_GRADIENT'?morph(src,'dilate'):null;
+          const ero=op==='MORPH_GRADIENT'?morph(src,'erode'):null;
+          for(let i=0;i<src.data.length;i+=4)for(let c=0;c<3;c++){
+            out.data[i+c]=op==='MORPH_GRADIENT'?clamp(dil!.data[i+c]-ero!.data[i+c],0,255)
+              :op==='MORPH_TOPHAT'?clamp(src.data[i+c]-base!.data[i+c],0,255)
+              :clamp(base!.data[i+c]-src.data[i+c],0,255);
+          }
+          return out;
+        };
+        for(let it=0;it<iterations;it++)im=once(im);
+      }else{
+        const diameter=Math.max(0,Math.round(Number(p.diameter??5)));
+        const r=diameter>0?Math.floor(diameter/2):Math.max(1,Math.round(Number(p.sigmaSpace??8)*1.5));
+        const sigmaColor=Math.max(1,Number(p.sigmaColor??15)),sigmaSpace=Math.max(1,Number(p.sigmaSpace??8));
+        const src=cloneRaster(im);
+        for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){
+          const o=(y*im.width+x)*4;const acc=[0,0,0];let wsum=0;
+          for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){
+            const i=(yy*im.width+xx)*4;
+            const dColor=Math.hypot(src.data[i]-src.data[o],src.data[i+1]-src.data[o+1],src.data[i+2]-src.data[o+2]);
+            const w=Math.exp(-((xx-x)**2+(yy-y)**2)/(2*sigmaSpace*sigmaSpace)-dColor*dColor/(2*sigmaColor*sigmaColor));
+            wsum+=w;for(let c=0;c<3;c++)acc[c]+=w*src.data[i+c];
+          }
+          for(let c=0;c<3;c++)im.data[o+c]=acc[c]/Math.max(1e-9,wsum);
+        }
+      }
+    }
     else if(step.type==='edge'){const src=cloneRaster(im);for(let y=1;y<im.height-1;y++)for(let x=1;x<im.width-1;x++){const gx=grayAt(src,x+1,y)-grayAt(src,x-1,y);const gy=grayAt(src,x,y+1)-grayAt(src,x,y-1);const v=clamp(Math.hypot(gx,gy),0,255);const i=(y*im.width+x)*4;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='color-extract'){const hue=Number(p.hue??0);for(let i=0;i<im.data.length;i+=4){const max=Math.max(im.data[i],im.data[i+1],im.data[i+2]);const min=Math.min(im.data[i],im.data[i+1],im.data[i+2]);const sat=max? (max-min)/max:0;const v=sat>0.25&&Math.abs(max-hue)<180?max:0;im.data[i]=im.data[i+1]=im.data[i+2]=v}}
+    else throw new Error(`未対応の前処理です: ${step.type}`);
     channels=channelsFromSteps([step],channels);
   }
   im.channels=channels;
@@ -401,7 +481,13 @@ export function geometrySim(unit: { params?: Record<string, unknown>; name: stri
   const shape = String(p.shape ?? 'bounding-rect');
   const b = roiBounds(im, roi);
   const gray = new Float64Array(im.width * im.height);
-  for (let y = 0; y < im.height; y++) for (let x = 0; x < im.width; x++) gray[y * im.width + x] = grayAt(im, x, y);
+  // Masked field: outside domain ∩ ROI is blank (0), so the Laplacian
+  // at a valid pixel never reads invalid raw neighbours (native path
+  // zeroes outside the mask the same way).
+  for (let y = b.y0; y < b.y1; y++) for (const [sx0, sx1] of domainSpans(im.domain, y, b.x0, b.x1)) for (let x = sx0; x < sx1; x++) {
+    if (roi && !pointInRoi(x, y, roi)) continue;
+    gray[y * im.width + x] = grayAt(im, x, y);
+  }
   let field = gray;
   if (String(p.edgeMode ?? 'none') === 'laplacian') {
     field = new Float64Array(im.width * im.height);

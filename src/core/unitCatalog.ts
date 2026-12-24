@@ -128,7 +128,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'matching-ncc', label: 'NCCマッチング', implemented: 'native',
-    note: 'OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指定が必須。形状マッチングとは別物。',
+    note: 'OpenCV matchTemplate。テンプレート画像URIの指定が必須。形状マッチングとは別物。マスク（計測ROI∩ドメイン）外は空白化（0）し、テンプレート中心がマスク内に入る位置だけを探索する。ドメインがROI矩形より狭くてもエラーにせずマスク内で計算する。前処理も適用される。',
     params: [
       str('templateUri', 'テンプレート画像URI', { default: '' }),
       en('method', 'method', ['TM_SQDIFF_NORMED', 'TM_CCORR_NORMED', 'TM_CCOEFF_NORMED'], { default: 'TM_CCORR_NORMED', description: 'IJTools OCV_MatchTemplate準拠。TM_SQDIFF_NORMEDはスコアが小さいほど一致' }),
@@ -137,7 +137,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'shape-matching', label: '形状マッチング', implemented: 'native',
-    note: '勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。実機・性能未検証。',
+    note: '勾配方向方式（推測実装・判断待ち）。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。実機・性能未検証。',
     params: [
       str('templateUri', 'テンプレート画像URI', { default: '' }),
       num('angleStartDeg', '角度探索開始', { min: -360, max: 360, default: -30, unit: 'deg' }),
@@ -153,9 +153,9 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'feature-matching', label: '特徴点マッチング（ORB）', implemented: 'native',
-    note: '自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。',
+    note: '自前ネイティブモジュール hgp-vision 経由でOpenCV ORB＋BFMatcher＋ホモグラフィ。テンプレート画像URI必須。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。',
     params: [str('templateUri', 'テンプレート画像URI', { default: '' }), int('maxFeatures', '最大特徴点数', { min: 10, max: 5000, default: 1000 }), num('ratioThreshold', 'ratio testしきい値', { min: 0, max: 1, default: 0.75 }), num('ransacThreshold', 'RANSAC再投影しきい値', { min: 0, default: 3, unit: 'px' })],
-    outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('matches', '対応点数', 'integer'), out('inliers', 'インライア数', 'integer')],
+    outputs: [out('score', 'スコア'), out('x', '中心X', 'number', 'px'), out('y', '中心Y', 'number', 'px'), out('angle', '角度', 'number', 'deg'), out('scale', 'スケール'), out('matches', '対応点数', 'integer'), out('inliers', 'インライア数', 'integer')],
   },
   {
     kind: 'inspection', inspectionType: 'ocr', label: '文字認識', implemented: 'native',
@@ -189,7 +189,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'analog-meter', label: 'アナログメーター', implemented: 'native',
-    note: 'アナログメーター読み取りユニット。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。',
+    note: 'アナログメーター読み取りユニット。部分円環内の針エッジを検出し、最小/最大角度と値から現在値を換算する。ROIが円/円環なら中心・半径の既定値になる。角度プロファイルはマスク（計測ROI∩ドメイン）内画素だけの平均で計算し、ドメインがROIを切り取ってもエラーにせず有効部分で読む。前処理も適用される。',
     params: [
       num('centerX', '円の中心X', { unit: 'px' }), num('centerY', '円の中心Y', { unit: 'px' }),
       num('radius', '半径', { min: 1, unit: 'px' }), num('innerRadiusRatio', '内半径比', { min: 0, max: 0.95, default: 0.5 }),
@@ -206,7 +206,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。ROI外接矩形を切り出して入力サイズへリサイズし、検出座標は元画像座標で返す。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxCommonParams(
       ['rf-detr', 'yolox'],
       'rf-detr=pred_logits+pred_boxes、yolox=[1,N,5+C]デコード済み出力',
@@ -221,7 +221,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはROI外接矩形に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxCommonParams(
       ['rf-detr-seg', 'generic'],
       'rf-detr-seg=pred_logits+pred_boxes+pred_masks、generic=[1,C,H,W]argmax',
@@ -235,7 +235,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。ROI外接矩形を入力サイズへリサイズする。非矩形ROIのマスクは適用しない。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。generic: 出力[1,C]または[C]のlogitsをsoftmaxしtop1とtopKを返す。scoreThresholdは置かない（常にtop1を返し、判定はscore上下限とlabel一致で行う）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズする。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxCommonParams(
       ['generic'],
       'generic=[1,C]または[C]のlogitsをsoftmax',
@@ -255,10 +255,10 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     params: [],
     outputs: [out('frameId', 'フレームID', 'string'), out('sourceId', 'ソースID', 'string'), out('width', '幅', 'integer', 'px'), out('height', '高さ', 'integer', 'px'), out('uri', '画像URI', 'string')],
   },
-  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px'),out('roiCount','ROI数','integer'),out('roiNames','ROI名一覧','array')] },
+  { kind: 'preprocess', label: '前処理', implemented: 'js', note: 'captureBlockNameで入力画像ブロックを指定し、preprocessRefNameで参照するシステム前処理（前処理タブで編集）を適用した画像を以降のブロックが名前で参照できる。未選択はエラー。roiRefsでシステムROIを指定するとROI内だけに適用し（複数可、順に適用）、未設定は全画面。ROI付き前処理は結果画像のドメインをそのROIへ制限し（外側は無効・空白）、以降の計測はドメイン∩計測ROIのみ。近傍ステップもドメイン外の生画素を読まない（空白化してから適用）。', params: [], outputs: [out('width','幅','integer','px'),out('height','高さ','integer','px'),out('roiCount','ROI数','integer'),out('roiNames','ROI名一覧','array')] },
   {
     kind: 'position-correction', label: '位置補正', implemented: 'native',
-    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。',
+    note: '推測実装・判断待ち。入力画像ブロックとマスター画像（テンプレート）から平行移動・回転・拡大縮小を推定し、以降のブロックが名前参照するとROI座標へ補正を適用する。位置補正（XY・角度θ）。失敗時はpositionCorrectionErrorに理由（基準未検出/座標不足/点配置不良/変換異常/ROI画像外/基準矛盾/入力値無効）を出し、既定は強制NG。roiRefsでシステムROIを指定すると探索範囲になる（NCC方式のみ、複数指定時は最良スコアを採用。推測・判断待ち）。未設定は全画面。探索にもマスク（探索ROI∩ドメイン）と前処理が適用される。ドメインは画像座標のまま運ばれ、補正はROI座標へだけ適用される。',
     params: [
       en('method', '方式', ['orb', 'ncc', 'shape'], { default: 'orb', description: 'orb=特徴点、ncc=テンプレート相関（平行移動のみ）、shape=勾配方向形状マッチング' }),
       str('templateUri', 'マスター画像URI（空ならマスター画像名で解決）', { default: '' }),
@@ -284,7 +284,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   { kind: 'inspection', label: '検査', implemented: 'js', note: 'inspectionTypeで検査種別を指定する。種別ごとの定義はINSPECTION_TYPES参照。', params: [], outputs: [] },
   {
     kind: 'mask-op', label: 'マスク演算', implemented: 'js',
-    note: 'ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)・穴埋め(fill-holes)・膨張(dilation)・収縮(erosion)・オープニング(opening)・クロージング(closing)を実行し、RetRoi[i]として出力する。',
+    note: 'ランレングス表現のマスク同士（およびシステムROI）に対して、結合(union)・交差(intersection)・差分(difference)・反転(complement)・分割(connection)・穴埋め(fill-holes)・膨張(dilation)・収縮(erosion)・オープニング(opening)・クロージング(closing)を実行し、RetRoi[i]として出力する。入力画像ブロック（captureBlockName）の画像がドメイン（前処理ROI）を持つ場合、入力・出力ともドメインで制限される（反転・膨張でもドメイン外にマスクは生じない）。ドメイン制限が要る場合は前処理ブロックを入力画像に指定する。',
     params: [
       en('operation', '演算', ['union', 'intersection', 'difference', 'complement', 'connection', 'fill-holes', 'dilation', 'erosion', 'opening', 'closing'], { default: 'union', description: '結合/交差/差分/反転/分割/穴埋め/膨張/収縮/オープニング/クロージング' }),
       en('connectivity', '連結性', ['4', '8'], { default: '8', description: '分割(connection)時の連結性' }),

@@ -1,7 +1,7 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
 import { assertColorInput, channelsFromSteps } from '../core/domain';
-import { planMlkitInput, type MlkitInputPlan } from '../core/mlkitMask';
+import { planMaskInput, type MaskInputPlan } from '../core/mlkitMask';
 import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from '../core/profile';
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
@@ -310,8 +310,24 @@ function applySteps(
 ): { mat: any; channels: 1 | 3 } {
   let mat = matIn;
   let channels = channelsIn;
+  // Outside the valid region (domain ∩ group ROI) is invalid/blank:
+  // zero it before every step so neighbourhood steps (blur / median /
+  // morphology / bilateral / edge / min-max filter / smoothed
+  // difference) never read raw invalid pixels into valid ones, and a
+  // step that writes outside (invert etc.) cannot leak back in at the
+  // next step. Blank is value-independent (0); the simulation path
+  // blanks the same way. Auto-threshold histograms additionally use
+  // the valid mask directly (exact, see maskedHistogram).
+  let invalidMask: any | null = null;
+  if (validMask) {
+    invalidMask = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('bitwise_not', validMask, invalidMask);
+  }
   for (const step of steps ?? []) {
     if (step.enabled === false) continue;
+    if (invalidMask) {
+      cv.invoke('setTo', mat, cv.createObject('scalar', 0, 0, 0), invalidMask);
+    }
     const p = step.params ?? {};
     // Color-dependent steps on a 1-channel image are a reasoned error,
     // never a silent reinterpretation of the gray value as a color.
@@ -725,11 +741,6 @@ export async function inspectWithOpenCV(
   if (mask && countMask(cv, mask) === 0) {
     throw new Error(`計測ROI「${roi?.name ?? ''}」とドメイン（前処理ROI）の交差が空です`);
   }
-  // NCC scores every position in the ROI rectangle; if the domain cuts
-  // into that rectangle, scores would be computed from invalid pixels.
-  if (type === 'matching-ncc' && domainCrop && countMask(cv, domainCrop) < width * height) {
-    throw new Error('NCCマッチング: ドメイン（前処理ROI）が計測ROI矩形より狭いため、無効領域の画素でスコアが汚れます。計測ROIをドメイン内に収めるか、前処理ROIを広げてください');
-  }
 
   // Measurement gray: channel mean for color, the image itself for
   // 1-channel (a grayscale result is never converted back to color).
@@ -890,8 +901,15 @@ export async function inspectWithOpenCV(
     const dark = String(unit.params?.foreground ?? 'dark') !== 'light';
     let field = grayMat;
     if (String(unit.params?.edgeMode ?? 'none') === 'laplacian') {
+      // Blank outside the mask (domain ∩ ROI) first: the Laplacian at
+      // a valid pixel must not read invalid raw neighbours.
+      let lapInput = grayMat;
+      if (mask) {
+        lapInput = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('bitwise_and', grayMat, mask, lapInput);
+      }
       const lap = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('Laplacian', grayMat, lap, CV_8UC1, 3, 1, 0, 4); // BORDER_DEFAULT=4
+      cv.invoke('Laplacian', lapInput, lap, CV_8UC1, 3, 1, 0, 4); // BORDER_DEFAULT=4
       const absLap = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('convertScaleAbs', lap, absLap, 1, 0);
       field = absLap;
@@ -964,7 +982,15 @@ export async function inspectWithOpenCV(
     const selected = String(unit.params?.target ?? 'largest') === 'all' ? components : components.slice(0, 1);
     result = geometryFromComponents(selected, shape, unit.name) as Record<string, Value>;
   } else if (type === 'matching-ncc') {
-    // NCC template matching (not shape matching). No template -> null.
+    // NCC template matching (not shape matching). No template -> null
+    // (engine then raises the native-only reasoned error).
+    // Mask (domain ∩ measurement ROI) applies exactly: outside the
+    // mask is blanked (0, value-independent) before matching, and a
+    // candidate position is valid only when the template centre lies
+    // inside the mask — a match in the non-processing area (e.g. the
+    // corner of a circle ROI's bounding box, or outside the domain)
+    // is never selected. This replaces the old "domain narrower than
+    // the ROI rectangle is an error" rule: it computes instead.
     const templateUri = String(unit.params?.templateUri ?? '');
     if (!templateUri) return null;
     const templateBase64 = await frameBase64(templateUri);
@@ -975,13 +1001,47 @@ export async function inspectWithOpenCV(
     } catch {
       // Template already single-channel.
     }
+    const templMeta = typeof cv.toJSValue === 'function' ? cv.toJSValue(templ) : null;
+    const templW = Number(templMeta?.cols ?? 0);
+    const templH = Number(templMeta?.rows ?? 0);
+    if (templW > 0 && templH > 0 && (templW > width || templH > height)) {
+      throw new Error(
+        `NCCマッチング: テンプレート（${templW}x${templH}）が計測ROI外接矩形（${width}x${height}）より大きいため探索できません`,
+      );
+    }
+    let searchMat = grayMat;
+    if (mask) {
+      searchMat = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('bitwise_and', grayMat, mask, searchMat);
+    }
     const matchResult = cv.createObject('mat', 0, 0, CV_8UC1);
     const emptyMask = cv.createObject('mat', 0, 0, CV_8UC1);
     const methodName = String(unit.params?.method ?? 'TM_CCORR_NORMED');
     const method =
       methodName === 'TM_CCOEFF_NORMED' ? TM_CCOEFF_NORMED : methodName === 'TM_SQDIFF_NORMED' ? TM_SQDIFF_NORMED : TM_CCORR_NORMED;
-    cv.invoke('matchTemplate', grayMat, templ, matchResult, method, emptyMask);
-    const minMax = cv.invoke('minMaxLoc', matchResult);
+    cv.invoke('matchTemplate', searchMat, templ, matchResult, method, emptyMask);
+    // Candidate mask in match-result coordinates: candidate (x, y) is
+    // valid iff the template centre (x + templW/2, y + templH/2) is in
+    // the mask, i.e. the mask cropped by that offset. Without template
+    // dimensions (metadata unavailable) the centre test cannot be
+    // built; the blanking above still applies and positions are
+    // unrestricted — recorded in the mask audit as a residual.
+    let candidateMask: any = null;
+    if (mask && templW > 0 && templH > 0) {
+      const cxOff = Math.floor(templW / 2);
+      const cyOff = Math.floor(templH / 2);
+      const candW = width - templW + 1;
+      const candH = height - templH + 1;
+      if (candW > 0 && candH > 0) {
+        candidateMask = cropMat(cv, mask, cxOff, cyOff, candW, candH);
+        if (countMask(cv, candidateMask) === 0) {
+          throw new Error('NCCマッチング: テンプレート中心がマスク（計測ROI∩ドメイン）内に入る探索位置がありません');
+        }
+      }
+    }
+    const minMax = candidateMask
+      ? cv.invoke('minMaxLoc', matchResult, candidateMask)
+      : cv.invoke('minMaxLoc', matchResult);
     // SQDIFF family: minimum is the best match; others: maximum.
     const useMin = methodName === 'TM_SQDIFF_NORMED';
     result = {
@@ -1186,22 +1246,23 @@ async function inspectAnalogMeter(
       frame.height,
     );
   }
-  if (domainMask) {
-    // The needle is read from the whole annulus band; if part of the
-    // measurement ROI lies outside the domain, that part would be read
-    // from invalid pixels. Require the ROI to be inside the domain.
-    const measureRoi: Roi = roi ?? {
-      id: '', name: '', shape: 'annulus',
-      x: centerX - radius, y: centerY - radius,
-      width: radius * 2, height: radius * 2,
-      innerRadius: innerRatio, maskMode: 'inside',
-    };
-    const roiMask = buildRoiMask(cv, frame.width, frame.height, measureRoi);
-    const roiCount = countMask(cv, roiMask);
-    const effectiveCount = countMask(cv, andMask(cv, roiMask, domainMask) as any);
-    if (effectiveCount < roiCount) {
-      throw new Error('アナログメーター: 計測ROIがドメイン（前処理ROI）に含まれていません。計測ROIをドメイン内に収めるか、前処理ROIを広げてください');
-    }
+  // Measurement mask = domain ∩ measurement ROI. The ROI also fixes
+  // the centre/radius defaults (circle/annulus), but the mask itself
+  // is what restricts reading: the angular profile below is a masked
+  // mean over mask pixels only, so a domain (or ROI) that cuts the
+  // annulus band computes from the valid part instead of erroring
+  // (the old "ROI must be inside the domain" rule is replaced).
+  // Without an ROI the mask is the domain alone; with neither, the
+  // whole band is read as before.
+  const roiMask = roi ? buildRoiMask(cv, frame.width, frame.height, roi) : null;
+  const measureMask = normalizeMask(
+    cv,
+    andMask(cv, roiMask, domainMask),
+    frame.width,
+    frame.height,
+  );
+  if (measureMask && countMask(cv, measureMask) === 0) {
+    throw new Error(`計測ROI「${roi?.name ?? ''}」とドメイン（前処理ROI）の交差が空です`);
   }
 
   const mono = applied.channels === 1 ? mat : monoConvert(cv, mat, monoConversion);
@@ -1221,16 +1282,75 @@ async function inspectAnalogMeter(
     INTER_LINEAR + WARP_POLAR_LINEAR,
   );
   const innerPx = Math.floor(radius * innerRatio);
+  const bandW = Math.max(1, Math.round(radius) - innerPx);
   const band = cv.createObject('mat', 0, 0, CV_8UC1);
   cv.invoke(
     'crop',
     polar,
     band,
-    cv.createObject('rect', innerPx, 0, Math.max(1, Math.round(radius) - innerPx), rows),
+    cv.createObject('rect', innerPx, 0, bandW, rows),
   );
-  const reduced = cv.createObject('mat', 0, 0, CV_8UC1);
-  cv.invoke('reduce', band, reduced, 1, 1, -1); // per-row (per-angle) mean, dtype = same
-  const profileBuf = cv.matToBuffer(reduced, 'uint8').buffer as Uint8Array;
+  // Per-angle profile. With a mask, warp the mask the same way
+  // (nearest neighbour: mask values stay 0/255) and take the masked
+  // mean sum/count per row, so invalid pixels neither contribute nor
+  // dilute. Rows whose band is entirely outside the mask are invalid
+  // angles: they are filled from the nearest valid row below so they
+  // create no spurious needle edge.
+  const CV_32SC1 = 4;
+  let profileBuf: ArrayLike<number>;
+  let validRow: boolean[] | null = null;
+  if (measureMask) {
+    const polarMask = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke(
+      'warpPolar',
+      measureMask,
+      polarMask,
+      cv.createObject('size', Math.round(radius), rows),
+      cv.createObject('point2f', centerX, centerY),
+      radius,
+      0, // INTER_NEAREST + WARP_POLAR_LINEAR
+    );
+    const bandMask = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke(
+      'crop',
+      polarMask,
+      bandMask,
+      cv.createObject('rect', innerPx, 0, bandW, rows),
+    );
+    const maskedBand = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('bitwise_and', band, bandMask, maskedBand);
+    const sumMat = cv.createObject('mat', 0, 0, CV_32SC1);
+    cv.invoke('reduce', maskedBand, sumMat, 1, 0, CV_32SC1); // REDUCE_SUM
+    const sums = cv.matToBuffer(sumMat, 'int32').buffer as Int32Array;
+    const countMat = cv.createObject('mat', 0, 0, CV_32SC1);
+    cv.invoke('reduce', bandMask, countMat, 1, 0, CV_32SC1);
+    const maskSums = cv.matToBuffer(countMat, 'int32').buffer as Int32Array;
+    const means = new Float64Array(rows);
+    validRow = new Array(rows).fill(false);
+    for (let i = 0; i < rows; i++) {
+      const count = maskSums[i] / 255;
+      if (count > 0) {
+        means[i] = sums[i] / count;
+        validRow[i] = true;
+      }
+    }
+    if (!validRow.some(Boolean)) {
+      throw new Error('アナログメーター: 円環バンドとマスク（計測ROI∩ドメイン）の交差が空です');
+    }
+    // Fill invalid rows from the nearest valid row (circular).
+    for (let i = 0; i < rows; i++) {
+      if (validRow[i]) continue;
+      for (let d = 1; d < rows; d++) {
+        if (validRow[(i + d) % rows]) { means[i] = means[(i + d) % rows]; break; }
+        if (validRow[(i - d + rows) % rows]) { means[i] = means[(i - d + rows) % rows]; break; }
+      }
+    }
+    profileBuf = means;
+  } else {
+    const reduced = cv.createObject('mat', 0, 0, CV_8UC1);
+    cv.invoke('reduce', band, reduced, 1, 1, -1); // per-row (per-angle) mean, dtype = same
+    profileBuf = cv.matToBuffer(reduced, 'uint8').buffer as Uint8Array;
+  }
 
   // 1-D angular profile padded past both ends so needles at 0% / 100% still
   // expose both rising and falling edges inside the search window.
@@ -1333,7 +1453,7 @@ export async function preprocessPreview(
   stepsOrGroups: any[],
   mod: any,
   size?: { width: number; height: number },
-  opts?: { domain?: RunLengthRegion },
+  opts?: { domain?: RunLengthRegion; mask?: RunLengthRegion },
 ): Promise<string> {
   const cv = mod?.OpenCV;
   if (!cv) throw new Error('OpenCVを読み込めませんでした');
@@ -1374,6 +1494,17 @@ export async function preprocessPreview(
       frameSize.height,
     );
   }
+  if (opts?.mask && frameSize) {
+    // Caller-supplied measurement mask (ROI ∩ domain, e.g. ONNX
+    // input): darken outside it the same way, so non-processing-area
+    // pixels never enter the model at full brightness.
+    domainMask = normalizeMask(
+      cv,
+      andMask(cv, domainMask, maskFromRegion(cv, opts.mask, frameSize.width, frameSize.height)),
+      frameSize.width,
+      frameSize.height,
+    );
+  }
   if (domainMask) {
     // Display conversion only (see above): outside the domain at 25%
     // brightness, inside untouched.
@@ -1391,24 +1522,26 @@ export async function preprocessPreview(
   return path;
 }
 
-// ML Kit input preparation (2026-12-24 user decision): the measurement
+// Masked input preparation (2026-12-24 user decision): the measurement
 // ROI ∩ domain is a mask; outside it is a non-processing area. The image
-// handed to ML Kit is the preprocessed frame cropped to the mask's
+// handed to the detector (ML Kit / ORB / shape matching) is the
+// preprocessed frame cropped to the mask's
 // bounding rectangle, with the mask outside darkened to 25% brightness
 // (the same display conversion as the domain darkening above — not
 // black, so darkened text is not read as a black blob). Preprocess steps
-// apply to the ML Kit input exactly as they do to OpenCV inspections;
-// previously ML Kit received the raw captured file and neither the ROI
-// nor preprocess had any effect. When nothing restricts and no steps
+// apply to the input exactly as they do to OpenCV inspections;
+// previously ML Kit / ORB / shape matching received the raw captured
+// file and neither the ROI, the domain, nor preprocess had any
+// effect. When nothing restricts and no steps
 // apply, the captured file is handed over unchanged. If processing is
 // needed but OpenCV is unavailable, that is a reasoned error — never a
 // silent full-frame fallback.
-export async function prepareMlkitInput(
+export async function prepareMaskedInput(
   unit: FlowUnit,
   frame: FrameRef,
   mod: any,
-): Promise<{ uri: string; offsetX: number; offsetY: number; plan: MlkitInputPlan }> {
-  const plan = planMlkitInput(unit, frame);
+): Promise<{ uri: string; offsetX: number; offsetY: number; plan: MaskInputPlan }> {
+  const plan = planMaskInput(unit, frame);
   if (!plan.needsProcessing) {
     return { uri: frame.uri!, offsetX: 0, offsetY: 0, plan };
   }
@@ -1417,12 +1550,12 @@ export async function prepareMlkitInput(
   );
   if (unsupported.length) {
     throw new Error(
-      `ML Kit検査の前処理ステップ「${unsupported[0].type}」はネイティブ経路で未対応のため、入力画像に適用できません`,
+      `検査の前処理ステップ「${unsupported[0].type}」はネイティブ経路で未対応のため、入力画像に適用できません`,
     );
   }
   const cv = mod?.OpenCV;
   if (!cv || typeof cv.saveMatToFile !== 'function') {
-    throw new Error('ML Kit検査のROIマスク／前処理適用にはOpenCVが必要ですが、読み込めませんでした');
+    throw new Error('検査のROIマスク／前処理適用にはOpenCVが必要ですが、読み込めませんでした');
   }
   const base64 = await frameBase64(frame.uri!);
   const src = cv.base64ToMat(base64);
@@ -1464,9 +1597,12 @@ export async function prepareMlkitInput(
   }
   const FileSystem = require('expo-file-system/legacy');
   const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
-  if (!dir) throw new Error('ML Kit入力画像の保存先がありません');
-  const path = `${dir}mlkit-input-${Date.now()}-${Math.floor(Math.random() * 1e6)}.jpg`;
+  if (!dir) throw new Error('検査入力画像の保存先がありません');
+  const path = `${dir}masked-input-${Date.now()}-${Math.floor(Math.random() * 1e6)}.jpg`;
   cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.95);
   cv.clearBuffers?.();
   return { uri: path, offsetX: x0, offsetY: y0, plan };
 }
+
+/** Back-compat alias (ML Kit was the first consumer). */
+export const prepareMlkitInput = prepareMaskedInput;

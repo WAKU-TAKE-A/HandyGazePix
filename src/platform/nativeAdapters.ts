@@ -1,8 +1,8 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { NativeModules } from 'react-native';
 import { breadcrumb, logDebug } from './logger';
-import { inspectWithOpenCV, prepareMlkitInput } from './opencvInspect';
-import { MLKIT_TYPES, localizeMlkitResult } from '../core/mlkitMask';
+import { inspectWithOpenCV, prepareMaskedInput } from './opencvInspect';
+import { MLKIT_TYPES, localizeMlkitResult, pointInPlanMask } from '../core/mlkitMask';
 import { inspectWithOnnx } from './onnxInspect';
 
 // Native modules are loaded lazily, one at a time, only when actually used.
@@ -136,7 +136,7 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     // ROI ∩ domain mask: crop to the mask's bounding rectangle, darken
     // the non-processing area, apply preprocess, then translate result
     // coordinates back to captured-image pixels (core/mlkitMask).
-    const prepared = await prepareMlkitInput(unit, frame, loadNativeModule('opencv'));
+    const prepared = await prepareMaskedInput(unit, frame, loadNativeModule('opencv'));
     const raw = await mlkit.analyze(type, prepared.uri);
     return localizeMlkitResult(type, raw, prepared.plan, prepared.offsetX, prepared.offsetY);
   }
@@ -154,14 +154,21 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     const vision = loadNativeModule('hgp-vision');
     const templateUri = String(unit.params?.templateUri ?? '');
     if (!vision || !templateUri || !frame.uri) return null;
+    // Mask (measurement ROI ∩ domain) + preprocess apply to the scene
+    // image exactly as for ML Kit: crop to the mask bounding
+    // rectangle, darken the non-processing area, translate the centre
+    // back to captured-image pixels, and treat a centre outside the
+    // mask as not found. Previously the raw frame went to hgp-vision
+    // and ROI / domain / preprocess had no effect at all.
+    const prepared = await prepareMaskedInput(unit, frame, loadNativeModule('opencv'));
     const result =
       type === 'feature-matching'
-        ? await vision.orbMatch(templateUri, frame.uri, {
+        ? await vision.orbMatch(templateUri, prepared.uri, {
             nfeatures: Number(unit.params?.maxFeatures ?? 1000),
             ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
             ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
           })
-        : await vision.shapeMatch(templateUri, frame.uri, {
+        : await vision.shapeMatch(templateUri, prepared.uri, {
             angleStartDeg: Number(unit.params?.angleStartDeg ?? -30),
             angleEndDeg: Number(unit.params?.angleEndDeg ?? 30),
             angleStepDeg: Number(unit.params?.angleStepDeg ?? 2),
@@ -181,10 +188,24 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
       }
       throw new Error(errMsg);
     }
+    const centerX = (result.center?.x ?? result.x ?? 0) + prepared.offsetX;
+    const centerY = (result.center?.y ?? result.y ?? 0) + prepared.offsetY;
+    if (!pointInPlanMask(prepared.plan, centerX, centerY)) {
+      // Matched in the darkened non-processing area: not found, the
+      // same output shape as an ORB no-match.
+      const notFound: Record<string, Value> = {
+        score: 0, x: 0, y: 0, angle: 0, scale: 1,
+      };
+      if (type === 'feature-matching') {
+        notFound.matches = 0;
+        notFound.inliers = 0;
+      }
+      return notFound;
+    }
     const base: Record<string, Value> = {
       score: result.score ?? 0,
-      x: result.center?.x ?? result.x ?? 0,
-      y: result.center?.y ?? result.y ?? 0,
+      x: centerX,
+      y: centerY,
       angle: result.angleDeg ?? 0,
       scale: result.scale ?? 1,
     };

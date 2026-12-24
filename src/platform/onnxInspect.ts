@@ -1,7 +1,5 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
-import { roiBounds } from '../core/image';
-import { domainFromGroups, effectiveRegion } from '../core/domain';
-import { regionStats } from '../core/region';
+import { filterOnnxResult, planMaskInput } from '../core/mlkitMask';
 import {
   buildInputTensor,
   decodeClassification,
@@ -17,7 +15,8 @@ import { loadNativeModule } from './nativeAdapters';
 
 // ONNX inference (推測契約・判断待ち, 2026-12-19). Preprocessing is an
 // explicit model-contract resize, not a silent shrink of the inspection
-// image: the ROI bounding box is cropped and resized to the model input
+// image: the mask (ROI ∩ domain) bounding box is cropped, outside the
+// mask darkened, and resized to the model input
 // size by expo-image-manipulator (library), decoded at that small size,
 // and JS only touches the model-input-size pixels to build the NCHW
 // tensor. Post-processing is pure logic in src/core/onnx.ts.
@@ -85,43 +84,31 @@ export async function inspectWithOnnx(
   if (!frame.uri) {
     throw new Error('撮像画像URIがありません（ONNX推論には実画像ファイルが必要です）');
   }
-  const roi = unit.rois?.[0];
   const activeGroups = unit.preprocessGroups?.filter((g) => g.steps.some((s) => s.enabled !== false)) ?? [];
   const legacySteps = (unit.preprocess ?? []).some((s: any) => s.enabled !== false)
     ? (unit.preprocess ?? [])
     : [];
-  // Domain of the image the model sees: derived from the preprocess
-  // groups, intersected with the frame domain the engine computed from
-  // the same groups. An empty measurement region is a reasoned error,
-  // never a silent full-frame input.
-  const domain = domainFromGroups(
-    activeGroups.length ? activeGroups : legacySteps.length ? [{ steps: legacySteps }] : [],
-    frame.width,
-    frame.height,
-    frame.domain,
-  );
-  if (frame.width > 0 && frame.height > 0
-    && regionStats(effectiveRegion(roi, domain, frame.width, frame.height)).area === 0) {
-    throw new Error(`計測ROI「${roi?.name ?? ''}」とドメイン（前処理ROI）の交差が空です`);
-  }
-  const domainRestricted = !!domain
-    && regionStats(domain).area < frame.width * frame.height;
+  // Mask the model sees: measurement ROI ∩ domain (planMaskInput,
+  // shared with ML Kit / ORB / shape). An empty mask is a reasoned
+  // error, never a silent full-frame input. The crop is the mask's
+  // bounding rectangle (not the ROI's: a domain that cuts the ROI
+  // shrinks the crop), and outside the mask is darkened to 25% so
+  // non-rectangular ROI / domain pixels never enter the model at full
+  // brightness. Detection/segmentation results whose centre/centroid
+  // lies outside the mask are dropped after decoding.
+  const plan = planMaskInput(unit, frame);
   let inputUri = frame.uri;
-  if (activeGroups.length || legacySteps.length || domainRestricted) {
-    // Model input always goes through preprocessPreview, which darkens
-    // outside the domain (display conversion): raw pixels from the
-    // invalid region never enter the model, even when there are no
-    // preprocess steps left to apply but the frame domain restricts.
+  if (plan.needsProcessing) {
     inputUri = await preprocessPreview(
       frame.uri,
       activeGroups.length ? activeGroups : legacySteps,
       loadNativeModule('opencv'),
       { width: frame.width, height: frame.height },
-      { domain: frame.domain },
+      { domain: frame.domain, mask: plan.region },
     );
   }
 
-  const b = roiBounds(frame, roi);
+  const b = plan.bounds;
   const cropWidth = b.x1 - b.x0;
   const cropHeight = b.y1 - b.y0;
   if (!(cropWidth > 0) || !(cropHeight > 0)) {
@@ -197,16 +184,17 @@ export async function inspectWithOnnx(
     inputWidth: params.inputWidth,
     inputHeight: params.inputHeight,
   };
-  const result =
+  const decodedResult =
     type === 'onnx-detection'
       ? decodeDetection(outputs, params, geometry)
       : type === 'onnx-classification'
         ? decodeClassification(outputs, params)
         : decodeSegmentation(outputs, params, geometry);
+  const result = filterOnnxResult(type, decodedResult as unknown as Record<string, Value>, plan);
   logDebug('info', 'native', `onnx_inspect:${type}`, {
     contract: params.contract,
     ms: Date.now() - started,
     outputs: Object.entries(outputs).map(([name, t]) => `${name}=[${t.dims.join(',')}]`),
   });
-  return result as unknown as Record<string, Value>;
+  return result;
 }

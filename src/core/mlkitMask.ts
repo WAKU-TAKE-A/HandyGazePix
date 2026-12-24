@@ -1,5 +1,5 @@
-// ML Kit inspections (OCR / barcode / object / face / pose) see the
-// measurement ROI ∩ domain as a mask (2026-12-24 user decision): the
+// Masked inspections see the measurement ROI ∩ domain as a mask
+// (2026-12-24 user decision, all blocks audited): the
 // ROI base is a mask (run-length region); system ROI shapes in JSON are
 // just a compact way to specify it. Outside the mask is a non-processing
 // area. The image handed to ML Kit is cropped to the mask's bounding
@@ -7,16 +7,19 @@
 // and result coordinates are translated back to captured-image pixels.
 //
 // This module is the pure part: the input plan (bounds / restriction)
-// and the result translation + mask filtering. The native crop/darken
-// lives in platform/opencvInspect (prepareMlkitInput); no image-scale
-// array is processed in JS here.
+// and the result translation + mask filtering, shared by ML Kit, ONNX
+// and ORB / shape matching. The native crop/darken lives in
+// platform/opencvInspect (prepareMaskedInput); no image-scale array
+// is processed in JS here. Exact-mask inspections (gray / blob / NCC /
+// analog meter / ...) do not need the darken approximation: they
+// aggregate over mask pixels only in OpenCV.
 import type { FlowUnit, FrameRef, RunLengthRegion, Value } from './types';
 import { domainFromGroups, effectiveRegion, hasEnabledSteps } from './domain';
 import { regionContains, regionStats } from './region';
 
 export const MLKIT_TYPES = ['ocr', 'barcode', 'object-mlkit', 'pose-mlkit', 'face'];
 
-export interface MlkitInputPlan {
+export interface MaskInputPlan {
   /** Measurement ROI ∩ domain as a run-length mask (frame coordinates). */
   region: RunLengthRegion;
   /** Bounding rectangle of the mask, clipped to the frame. */
@@ -28,14 +31,18 @@ export interface MlkitInputPlan {
   /** True when the raw frame file must not be handed over as-is:
    * either the mask restricts, or preprocess steps apply. */
   needsProcessing: boolean;
+  /** Mask pixel count (area of ROI ∩ domain). */
+  area: number;
 }
+/** Back-compat alias (ML Kit was the first consumer). */
+export type MlkitInputPlan = MaskInputPlan;
 
-/** Plan the ML Kit input for one block execution. The engine runs the
+/** Plan the masked input for one block execution. The engine runs the
  * block once per measurement ROI with unit.rois = [roi], so multiple
  * ROIs naturally get separate inputs and separate outputs. No ROI (or a
  * full-frame ROI) with no domain restriction and no preprocess steps
  * needs no processing: the captured file goes to ML Kit unchanged. */
-export function planMlkitInput(unit: FlowUnit, frame: FrameRef): MlkitInputPlan {
+export function planMaskInput(unit: FlowUnit, frame: FrameRef): MaskInputPlan {
   const roi = unit.rois?.[0];
   const groups = unit.preprocessGroups ?? [];
   const activeGroups = groups.filter((g) => hasEnabledSteps(g.steps));
@@ -61,7 +68,7 @@ export function planMlkitInput(unit: FlowUnit, frame: FrameRef): MlkitInputPlan 
   };
   const restricted = stats.area < frame.width * frame.height;
   const hasPreprocess = activeGroups.length > 0 || legacySteps.length > 0;
-  return { region, bounds, restricted, hasPreprocess, needsProcessing: restricted || hasPreprocess };
+  return { region, bounds, restricted, hasPreprocess, needsProcessing: restricted || hasPreprocess, area: stats.area };
 }
 
 type Row = Record<string, unknown>;
@@ -72,7 +79,7 @@ const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)
 /** A rectangle result belongs to the mask when its center is inside it.
  * Rectangles ML Kit could not provide (width/height 0, e.g. a barcode
  * without a bounding box) cannot be located, so they are kept as-is. */
-function centerInMask(row: Row, region: RunLengthRegion): boolean {
+export function centerInMask(row: Row, region: RunLengthRegion): boolean {
   const w = num(row.width);
   const h = num(row.height);
   if (w <= 0 || h <= 0) return true;
@@ -136,6 +143,69 @@ export function localizeMlkitResult(
     out.count = faces.length;
   } else if (type === 'pose-mlkit') {
     out.landmarks = shiftRows(raw.landmarks, offsetX, offsetY) as unknown as Value;
+  }
+  return out;
+}
+
+/** Back-compat alias. */
+export const planMlkitInput = planMaskInput;
+
+/** Point (e.g. a matching centre) inside the plan mask. An
+ * unrestricted plan contains every point. */
+export function pointInPlanMask(plan: MaskInputPlan, x: number, y: number): boolean {
+  if (!plan.restricted) return true;
+  return regionContains(plan.region, Math.floor(x), Math.floor(y));
+}
+
+/** ONNX result mask filtering. Detection rows whose centre lies
+ * outside ROI ∩ domain are dropped (the darkened non-processing area
+ * must not produce detections) and count/best are rebuilt.
+ * Segmentation rows whose centroid lies outside are dropped and
+ * maskAreaRatio is rescaled from the crop rectangle to the mask area
+ * (the ratio's denominator is the measured region, not its bounding
+ * box); for the generic contract the segment score IS that ratio, so
+ * it is rescaled the same way when score === maskAreaRatio.
+ * Classification has no location: the mask applies to the input only. */
+export function filterOnnxResult(
+  type: string,
+  raw: Record<string, Value>,
+  plan: MaskInputPlan,
+): Record<string, Value> {
+  if (!plan.restricted) return raw;
+  const out: Record<string, Value> = { ...raw };
+  if (type === 'onnx-detection' && Array.isArray(raw.detections)) {
+    const detections = (raw.detections as unknown as Row[]).filter(
+      (row) => isRow(row) && centerInMask(row, plan.region),
+    );
+    out.detections = detections as unknown as Value;
+    out.count = detections.length;
+    out.bestScore = num(detections[0]?.score);
+    out.bestLabel = String(detections[0]?.label ?? '');
+  } else if (type === 'onnx-segmentation' && Array.isArray(raw.segments)) {
+    const cropArea = Math.max(
+      1,
+      (plan.bounds.x1 - plan.bounds.x0) * (plan.bounds.y1 - plan.bounds.y0),
+    );
+    const scale = plan.area > 0 ? cropArea / plan.area : 1;
+    const segments = (raw.segments as unknown as Row[])
+      .filter(
+        (row) =>
+          isRow(row) &&
+          regionContains(plan.region, Math.floor(num(row.centroidX)), Math.floor(num(row.centroidY))),
+      )
+      .map((row) => {
+        const ratio = Math.min(1, num(row.maskAreaRatio) * scale);
+        const next: Row = { ...row, maskAreaRatio: ratio };
+        if (num(row.score) === num(row.maskAreaRatio)) next.score = ratio;
+        return next;
+      });
+    out.segments = segments as unknown as Value;
+    out.count = segments.length;
+    out.bestLabel = String(segments[0]?.label ?? '');
+    out.bestScore = num(segments[0]?.score);
+    out.maskAreaRatio = num(segments[0]?.maskAreaRatio);
+    out.centroidX = num(segments[0]?.centroidX);
+    out.centroidY = num(segments[0]?.centroidY);
   }
   return out;
 }
