@@ -198,7 +198,11 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'preprocessGroups', 'params', 'cases', 'body']);
       if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名「${String(unit.name)}」は半角英数・日本語・アンダースコアのみ使えます`);
       else if (RESERVED_UNIT_NAMES.has(unit.name)) c.error(`${p}.name`, `ユニット名「${unit.name}」は式の予約語のため使えません（true / false / OK / NG / and / or）`);
-      const def = findUnitType(unit.kind, unit.inspectionType);
+      const legacyAreaColor = unit.kind === 'inspection' && unit.inspectionType === 'area-color';
+      if (legacyAreaColor) {
+        c.warn(`${p}.inspectionType`, 'エリア＋色（area-color）は廃止されました。濃淡検査（gray）へ自動変換されます', 'legacy-inspection-type');
+      }
+      const def = findUnitType(unit.kind, legacyAreaColor ? 'gray' : unit.inspectionType);
       if (!def) {
         c.error(p, unit.kind === 'inspection'
           ? `未知のinspectionTypeです: ${String(unit.inspectionType)}`

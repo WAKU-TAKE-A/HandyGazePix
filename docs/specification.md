@@ -187,17 +187,7 @@ params.jobNameで呼出先ジョブ名を指定する（旧jobIdも読む）。�
 
 実装状態: native
 
-| キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
-|---|---|---|---|---|---|
-| monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
-
-出力: mean（平均濃淡）、min（最小濃淡）、max（最大濃淡）、count（画素数、px）、meanR（平均R）、meanG（平均G）、meanB（平均B）
-
-### エリア＋色（area-color）
-
-実装状態: native
-
-濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。
+3チャンネル入力は内部で1ch変換して測定し、meanR/meanG/meanBは色平均。1チャンネル入力（グレースケール化・2値化後）はそのまま測定し、meanR/meanG/meanBはmeanと同値。旧エリア＋色（area-color）は2026-12-24に廃止され、読み込み・インポート時に濃淡検査へ自動変換される（変換は警告として表示）。
 
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|

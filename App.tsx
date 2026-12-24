@@ -3,7 +3,7 @@ import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet
 import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
-import { createRunnableJob, defaultJob, defaultSystem, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, uid } from './src/core/defaults';
+import { createRunnableJob, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, uid } from './src/core/defaults';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -31,7 +31,6 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'撮像',make:()=>({id:uid('unit'),name:'撮像',kind:'capture',captureUnitName:''})},
   {label:'前処理',make:()=>({id:uid('unit'),name:'前処理',kind:'preprocess',preprocessRefName:''})},
   {label:'濃淡検査',make:()=>({id:uid('unit'),name:'濃淡検査',kind:'inspection',inspectionType:'gray',params:{},judgement:[{output:'mean',min:20,max:240}]})},
-  {label:'エリア＋色',make:()=>({id:uid('unit'),name:'エリア色検査',kind:'inspection',inspectionType:'area-color',params:{}})},
   {label:'エリア抽出',make:()=>({id:uid('unit'),name:'エリア抽出',kind:'inspection',inspectionType:'area',params:{threshold:128},judgement:[{output:'area',min:1}]})},
   {label:'ブロブ',make:()=>({id:uid('unit'),name:'ブロブ検査',kind:'inspection',inspectionType:'blob',params:{threshold:128},judgement:[{output:'count',min:1}]})},
   {label:'プロファイル',make:()=>({id:uid('unit'),name:'プロファイル検査',kind:'inspection',inspectionType:'profile',params:{direction:'x'}})},
@@ -70,7 +69,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.4';
+const JS_BUILD='2026-12-23.5';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -248,18 +247,19 @@ function AppInner(){
               const raw=JSON.parse(event.body||'{}');
               const bytes=new TextEncoder().encode(JSON.stringify(raw));
               const pkg=importPackage(bytes);
-              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;
+              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;const areaColorConverted:{jobName:string;unitName:string}[]=[];
               if(pkg.kind==='job'){
                 importedJob=reassignIds(pkg.payload) as Job;
                 importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
                 let migrated=migrateInlinePreprocess(cur.system,[...cur.jobs,importedJob]);
                 migrated=migrateInlineRois(migrated.system,migrated.jobs);
                 migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
                 pkg.payload=importedJob;
               }else if(pkg.kind==='system'){
                 const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
-                candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}pkg.payload=candidateSystem;
               }else if(pkg.kind==='units'){
                 if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
                 const targetJob=cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
@@ -269,11 +269,13 @@ function AppInner(){
                 let migrated=migrateInlinePreprocess(cur.system,cur.jobs.map(j=>j.id===targetJob.id?mergedJob:j));
                 migrated=migrateInlineRois(migrated.system,migrated.jobs);
                 migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;
                 importedJob=migrated.jobs.find(j=>j.id===targetJob.id);
                 pkg.payload=importedJob?.units.slice(targetJob.units.length)??appended;
               }
               const val=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+              areaColorConverted.forEach(c=>val.warnings.push({level:'warning',path:'import',code:'legacy-inspection-type',message:`ジョブ「${c.jobName}」のブロック「${c.unitName}」: エリア＋色（area-color）を濃淡検査（gray）へ変換しました`}));
               if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});val.errors.push(...merged.errors);val.warnings.push(...merged.warnings);val.needsReassign.push(...merged.needsReassign)}
               if(val.errors.length){
                 reply(400,{ok:false,errors:val.errors});
@@ -434,18 +436,19 @@ function AppInner(){
       // Legacy forms (unit.rois / inline preprocess steps, gROI names, mean steps)
       // migrate to system definitions + name references before validation;
       // the candidate is only committed if the import goes ahead.
-      let candidateSystem=system;let candidateJobs=jobs;let importedJob:Job|undefined;
+      let candidateSystem=system;let candidateJobs=jobs;let importedJob:Job|undefined;const areaColorConverted:{jobName:string;unitName:string}[]=[];
       if(pkg.kind==='job'){
         importedJob=reassignIds(pkg.payload) as Job;
         importedJob.name=uniqueJobName(importedJob.name,jobs.map(j=>j.name));
         let migrated=migrateInlinePreprocess(system,[...jobs,importedJob]);
         migrated=migrateInlineRois(migrated.system,migrated.jobs);
         migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
         pkg.payload=importedJob;
       }else if(pkg.kind==='system'){
         const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,jobs);return[m.system,m.jobs] as const})());
-        candidateSystem=migrated.system;candidateJobs=migrated.jobs;pkg.payload=candidateSystem;
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}pkg.payload=candidateSystem;
       }else if(pkg.kind==='units'){
         if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
         const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
@@ -453,10 +456,12 @@ function AppInner(){
         let migrated=migrateInlinePreprocess(system,jobs.map(j=>j.id===job.id?mergedJob:j));
         migrated=migrateInlineRois(migrated.system,migrated.jobs);
         migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs.find(j=>j.id===job.id);
         pkg.payload=importedJob?.units.slice(job.units.length)??appended;
       }
       const result=validatePackage(pkg,{system:candidateSystem,jobs:candidateJobs});
+      areaColorConverted.forEach(c=>result.warnings.push({level:'warning',path:'import',code:'legacy-inspection-type',message:`ジョブ「${c.jobName}」のブロック「${c.unitName}」: エリア＋色（area-color）を濃淡検査（gray）へ変換しました`}));
       if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});result.errors.push(...merged.errors);result.warnings.push(...merged.warnings);result.needsReassign.push(...merged.needsReassign)}
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}

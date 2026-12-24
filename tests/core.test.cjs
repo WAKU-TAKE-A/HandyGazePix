@@ -1223,7 +1223,7 @@ test('domain: 1ch input rejects color-dependent steps with reason',()=>{
   assert.throws(()=>applyGroups(im,[{steps:gray},{steps:[step('color-extract',{hue:0})],rois:[rectRoi('P',0,0,1,1)]}]),/カラー画像が必要です/);
 });
 
-test('domain: engine empty intersection and area-color are reasoned NG',async()=>{
+test('domain: engine empty intersection is reasoned NG; gray accepts 3ch and 1ch',async()=>{
   const mkEngine=(inspectionType,preSteps,preRoi,measRoi)=>{
     const system=defSys();
     system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:preSteps}];
@@ -1261,40 +1261,72 @@ test('domain: engine empty intersection and area-color are reasoned NG',async()=
     assert.equal(ins.outputs.max,100);
     assert.equal(ins.outputs.meanR,50);
   }
-  // area-color after grayscale: reasoned NG on the engine path
+  // gray after grayscale (1ch input): measured as-is, meanR/G/B = mean
   {
-    const {job,engine}=mkEngine('area-color',[step('grayscale',{method:'mean'})],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
-    const r=await engine.run(job.id,true);
-    const ins=r.units.find(u=>u.unitName==='検査001');
-    assert.equal(ins.judgement,'NG');
-    assert.match(ins.error,/エリア＋色検査（area-color）にはカラー画像が必要です（グレースケール入力）/);
-  }
-  // area-color on color input still works
-  {
-    const {job,engine}=mkEngine('area-color',[step('invert')],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
+    const {job,engine}=mkEngine('gray',[step('grayscale',{method:'mean'})],rectRoi('全体',0,0,4,1),rectRoi('全体2',0,0,4,1));
     const r=await engine.run(job.id,true);
     const ins=r.units.find(u=>u.unitName==='検査001');
     assert.equal(ins.judgement,'OK',ins.error);
     assert.equal(ins.outputs.count,4);
+    assert.equal(ins.outputs.mean,138.75); // (0+100+200+255)/4
+    assert.equal(ins.outputs.meanR,ins.outputs.mean);
+    assert.equal(ins.outputs.meanG,ins.outputs.mean);
+    assert.equal(ins.outputs.meanB,ins.outputs.mean);
   }
-  // the inspection block's own legacy preprocess grayscale also counts
+  // gray on 3ch color input: meanR/G/B are the colour means
   {
     const system=defSys();
-    system.rois=[rectRoi('全体',0,0,4,1)];
-    const job={id:'j',name:'旧形式ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'検査001.ok',variables:[],units:[
+    system.rois=[rectRoi('全体',0,0,2,1)];
+    const job={id:'j',name:'カラージョブ',version:1,imageSave:'NG',finalJudgementExpression:'検査001.ok',variables:[],units:[
       {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
-      {id:'i',name:'検査001',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['全体'],
-       preprocess:[step('grayscale',{method:'mean'})],params:{},judgement:[]},
+      {id:'i',name:'検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['全体'],params:{},judgement:[{output:'meanR',min:100}]},
     ]};
+    const raster={width:2,height:1,data:new Uint8ClampedArray([255,0,0,255, 0,0,255,255])};
     const engine=new ExecutionEngine(system,[job],{
-      capture:async()=>({id:'f',sourceId:'src',width:4,height:1,timestamp:new Date().toISOString(),orientation:0,mirrored:false,
-        raster:grayRaster([[0,100,200,255]])}),
+      capture:async()=>({id:'f',sourceId:'src',width:2,height:1,timestamp:new Date().toISOString(),orientation:0,mirrored:false,raster}),
     });
     const r=await engine.run(job.id,true);
     const ins=r.units.find(u=>u.unitName==='検査001');
-    assert.equal(ins.judgement,'NG');
-    assert.match(ins.error,/カラー画像が必要です/);
+    assert.equal(ins.judgement,'OK',ins.error);
+    assert.equal(ins.outputs.meanR,127.5);
+    assert.equal(ins.outputs.meanG,0);
+    assert.equal(ins.outputs.meanB,127.5);
+    assert.equal(ins.outputs.mean,85); // per-pixel channel mean: (85+85)/2
   }
+});
+
+test('area-color removed: legacy jobs migrate to gray with a visible record',()=>{
+  const {migrateAreaColorToGray,migrateLegacyNames}=require('../.test-build/defaults.js');
+  const {INSPECTION_TYPES}=require('../.test-build/unitCatalog.js');
+  assert.ok(!INSPECTION_TYPES.some(t=>t.inspectionType==='area-color'));
+  const system=defSys();
+  const job={id:'j',name:'旧ジョブ',version:1,imageSave:'NG',finalJudgementExpression:'色検査001.ok',variables:[],units:[
+    {id:'c',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'i',name:'色検査001',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['ROI002'],params:{},judgement:[{output:'meanR',min:200}]},
+    {id:'sw',name:'分岐001',kind:'switch',params:{},cases:[{condition:'色検査001.ok',units:[
+      {id:'i2',name:'色検査002',kind:'inspection',inspectionType:'area-color',captureBlockName:'撮像001',roiRefs:['ROI002'],params:{},judgement:[]},
+    ]}]},
+  ]};
+  // validator: warning, not error; judgement outputs checked against gray
+  const vr=validateJob(job,{system,jobs:[job]});
+  assert.deepEqual(vr.errors,[]);
+  assert.ok(vr.warnings.some(w=>w.code==='legacy-inspection-type'&&/gray/.test(w.message)));
+  const vp=validatePackage(makePackage('job',job),{system,jobs:[]});
+  assert.deepEqual(vp.errors,[]);
+  assert.ok(vp.warnings.some(w=>w.code==='legacy-inspection-type'));
+  // migration converts (nested included), reports, does not mutate input
+  const m=migrateAreaColorToGray(system,[job]);
+  assert.deepEqual(m.converted,[{jobName:'旧ジョブ',unitName:'色検査001'},{jobName:'旧ジョブ',unitName:'色検査002'}]);
+  assert.equal(m.jobs[0].units[1].inspectionType,'gray');
+  assert.equal(m.jobs[0].units[2].cases[0].units[0].inspectionType,'gray');
+  assert.equal(job.units[1].inspectionType,'area-color');
+  // idempotent; load-path migration converts too; export writes gray
+  assert.deepEqual(migrateAreaColorToGray(m.system,m.jobs).converted,[]);
+  const loaded=migrateLegacyNames(system,[job]);
+  assert.ok(!JSON.stringify(loaded.jobs).includes('area-color'));
+  const exported=JSON.parse(new TextDecoder().decode(exportPackage(makePackage('job',m.jobs[0]))));
+  assert.equal(exported.payload.units[1].inspectionType,'gray');
+  assert.ok(!JSON.stringify(exported).includes('area-color'));
 });
 
 test('domain: median ksize>5 grayscales in both paths; overlapping ROIs use group-input snapshot',()=>{

@@ -1,7 +1,7 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
 import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, geometrySim, measureBasic, profile } from './image';
-import { assertColorInput, channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
+import { channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
@@ -357,10 +357,6 @@ export class ExecutionEngine{
   // runs in the context for downstream roiBlockName blocks.
   const produced:RunLengthRegion[]=[];
   const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(rawUnit.captureBlockName!)??[]),...(rawUnit.preprocess?.length?[{steps:rawUnit.preprocess}]:[])];
-  // Area+color on a 1-channel image (grayscale/binarized upstream) is
-  // a reasoned NG on both paths; judged here before dispatch (the
-  // native path judges the same way, double-checking is fine).
-  if(rawUnit.inspectionType==='area-color')assertColorInput(channelsFromGroups(groups,frame.channels??3),'エリア＋色検査（area-color）');
   for(const roi of list){
     // Measurement sees domain ∩ measurement ROI only. An empty
     // intersection is a reasoned NG, never silently widened.
@@ -422,7 +418,7 @@ export class ExecutionEngine{
   }
   const raster:RasterImage={...processed,domain,channels:channelsFromGroups(groups,base.channels??3)};
   const type=unit.inspectionType??'gray';
-  if(type==='gray'||type==='area-color')return measureBasic(raster,roi) as unknown as Record<string,Value>;
+  if(type==='gray')return measureBasic(raster,roi) as unknown as Record<string,Value>;
   if(type==='blob'||type==='area'){
     const opts={threshold:Number(unit.params?.threshold??128),invert:unit.params?.invert!==false,minArea:Math.max(1,Number(unit.params?.minArea??(type==='blob'?3:1))),maxArea:Math.max(0,Number(unit.params?.maxArea??0)),connectivity:(String(unit.params?.connectivity??'8')==='4'?4:8) as 4|8};
     const back=(region:RunLengthRegion)=>(offsetX||offsetY)?regionTranslate(region,offsetX,offsetY,frame.width,frame.height):region;

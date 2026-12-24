@@ -658,7 +658,7 @@ export async function inspectWithOpenCV(
   mod: any,
 ): Promise<Record<string, Value> | null> {
   const type = unit.inspectionType ?? '';
-  if (!['gray', 'area-color', 'area', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
+  if (!['gray', 'area', 'blob', 'profile', 'matching-ncc', 'analog-meter', 'geometry'].includes(type)) return null;
   if (!frame.uri) return null;
   if ((unit.preprocess ?? []).some((s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type))) return null;
   const cv = mod?.OpenCV;
@@ -734,8 +734,7 @@ export async function inspectWithOpenCV(
   const grayMat = channels === 1 ? mat : monoConvert(cv, mat, 'gray');
 
   let result: Record<string, Value>;
-  if (type === 'gray' || type === 'area-color') {
-    if (type === 'area-color') assertColorInput(channels, 'エリア＋色検査（area-color）');
+  if (type === 'gray') {
     const meanGray = cv.toJSValue(mask ? cv.invoke('mean', grayMat, mask) : cv.invoke('mean', grayMat));
     const minMax = mask ? cv.invoke('minMaxLoc', grayMat, mask) : cv.invoke('minMaxLoc', grayMat);
     const count = mask ? countMask(cv, mask) : width * height;

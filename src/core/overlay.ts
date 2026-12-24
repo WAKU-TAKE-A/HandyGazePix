@@ -159,7 +159,7 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
   for (const roi of roiList) {
     if (roi) {
       const mean = num(pick(roi, 'mean'));
-      roiFrame(roi, (type === 'gray' || type === 'area-color') && mean !== null
+      roiFrame(roi, type === 'gray' && mean !== null
         ? `${roi.name} mean=${fmt(mean)}` : roi.name);
     }
     switch (type) {
@@ -263,7 +263,7 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
         break;
       }
       default:
-        // gray / area-color: the ROI frame above is the drawing.
+        // gray: the ROI frame above is the drawing.
         break;
     }
   }

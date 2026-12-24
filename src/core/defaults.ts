@@ -114,6 +114,29 @@ export function migrateMeanFilterSteps(system:SystemDef,jobs:Job[]):{system:Syst
   };
 }
 
+/** Area+color inspection (area-color) -> gray inspection. The two
+ * returned identical measurements (mean/min/max/count/meanR/meanG/
+ * meanB); area-color was removed 2026-12-24 and gray unified, accepting
+ * both 3-channel input (meanR/G/B are colour means) and 1-channel
+ * input (meanR/G/B equal mean). Existing jobs migrate on load/import;
+ * converted blocks are reported so the change is visible, never silent.
+ * Recursive: switch cases and repeat bodies included. Inputs are not
+ * mutated, so import can prepare a candidate and cancel. */
+export function migrateAreaColorToGray(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[];converted:{jobName:string;unitName:string}[]}{
+  const converted:{jobName:string;unitName:string}[]=[];
+  const walk=(units:any[],jobName:string):any[]=>units.map(u0=>{
+    const u:any={...u0};
+    if(u.body)u.body=walk(u.body,jobName);
+    if(u.cases)u.cases=u.cases.map((c:any)=>({...c,units:walk(c.units??[],jobName)}));
+    if(u.kind==='inspection'&&u.inspectionType==='area-color'){
+      u.inspectionType='gray';
+      converted.push({jobName,unitName:u.name});
+    }
+    return u;
+  });
+  return{system,jobs:jobs.map(job=>({...job,units:walk(job.units as any[],job.name)})),converted};
+}
+
 /** Inline job ROIs (unit.rois) -> system ROIs referenced by roiRefs, and
  * legacy auto names gROI001 -> ROI001. Recursive: switch cases and repeat
  * bodies included, so no ROI stays hidden inside a block (editing lives
@@ -207,6 +230,7 @@ export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDe
   ({system,jobs}=migrateInlinePreprocess(system,jobs));
   ({system,jobs}=migrateInlineRois(system,jobs));
   ({system,jobs}=migrateMeanFilterSteps(system,jobs));
+  ({system,jobs}=migrateAreaColorToGray(system,jobs));
   const renames=new Map<string,string>();
   const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
   const condTaken=new Set(system.captureUnits.filter(c=>/^撮像条件\d{3}$/.test(c.name)).map(c=>c.name));

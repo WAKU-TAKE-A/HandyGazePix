@@ -79,18 +79,13 @@ const onnxCommonParams = (
 export const INSPECTION_TYPES: UnitTypeDef[] = [
   {
     kind: 'inspection', inspectionType: 'gray', label: '濃淡検査', implemented: 'native',
-    params: [],
-    outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
-  },
-  {
-    kind: 'inspection', inspectionType: 'area-color', label: 'エリア＋色', implemented: 'native',
-    note: '濃淡検査と同じ測定値を返す。色判定はjudgementのmeanR/meanG/meanB上下限で行う。',
+    note: '3チャンネル入力は内部で1ch変換して測定し、meanR/meanG/meanBは色平均。1チャンネル入力（グレースケール化・2値化後）はそのまま測定し、meanR/meanG/meanBはmeanと同値。色判定はjudgementのmeanR/meanG/meanB上下限で行う。旧エリア＋色（area-color）は濃淡検査へ自動変換される。',
     params: [],
     outputs: [out('mean', '平均濃淡'), out('min', '最小濃淡'), out('max', '最大濃淡'), out('count', '画素数', 'integer', 'px'), out('meanR', '平均R'), out('meanG', '平均G'), out('meanB', '平均B')],
   },
   {
     kind: 'inspection', inspectionType: 'area', label: 'エリア抽出', implemented: 'native',
-    note: 'しきい値で抽出した領域全体を、離れていても1つのregion（union状態、RetRoi[0]）として出力し、面積も出す。regionはランレングスでファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。minArea未満の成分はunion前に除く。抽出なしでも面積0のregionを1つ出す。エリア＋色（area-color）は抽出ではなく濃淡・色の平均測定で別物。',
+    note: 'しきい値で抽出した領域全体を、離れていても1つのregion（union状態、RetRoi[0]）として出力し、面積も出す。regionはランレングスでファイル保存され、出力JSONにはファイル参照と要約数値だけが入る。後段ブロックはROI出力ブロック選択（roiBlockName）でこのregionを入力ROIとして使える。minArea未満の成分はunion前に除く。抽出なしでも面積0のregionを1つ出す。濃淡・色の平均測定は濃淡検査（gray）で行う。',
     params: [
       int('threshold', '2値化しきい値', { min: 0, max: 255, default: 128 }),
       bool('invert', '暗部抽出', { default: true, description: 'true: しきい値以下を抽出、false: しきい値超を抽出' }),
