@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { coalesceRuns, formatOutputsSummary } from '../core/overlay';
+import { profileGraphsFromOutputs, type ProfileGraph } from '../core/profile';
 import type { OverlayItem, RunResult, UnitResult } from '../core/types';
 import { AppButton } from './AppButton';
 
@@ -179,6 +180,99 @@ export function OverlayCanvas({
   );
 }
 
+
+/** Profile graph for a profile block row: value (0-255) against pos,
+ * edge position as a vertical marker, peak/valley dots. Drawn with
+ * absolutely positioned Views like the overlay (no react-native-svg,
+ * no new native dependency). The series is decimated in
+ * core/profile.ts (min/max per bucket), so thousands of points stay
+ * a few hundred segment views; stored data keeps every point. */
+function ProfileGraphView({ graph }: { graph: ProfileGraph }) {
+  const [width, setWidth] = useState(0);
+  const height = 110;
+  const padL = 30;
+  const padR = 8;
+  const padT = 14;
+  const padB = 16;
+  const plotW = Math.max(1, width - padL - padR);
+  const plotH = height - padT - padB;
+  const xOf = (pos: number) => padL + (graph.posMax > graph.posMin
+    ? ((pos - graph.posMin) / (graph.posMax - graph.posMin)) * plotW
+    : plotW / 2);
+  const yOf = (value: number) => padT + (1 - Math.max(0, Math.min(255, value)) / 255) * plotH;
+  const segments = useMemo(() => {
+    if (!width) return null;
+    const out: React.ReactNode[] = [];
+    const pts = graph.series;
+    for (let i = 1; i < pts.length; i++) {
+      const x1 = xOf(pts[i - 1].pos);
+      const y1 = yOf(pts[i - 1].value);
+      const x2 = xOf(pts[i].pos);
+      const y2 = yOf(pts[i].value);
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      const angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+      out.push(
+        <View key={i} pointerEvents="none" style={{
+          position: 'absolute', left: x1, top: y1 - 1,
+          width: Math.max(1, len), height: 2,
+          backgroundColor: '#1976d2',
+          transform: [{ rotate: `${angle}deg` }],
+          transformOrigin: '0% 50%',
+        }} />,
+      );
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph, width]);
+  const dot = (pt: { pos: number; value: number } | null, color: string, key: string) => (
+    pt && width ? (
+      <View key={key} pointerEvents="none" style={{
+        position: 'absolute', left: xOf(pt.pos) - 4, top: yOf(pt.value) - 4,
+        width: 8, height: 8, borderRadius: 4,
+        backgroundColor: color, borderWidth: 1, borderColor: '#fff',
+      }} />
+    ) : null
+  );
+  return (
+    <View
+      style={{ height, backgroundColor: '#fafcfe', borderWidth: 1, borderColor: '#cfd8dc', borderRadius: 8 }}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+    >
+      <Text style={{ position: 'absolute', left: 2, top: padT - 7, fontSize: 10, color: '#666' }}>255</Text>
+      <Text style={{ position: 'absolute', left: 8, top: padT + plotH - 7, fontSize: 10, color: '#666' }}>0</Text>
+      <Text style={{ position: 'absolute', left: padL, top: height - 14, fontSize: 10, color: '#666' }}>
+        {graph.posMin}
+      </Text>
+      <Text style={{ position: 'absolute', right: padR, top: height - 14, fontSize: 10, color: '#666' }}>
+        {graph.posMax}
+      </Text>
+      <Text style={{ position: 'absolute', left: padL, top: 1, fontSize: 10, color: '#666' }}>
+        {graph.label ? `${graph.label} ` : ''}プロファイル（{graph.pointCount}点）
+        {graph.peak ? ` ピーク${Math.round(graph.peak.value)}@${graph.peak.pos}` : ''}
+        {graph.valley ? ` 谷${Math.round(graph.valley.value)}@${graph.valley.pos}` : ''}
+      </Text>
+      {width > 0 && graph.edgeFraction !== null && (
+        <>
+          <View pointerEvents="none" style={{
+            position: 'absolute', left: padL + graph.edgeFraction * plotW - 1, top: padT,
+            width: 2, height: plotH, backgroundColor: '#c62828',
+          }} />
+          <Text style={{
+            position: 'absolute',
+            left: Math.max(padL, Math.min(width - 70, padL + graph.edgeFraction * plotW + 3)),
+            top: padT, fontSize: 10, color: '#c62828', fontWeight: '700',
+          }}>
+            edge={graph.edgePosition}
+          </Text>
+        </>
+      )}
+      {segments}
+      {dot(graph.peak, '#ef6c00', 'peak')}
+      {dot(graph.valley, '#6a1b9a', 'valley')}
+    </View>
+  );
+}
+
 function judgementColor(j: string): string {
   return j === 'OK' ? '#2e7d32' : j === 'BUSY' ? '#ef6c00' : '#c62828';
 }
@@ -279,6 +373,9 @@ export function ResultView({
             {u.error ? <Text style={{ color: '#c62828' }}>エラー: {u.error}</Text> : null}
             {lines.map((line, li) => (
               <Text key={li} style={{ color: '#333' }}>{line}</Text>
+            ))}
+            {profileGraphsFromOutputs(u.outputs as Record<string, unknown>).map((g, gi) => (
+              <ProfileGraphView key={`profile-${gi}`} graph={g} />
             ))}
             {u.overlayTruncated ? (
               <Text style={{ color: '#ef6c00' }}>

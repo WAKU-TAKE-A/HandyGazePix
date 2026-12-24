@@ -20,6 +20,8 @@ export interface UnitSettingsEditorProps {
   captureConditionNames?: string[];
   imageBlockNames?: string[];
   roiNames?: string[];
+  /** System ROI name -> shape, so shape-dependent params can hide. */
+  roiShapes?: Record<string, string>;
   onPreviewPreprocess?: (unit: FlowUnit) => void;
   /** Earlier block names in the job, for AND/OR target selection. */
   blockNames?: string[];
@@ -45,7 +47,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi }: UnitSettingsEditorProps) {
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition'>(null);
   const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
   const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'output'; title: string; items: SelectionItem[]; current?: string }>(null);
@@ -89,6 +91,21 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
   };
 
   const renderParam = (paramDef: ParamDef) => {
+    // Profile direction only applies to a horizontal rect ROI. When
+    // every selected ROI is known to be another shape (rotated-rect /
+    // line / polyline), hide the control instead of offering a choice
+    // that would be ignored; unknown or mixed selections keep it.
+    if (unit.inspectionType === 'profile' && paramDef.key === 'direction') {
+      const shapes = (unit.roiRefs ?? []).map((name) => roiShapes[name]).filter(Boolean);
+      if (shapes.length > 0 && !shapes.includes('rect')) {
+        return (
+          <View key={paramDef.key} style={styles.field}>
+            <Text style={styles.label}>{paramDef.label}（{paramDef.key}）</Text>
+            <Text style={styles.meta}>方向選択は水平矩形のROIでのみ有効です。回転矩形は常に幅方向（angle方向）、直線・フリーラインは線に沿ってサンプリングします。</Text>
+          </View>
+        );
+      }
+    }
     const value = params[paramDef.key];
     const meta = [
       paramDef.unit ? `単位: ${paramDef.unit}` : null,

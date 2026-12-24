@@ -11,6 +11,7 @@
 // bounding rects up to maxBlobs, and total items cap at maxItems.
 // Whatever was dropped is counted in `truncated`, never silently.
 import { regionStats } from './region';
+import { profileEdgeSegment } from './profile';
 import type { FlowUnit, Judgement, OverlayItem, Roi, RunLengthRegion, Value } from './types';
 
 export interface OverlayLimits {
@@ -97,8 +98,11 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
   const roiFrame = (roi: Roi, label?: string) => {
     if (roi.shape === 'circle' || roi.shape === 'annulus') {
       push({ kind: 'circle', x: roi.x + roi.width / 2, y: roi.y + roi.height / 2, radius: Math.min(roi.width, roi.height) / 2, label: label ?? roi.name, color: COLOR_ROI });
-    } else if (roi.shape === 'line' && roi.points && roi.points.length >= 2) {
-      push({ kind: 'line', x1: roi.points[0].x, y1: roi.points[0].y, x2: roi.points[1].x, y2: roi.points[1].y, label: label ?? roi.name, color: COLOR_ROI });
+    } else if ((roi.shape === 'line' || roi.shape === 'polyline') && roi.points && roi.points.length >= 2) {
+      // Open line: one segment per point pair, label on the first.
+      for (let i = 1; i < roi.points.length; i++) {
+        push({ kind: 'line', x1: roi.points[i - 1].x, y1: roi.points[i - 1].y, x2: roi.points[i].x, y2: roi.points[i].y, label: i === 1 ? (label ?? roi.name) : undefined, color: COLOR_ROI });
+      }
     } else if (roi.shape === 'region' && roi.region) {
       const st = regionStats(roi.region);
       push(regionItem(roi.region, limits, label ?? roi.name, COLOR_ROI, st));
@@ -220,10 +224,10 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
       case 'profile': {
         const edge = num(pick(roi, 'edgePosition'));
         if (edge !== null && roi) {
-          const vertical = String(unit.params?.direction ?? 'x') !== 'y';
-          push(vertical
-            ? { kind: 'line', x1: roi.x + edge, y1: roi.y, x2: roi.x + edge, y2: roi.y + roi.height, label: `edge=${fmt(edge)}`, color: main }
-            : { kind: 'line', x1: roi.x, y1: roi.y + edge, x2: roi.x + roi.width, y2: roi.y + edge, label: `edge=${fmt(edge)}`, color: main });
+          // edgePosition is a local coordinate (rectangle axis or
+          // distance along the line); convert back to image space.
+          const seg = profileEdgeSegment(roi, unit.params?.direction === 'y' ? 'y' : 'x', edge);
+          if (seg) push({ kind: 'line', ...seg, label: `edge=${fmt(edge)}`, color: main });
         }
         break;
       }

@@ -122,7 +122,8 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'profile', label: 'プロファイル', implemented: 'native',
-    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x' }), int('smoothingWidth', '平滑化幅', { min: 1, max: 101, default: 1, unit: 'px', description: '1で平滑化なし。移動平均の窓幅' })],
+    note: 'ROIは水平矩形・回転矩形・直線・フリーラインのみ（投影軸が定義できる形状）。方向選択（direction）があるのは水平矩形だけ（x=幅方向、y=高さ方向）。回転矩形は方向選択なしで、投影軸はangle方向＝矩形の幅方向のみ（高さ方向が欲しければangleを90度回す）。posとedgePositionは矩形左上原点のローカル座標。直線・フリーラインは線に沿ってサンプリングし、posは始点からの累積距離。directionは水平矩形以外では無視される。円・円環・多角形・フリーハンド（閉領域）・region・マスク外側は理由付きエラー。',
+    params: [en('direction', '投影方向', ['x', 'y'], { default: 'x', description: '水平矩形のみ有効。x=幅方向、y=高さ方向。回転矩形・直線・フリーラインでは無視される（回転矩形は常に幅方向＝angle方向、線は線に沿う）' }), int('smoothingWidth', '平滑化幅', { min: 1, max: 101, default: 1, unit: 'px', description: '1で平滑化なし。移動平均の窓幅' })],
     outputs: [out('edgePosition', 'エッジ位置', 'number', 'px'), out('edgeWidth', 'エッジ幅', 'number', 'px'), out('peak', 'ピーク値'), out('valley', '谷値'), out('mean', '平均'), out('min', '最小'), out('max', '最大'), out('profile', 'プロファイル点列', 'array')],
   },
   {

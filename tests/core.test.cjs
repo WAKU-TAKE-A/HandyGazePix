@@ -1439,3 +1439,142 @@ test('overlay: coalesceRuns merges rows and respects budget; old log without ove
   assert.deepEqual(withScalarSummaries({labels:['A',''],values:['x']}),
     {labels:['A',''],values:['x'],labelsText:'A',valuesText:'x'});
 });
+
+// ---------------------------------------------------------------------
+// Profile ROI shapes (2026-12-24): rect / rotated-rect / line /
+// polyline only. Direction choice exists for rect only; rotated-rect
+// always projects along its width axis (angle direction); line and
+// polyline sample along the line. Other shapes are reasoned errors.
+const {roiToRegion:roiToRegionFn,regionStats:regionStatsFn}=require('../.test-build/region.js');
+const stepImage=(w,h,fn)=>{const rows=[];for(let y=0;y<h;y++){const row=[];for(let x=0;x<w;x++)row.push(fn(x,y)?255:0);rows.push(row)}return grayRaster(rows)};
+
+test('profile: rotated-rect projects along width axis, local coordinates',()=>{
+  // Edge perpendicular to the 45-degree width axis through the centre.
+  const im=stepImage(100,100,(x,y)=>x+y>=100);
+  const roi={id:'r',name:'回転矩形',shape:'rotated-rect',x:20,y:40,width:60,height:20,angle:45,maskMode:'inside'};
+  const p=profileFn(im,roi,'x');
+  assert.ok(Math.abs(p.edgePosition-30)<=2,`edgePosition=${p.edgePosition}`);
+  assert.equal(p.points[0].pos,0);
+  assert.ok(p.points[p.points.length-1].pos<=59);
+  assert.equal(p.peak.value,255); assert.equal(p.valley.value,0);
+  // direction is ignored for rotated-rect: 'y' gives the same profile.
+  const py=profileFn(im,roi,'y');
+  assert.equal(py.edgePosition,p.edgePosition);
+  assert.deepEqual(py.points,p.points);
+});
+
+test('profile: rect direction y uses local coordinates',()=>{
+  const im=stepImage(100,100,(x,y)=>y>=40);
+  const roi=rectRoi('矩形',10,20,30,40);
+  const p=profileFn(im,roi,'y');
+  assert.ok(Math.abs(p.edgePosition-20)<=1,`edgePosition=${p.edgePosition}`);
+  assert.equal(p.points[0].pos,0);
+});
+
+test('profile: circle / free / outside-mask ROI are reasoned errors',()=>{
+  const im=stepImage(20,20,()=>true);
+  const circle={id:'c',name:'円ROI',shape:'circle',x:0,y:0,width:20,height:20,maskMode:'inside'};
+  assert.throws(()=>profileFn(im,circle,'x'),/投影軸が定義できません/);
+  const free={id:'f',name:'フリーハンド',shape:'free',x:0,y:0,width:20,height:20,points:[{x:2,y:2},{x:18,y:2},{x:18,y:18}],maskMode:'inside'};
+  assert.throws(()=>profileFn(im,free,'x'),/フリーハンド/);
+  const outside={...rectRoi('外側',0,0,10,10),maskMode:'outside'};
+  assert.throws(()=>profileFn(im,outside,'x'),/マスク外側/);
+});
+
+test('polyline ROI: open line band pixel test and region conversion',()=>{
+  const roi={id:'pl',name:'フリーライン',shape:'polyline',x:10,y:10,width:40,height:40,
+    points:[{x:10,y:10},{x:50,y:10},{x:50,y:50}],lineWidth:6,maskMode:'inside'};
+  assert.equal(pointInRoi(30,12,roi),true);   // within 3px of first segment
+  assert.equal(pointInRoi(30,20,roi),false);  // inside the L, but off the line
+  assert.equal(pointInRoi(52,30,roi),true);   // second segment
+  assert.equal(pointInRoi(10,50,roi),false);  // open: no closing segment
+  assert.equal(pointInRoi(30,30,roi),false);
+  const region=roiToRegionFn(roi,100,100);
+  assert.ok(regionStatsFn(region).area>300,`area=${regionStatsFn(region).area}`);
+  // Ordinary inspection over the band: white only near the line.
+  const im=stepImage(100,100,(x,y)=>Math.abs(y-10)<=3&&x>=10&&x<=50);
+  const m=measureBasic(im,roi);
+  assert.ok(m.count>300&&m.mean>100,`count=${m.count} mean=${m.mean}`);
+});
+
+test('profile: polyline samples along cumulative distance',()=>{
+  // White below y=50; the L line crosses it 40px into the second
+  // segment, i.e. at cumulative distance 80+40=120.
+  const im=stepImage(100,100,(x,y)=>y>=50);
+  const roi={id:'pl',name:'フリーライン',shape:'polyline',x:10,y:10,width:80,height:80,
+    points:[{x:10,y:10},{x:90,y:10},{x:90,y:90}],lineWidth:4,maskMode:'inside'};
+  const p=profileFn(im,roi,'x');
+  assert.ok(Math.abs(p.edgePosition-120)<=3,`edgePosition=${p.edgePosition}`);
+  assert.equal(p.points[0].pos,0);
+  assert.ok(p.points[p.points.length-1].pos>=155);
+  // Straight line ROI behaves the same way.
+  const line={id:'ln',name:'直線',shape:'line',x:10,y:50,width:80,height:0,
+    points:[{x:10,y:50},{x:90,y:50}],lineWidth:4,maskMode:'inside'};
+  const im2=stepImage(100,100,(x)=>x>=50);
+  const p2=profileFn(im2,line,'y');
+  assert.ok(Math.abs(p2.edgePosition-40)<=2,`edgePosition=${p2.edgePosition}`);
+});
+
+test('validation: profile ROI shape checked at import; polyline system ROI valid',()=>{
+  const system=defSys();
+  system.rois.push({id:'roi-circle',name:'円ROI',shape:'circle',x:0,y:0,width:100,height:100,maskMode:'inside'});
+  system.rois.push({id:'roi-poly',name:'フリーラインROI',shape:'polyline',x:10,y:10,width:80,height:0,
+    points:[{x:10,y:10},{x:90,y:10}],lineWidth:6,maskMode:'inside'});
+  const mkJob=(roiRef)=>{const job=defJob();job.units=[
+    {id:'u1',name:'撮像001',kind:'capture',captureUnitName:system.captureUnits[0].name},
+    {id:'u2',name:'プロファイル001',kind:'inspection',inspectionType:'profile',captureBlockName:'撮像001',roiRefs:[roiRef],params:{direction:'x'}}];
+    job.finalJudgementExpression='プロファイル001.判定 = OK';return job};
+  const bad=validateJob(mkJob('円ROI'),{system,jobs:[]});
+  assert.ok(bad.errors.some(e=>e.code==='profile-roi-shape'),JSON.stringify(bad.errors));
+  const good=validateJob(mkJob('フリーラインROI'),{system,jobs:[]});
+  assert.deepEqual(good.errors,[],JSON.stringify(good.errors));
+  const sysResult=validatePackage({format:'handygazepix',schemaVersion:2,kind:'system',payload:system});
+  assert.deepEqual(sysResult.errors,[],JSON.stringify(sysResult.errors));
+});
+
+test('overlay: profile edge line converted from local coordinates',()=>{
+  const roi={id:'r',name:'回転矩形',shape:'rotated-rect',x:20,y:40,width:60,height:20,angle:45,maskMode:'inside'};
+  const items=buildOverlay({unit:{id:'u',name:'プロファイル001',kind:'inspection',inspectionType:'profile',params:{direction:'y'}},
+    outputs:{edgePosition:30},judgement:'OK',rois:[roi],frameWidth:100,frameHeight:100}).items;
+  const edge=items.find(i=>i.kind==='line'&&/edge=30/.test(i.label??''));
+  assert.ok(edge,JSON.stringify(items));
+  // Edge at local u=30 is the rectangle centre line: midpoint = centre.
+  assert.ok(Math.abs((edge.x1+edge.x2)/2-50)<0.01&&Math.abs((edge.y1+edge.y2)/2-50)<0.01,JSON.stringify(edge));
+  const poly={id:'pl',name:'フリーライン',shape:'polyline',x:10,y:10,width:80,height:80,
+    points:[{x:10,y:10},{x:90,y:10},{x:90,y:90}],lineWidth:4,maskMode:'inside'};
+  const items2=buildOverlay({unit:{id:'u',name:'プロファイル001',kind:'inspection',inspectionType:'profile',params:{}},
+    outputs:{edgePosition:120},judgement:'OK',rois:[poly],frameWidth:100,frameHeight:100}).items;
+  const edge2=items2.find(i=>i.kind==='line'&&/edge=120/.test(i.label??''));
+  assert.ok(edge2,JSON.stringify(items2));
+  assert.ok(Math.abs((edge2.x1+edge2.x2)/2-90)<0.01&&Math.abs((edge2.y1+edge2.y2)/2-50)<0.01,JSON.stringify(edge2));
+  // ROI frame draws every polyline segment.
+  assert.ok(items2.filter(i=>i.kind==='line').length>=3);
+});
+
+test('profile graph: decimation keeps peaks, edge marker fraction',()=>{
+  const {decimateProfile,profileGraphsFromOutputs}=require('../.test-build/profile.js');
+  const points=Array.from({length:5000},(_,i)=>({pos:i,value:i===2500?255:i===4000?0:128}));
+  const dec=decimateProfile(points,240);
+  assert.ok(dec.length<=242,`decimated=${dec.length}`);
+  assert.ok(dec.some(p=>p.value===255&&p.pos===2500),'peak survives decimation');
+  assert.ok(dec.some(p=>p.value===0&&p.pos===4000),'valley survives decimation');
+  assert.equal(dec[0].pos,0); assert.equal(dec[dec.length-1].pos,4999);
+  const graphs=profileGraphsFromOutputs({profile:points,edgePosition:2500,peak:255,valley:0});
+  assert.equal(graphs.length,1);
+  assert.equal(graphs[0].pointCount,5000);
+  assert.ok(Math.abs(graphs[0].edgeFraction-2500/4999)<1e-9);
+  assert.equal(graphs[0].peak.pos,2500);
+  assert.equal(graphs[0].valley.pos,4000);
+  // multi-ROI prefixed outputs, identical plain copy drawn once
+  const multi=profileGraphsFromOutputs({
+    profile:points.slice(0,10),edgePosition:5,
+    'ROI左.profile':points.slice(0,10),'ROI左.edgePosition':5,
+    'ROI右.profile':points.slice(100,120),'ROI右.edgePosition':110,
+  });
+  assert.equal(multi.length,2);
+  assert.equal(multi[1].label,'ROI右');
+  assert.ok(Math.abs(multi[1].edgeFraction-10/19)<1e-9);
+  // non-profile outputs and old logs: no graph, no crash
+  assert.deepEqual(profileGraphsFromOutputs({count:3,mean:10}),[]);
+  assert.deepEqual(profileGraphsFromOutputs({profile:'x'}),[]);
+});

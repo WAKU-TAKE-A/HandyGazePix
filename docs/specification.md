@@ -215,9 +215,11 @@ connectedComponentsWithStats。fast-opencv版はconnectivity引数を受けな�
 
 実装状態: native
 
+ROIは水平矩形・回転矩形・直線・フリーライン（polyline）のみ。投影軸が定義できない円・円環・多角形・フリーハンド（閉領域）・region・マスク外側は、インポート時の検証エラーおよび実行時の理由付きNGになる（黙って画像軸へ投影しない）。方向選択（direction）があるのは水平矩形だけ（x=幅方向、y=高さ方向）。回転矩形は方向選択なしで、投影軸はangle方向＝矩形の幅方向のみ（高さ方向のプロファイルが欲しい場合はangleを90度回す）。profileのposとedgePositionは矩形左上原点のローカル座標。直線・フリーラインは線に沿ってサンプリングし、posは始点からの累積距離、太さ（lineWidth）分を平均する。directionは水平矩形以外では無視される。フリーラインは指でなぞった開いた折れ線（points＋lineWidthの帯状領域）で、閉領域のフリーハンド（free）とは別形状。濃淡等の通常検査でも帯状領域として使える。実行タブの結果シートとログタブでは、プロファイルブロックの行に点列グラフ（横軸pos、縦軸value 0〜255、edgePositionの縦線マーカー、ピーク・谷の点）を表示する。表示は間引くが判定・保存データは全点のまま。
+
 | キー | 表示名 | 型 | 既定値 | 範囲/選択肢 | 単位 |
 |---|---|---|---|---|---|
-| direction | 投影方向 | enum | x | x / y |  |
+| direction | 投影方向 | enum | x | x / y |  | 水平矩形のみ有効。x=幅方向、y=高さ方向。回転矩形・直線・フリーラインでは無視される |
 | smoothingWidth | 平滑化幅 | integer | 1 | 1〜101 | px |
 | monoConversion | 画像モノクロ変換 | enum | gray | gray / r / g / b / r-g / g-b / b-r / 2r-g |  |
 

@@ -1,6 +1,7 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
 import { assertColorInput, channelsFromSteps } from '../core/domain';
+import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from '../core/profile';
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
@@ -988,89 +989,128 @@ export async function inspectWithOpenCV(
       y: (useMin ? minMax.minY : minMax.maxY) + b.y0,
     };
   } else {
-    // profile: per-column (or per-row) mean over valid pixels only
-    // (domain ∩ ROI). reduce has no mask, so the mean is sum/count:
-    // invalid pixels are zeroed for the sum, and the mask itself is
-    // reduced for the count. Positions with no valid pixel produce no
-    // point at all. Sums use CV_32S so they cannot saturate.
+    // profile: projection onto the ROI's own axis (see core/profile.ts).
+    // rect projects along its width (direction 'x') or height ('y');
+    // rotated-rect has no direction choice: it is cut out with
+    // warpAffine into rectangle-local coordinates and always
+    // projects along its width axis (the angle direction); line /
+    // polyline are cut out segment by segment along the line. pos is
+    // the local coordinate (rectangle top-left origin, or cumulative
+    // distance from the line's first point). Other shapes are a
+    // reasoned error. reduce has no mask, so each mean is sum/count:
+    // invalid pixels (outside domain ∩ ROI) are zeroed for the sum and
+    // the mask itself is reduced for the count. Sums use CV_32S.
+    const shapeError = profileRoiError(roi);
+    if (shapeError) throw new Error(shapeError);
     const direction = unit.params?.direction === 'y' ? 'y' : 'x';
-    const dim = direction === 'x' ? 0 : 1; // 0: per-column, 1: per-row
-    let sumSource = grayMat;
+    const CV_32SC1 = 4;
+    let maskedGray = grayMat;
     if (mask) {
       const masked = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('bitwise_and', grayMat, mask, masked);
-      sumSource = masked;
+      maskedGray = masked;
     }
-    const CV_32SC1 = 4;
-    const sumMat = cv.createObject('mat', 0, 0, CV_32SC1);
-    cv.invoke('reduce', sumSource, sumMat, dim, 0, CV_32SC1); // REDUCE_SUM = 0
-    const sums = cv.matToBuffer(sumMat, 'int32').buffer as Int32Array;
-    let counts: ArrayLike<number>;
-    if (mask) {
-      const countMat = cv.createObject('mat', 0, 0, CV_32SC1);
-      cv.invoke('reduce', mask, countMat, dim, 0, CV_32SC1);
-      const maskSums = cv.matToBuffer(countMat, 'int32').buffer as Int32Array;
-      counts = Array.from(maskSums, (v) => v / 255);
-    } else {
-      counts = new Array(sums.length).fill(direction === 'x' ? height : width);
-    }
-    const rawPoints: { pos: number; value: number }[] = [];
-    for (let i = 0; i < sums.length; i++) {
-      if (counts[i] > 0) {
-        rawPoints.push({
-          pos: i + (direction === 'x' ? b.x0 : b.y0),
-          value: sums[i] / counts[i],
-        });
+    // Reduce a (possibly warped) gray+mask pair to profile points.
+    // posOffset shifts positions into the shared local coordinate.
+    const reduceToPoints = (
+      gray: any, validMask: any, dim: 0 | 1, posOffset: number, fallbackCount: number,
+    ): ProfilePoint[] => {
+      const sumMat = cv.createObject('mat', 0, 0, CV_32SC1);
+      cv.invoke('reduce', gray, sumMat, dim, 0, CV_32SC1); // REDUCE_SUM = 0
+      const sums = cv.matToBuffer(sumMat, 'int32').buffer as Int32Array;
+      let counts: ArrayLike<number>;
+      if (validMask) {
+        const countMat = cv.createObject('mat', 0, 0, CV_32SC1);
+        cv.invoke('reduce', validMask, countMat, dim, 0, CV_32SC1);
+        const maskSums = cv.matToBuffer(countMat, 'int32').buffer as Int32Array;
+        counts = Array.from(maskSums, (v) => v / 255);
+      } else {
+        counts = new Array(sums.length).fill(fallbackCount);
       }
+      const pts: ProfilePoint[] = [];
+      for (let i = 0; i < sums.length; i++) {
+        if (counts[i] > 0) pts.push({ pos: i + posOffset, value: sums[i] / counts[i] });
+      }
+      return pts;
+    };
+    // Warp crop coordinates (x,y) -> local (u,v) with the 2x3 matrix
+    // [a b tx; c d ty], then reduce. The mask warps with the same
+    // matrix so domain-invalid pixels stay out of both sum and count.
+    const warpToPoints = (
+      m: [number, number, number, number, number, number],
+      outW: number, outH: number, dim: 0 | 1, posOffset: number,
+    ): ProfilePoint[] => {
+      const matM = cv.bufferToMat('float32', 2, 3, 1, new Float32Array(m));
+      const warpedGray = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('warpAffine', maskedGray, warpedGray, matM, cv.createObject('size', outW, outH));
+      let warpedMask: any = null;
+      if (mask) {
+        warpedMask = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('warpAffine', mask, warpedMask, matM, cv.createObject('size', outW, outH));
+      }
+      return reduceToPoints(warpedGray, warpedMask, dim, posOffset, dim === 0 ? outH : outW);
+    };
+
+    let rawPoints: ProfilePoint[] = [];
+    if (!roi || roi.shape === 'rect') {
+      // Crop already starts at the rectangle corner; pos is local.
+      const dim = direction === 'x' ? 0 : 1;
+      const offset = direction === 'x' ? b.x0 - (roi?.x ?? 0) : b.y0 - (roi?.y ?? 0);
+      rawPoints = reduceToPoints(maskedGray, mask, dim, offset, direction === 'x' ? height : width);
+    } else if (roi.shape === 'rotated-rect') {
+      const rad = ((roi.angle ?? 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const cx = roi.x + roi.width / 2;
+      const cy = roi.y + roi.height / 2;
+      // u = cos*(x-cx) + sin*(y-cy) + w/2, v = -sin*(x-cx) + cos*(y-cy) + h/2
+      // with image x = crop x + b.x0, y = crop y + b.y0.
+      const m: [number, number, number, number, number, number] = [
+        cos, sin, cos * (b.x0 - cx) + sin * (b.y0 - cy) + roi.width / 2,
+        -sin, cos, -sin * (b.x0 - cx) + cos * (b.y0 - cy) + roi.height / 2,
+      ];
+      rawPoints = warpToPoints(
+        m, Math.max(1, Math.round(roi.width)), Math.max(1, Math.round(roi.height)),
+        0, 0,
+      );
+    } else {
+      // line / polyline: one warp per segment into (along, across)
+      // coordinates; pos = cumulative distance from the first point.
+      // direction is meaningless here and ignored.
+      const pts = roi.points ?? [];
+      const lengths = polylineLengths(pts);
+      const lineWidth = Math.max(1, Math.round(roi.lineWidth ?? 8));
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1];
+        const c = pts[i];
+        const segLen = lengths[i] - lengths[i - 1];
+        if (segLen < 1) continue;
+        const ux = (c.x - a.x) / segLen;
+        const uy = (c.y - a.y) / segLen;
+        // u along the segment from a, v across it (centred on the line).
+        const m: [number, number, number, number, number, number] = [
+          ux, uy, ux * (b.x0 - a.x) + uy * (b.y0 - a.y),
+          -uy, ux, -uy * (b.x0 - a.x) + ux * (b.y0 - a.y) + lineWidth / 2,
+        ];
+        rawPoints.push(...warpToPoints(m, Math.round(segLen), lineWidth, 0, lengths[i - 1]));
+      }
+      rawPoints.sort((p1, p2) => p1.pos - p2.pos);
     }
     if (!rawPoints.length) {
       throw new Error(`計測ROI「${roi?.name ?? ''}」とドメイン（前処理ROI）の交差が空です`);
     }
-    const smoothingWidth = Math.max(1, Math.round(Number(unit.params?.smoothingWidth ?? 1)));
-    const points =
-      smoothingWidth <= 1
-        ? rawPoints
-        : rawPoints.map((pt, i) => {
-            const half = Math.floor(smoothingWidth / 2);
-            let sum = 0;
-            let n = 0;
-            for (let j = Math.max(0, i - half); j <= Math.min(rawPoints.length - 1, i + half); j++) {
-              sum += rawPoints[j].value;
-              n++;
-            }
-            return { pos: pt.pos, value: sum / n };
-          });
-    let maxDiff = 0;
-    let firstPeak = 0;
-    for (let i = 1; i < points.length; i++) {
-      const d = Math.abs(points[i].value - points[i - 1].value);
-      if (d > maxDiff) { maxDiff = d; firstPeak = i; }
-    }
-    let edgePos = points[0]?.pos ?? 0;
-    if (maxDiff > 0 && firstPeak > 0) {
-      let startPeak = firstPeak;
-      while (startPeak > 1 && Math.abs(points[startPeak - 1].value - points[startPeak - 2].value) >= maxDiff - 1e-6) {
-        startPeak--;
-      }
-      let endPeak = firstPeak;
-      while (endPeak + 1 < points.length && Math.abs(points[endPeak + 1].value - points[endPeak].value) >= maxDiff - 1e-6) {
-        endPeak++;
-      }
-      edgePos = Math.round((points[startPeak].pos + points[endPeak].pos) / 2);
-    }
-    const vals = points.map((p) => p.value);
+    const summary = summarizeProfile(rawPoints, Number(unit.params?.smoothingWidth ?? 1));
     result = {
-      edgePosition: edgePos,
-      edgeWidth: maxDiff ? Math.abs((Math.max(...vals) - Math.min(...vals)) / maxDiff) : 0,
-      peak: Math.max(...vals),
-      valley: Math.min(...vals),
-      mean: vals.reduce((a, c) => a + c, 0) / Math.max(1, vals.length),
-      min: Math.min(...vals),
-      max: Math.max(...vals),
-      profile: points as unknown as Value,
+      edgePosition: summary.edgePosition,
+      edgeWidth: summary.edgeWidth,
+      peak: summary.peak,
+      valley: summary.valley,
+      mean: summary.mean,
+      min: summary.min,
+      max: summary.max,
+      profile: summary.points as unknown as Value,
     };
   }
-
   logDebug('info', 'native', `opencv_inspect:${type}`, {
     region: `${width}x${height}`,
     ms: Date.now() - started,

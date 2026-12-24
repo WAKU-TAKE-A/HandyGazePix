@@ -8,7 +8,7 @@ export interface CaptureUnit { id:string; name:string; sourceId:string; sourceNa
 /** System ROI (JSON-managed shapes) or a produced region ROI
  * (shape 'region': regionFile references the saved run-length file;
  * `region` is the in-memory runtime form, never written to JSON). */
-export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'|'region'; regionFile?:string; region?:RunLengthRegion; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; captureConditionName?:string; anchor?:'full'|'center'|'top-left'|'top-right'|'bottom-right'|'bottom-left'|'arbitrary'; }
+export interface Roi { id:string; name:string; shape:'rect'|'rotated-rect'|'circle'|'polygon'|'annulus'|'free'|'line'|'polyline'|'region'; regionFile?:string; region?:RunLengthRegion; x:number; y:number; width:number; height:number; angle?:number; points?:{x:number;y:number}[]; lineWidth?:number; innerRadius?:number; maskMode:'inside'|'outside'; masterImageId?:string; masterImageName?:string; captureConditionName?:string; anchor?:'full'|'center'|'top-left'|'top-right'|'bottom-right'|'bottom-left'|'arbitrary'; }
 /** Run-length region: flat Int32Array of [y,x0,x1) run triples sorted by
  * (y,x0) plus a sparse row index (rowYs[k] = y of the k-th occupied row,
  * rowStarts[k] = first run index of that row, rowStarts[rowYs.length] =

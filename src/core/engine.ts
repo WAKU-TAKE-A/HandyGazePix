@@ -1,6 +1,7 @@
 import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
 import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, geometrySim, measureBasic, profile } from './image';
+import { profileRoiError } from './profile';
 import { channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
@@ -361,6 +362,9 @@ export class ExecutionEngine{
     // Measurement sees domain ∩ measurement ROI only. An empty
     // intersection is a reasoned NG, never silently widened.
     if(frame.width>0&&frame.height>0&&regionStats(effectiveRegion(roi,frame.domain,frame.width,frame.height)).area===0)throw new Error(`計測ROI「${roi.name}」とドメイン（前処理ROI）の交差が空です`);
+    // Profile needs a projection axis: reject other ROI shapes before
+    // either execution path can silently project onto the image axes.
+    if(rawUnit.inspectionType==='profile'){const shapeError=profileRoiError(roi);if(shapeError)throw new Error(shapeError)}
     const unit:FlowUnit={...rawUnit,rois:roi?[roi]:[],preprocess:groups.flatMap(g=>g.steps),preprocessGroups:groups};
     const native=await this.hooks.inspectNative?.(unit,frame);
     const one=native??await this.inspectOne(unit,frame,roi);
@@ -433,7 +437,7 @@ export class ExecutionEngine{
     return{count:list.length,area:list[0]?.area??0,areas:list.map(c=>c.area),centroidX:blobRows[0]?.centroidX??0,centroidY:blobRows[0]?.centroidY??0,blobs:blobRows as unknown as Value,__regions:list.map(c=>back(c.region))} as unknown as Record<string,Value>;
   }
   if(type==='geometry')return geometrySim(unit,raster,roi);
-  if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x');return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
+  if(type==='profile'){const p=profile(raster,roi,unit.params?.direction==='y'?'y':'x',Number(unit.params?.smoothingWidth??1));return{edgePosition:p.edgePosition,edgeWidth:p.edgeWidth,peak:p.peak?.value??0,valley:p.valley?.value??0,mean:p.mean,min:p.min,max:p.max,profile:p.points as unknown as Value}}
   if(type.startsWith('onnx'))throw new Error('ONNX推論はネイティブ経路でのみ実行できます（モデル・実画像・ONNX Runtimeが必要です）');
   // Native-only inspections must not fabricate count=0 when the native
   // path is unavailable: "not measured" is NG with a reason, never a
