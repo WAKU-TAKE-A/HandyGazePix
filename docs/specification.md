@@ -264,6 +264,10 @@ OpenCV matchTemplate（TM_CCOEFF_NORMED）。テンプレート画像URIの指�
 
 出力: score（スコア）、x（中心X、px）、y（中心Y、px）、angle（角度、deg）、matches（対応点数）、inliers（インライア数）
 
+### ML Kit系検査のROIマスク（共通）
+
+文字認識・コード読取・物体検出・姿勢検出・顔検出の入力は、計測ROI∩ドメインをマスク（ランレングスregion）として制限する。ROIのベースはマスクであり、システムROIの矩形・円等の形状はJSONでマスクを指定する圧縮表現である。入力画像は前処理適用後、マスクの外接矩形で切り取り、マスク外（非処理エリア）は25%暗転してML Kitへ渡す。ROIが複数あればROIごとに実行し、出力はROI名で分かれる。全画面ROIでドメイン制限も前処理もなければ撮像画像をそのまま渡す。出力の矩形・座標は撮像画像ピクセル座標へ戻す。中心がマスク外にある矩形結果（blocks/codes/detections/faces）は除外し、countとtext/values/labelsは残った結果から作り直す。姿勢ランドマークは座標変換のみ行う。
+
 ### 文字認識（ocr）
 
 実装状態: native

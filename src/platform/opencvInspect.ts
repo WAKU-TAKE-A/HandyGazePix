@@ -1,6 +1,7 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
 import { assertColorInput, channelsFromSteps } from '../core/domain';
+import { planMlkitInput, type MlkitInputPlan } from '../core/mlkitMask';
 import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from '../core/profile';
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
@@ -1388,4 +1389,84 @@ export async function preprocessPreview(
   const path = `${dir}preprocess-preview-${Date.now()}.jpg`;
   cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.92);
   return path;
+}
+
+// ML Kit input preparation (2026-12-24 user decision): the measurement
+// ROI ∩ domain is a mask; outside it is a non-processing area. The image
+// handed to ML Kit is the preprocessed frame cropped to the mask's
+// bounding rectangle, with the mask outside darkened to 25% brightness
+// (the same display conversion as the domain darkening above — not
+// black, so darkened text is not read as a black blob). Preprocess steps
+// apply to the ML Kit input exactly as they do to OpenCV inspections;
+// previously ML Kit received the raw captured file and neither the ROI
+// nor preprocess had any effect. When nothing restricts and no steps
+// apply, the captured file is handed over unchanged. If processing is
+// needed but OpenCV is unavailable, that is a reasoned error — never a
+// silent full-frame fallback.
+export async function prepareMlkitInput(
+  unit: FlowUnit,
+  frame: FrameRef,
+  mod: any,
+): Promise<{ uri: string; offsetX: number; offsetY: number; plan: MlkitInputPlan }> {
+  const plan = planMlkitInput(unit, frame);
+  if (!plan.needsProcessing) {
+    return { uri: frame.uri!, offsetX: 0, offsetY: 0, plan };
+  }
+  const unsupported = (unit.preprocess ?? []).filter(
+    (s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type),
+  );
+  if (unsupported.length) {
+    throw new Error(
+      `ML Kit検査の前処理ステップ「${unsupported[0].type}」はネイティブ経路で未対応のため、入力画像に適用できません`,
+    );
+  }
+  const cv = mod?.OpenCV;
+  if (!cv || typeof cv.saveMatToFile !== 'function') {
+    throw new Error('ML Kit検査のROIマスク／前処理適用にはOpenCVが必要ですが、読み込めませんでした');
+  }
+  const base64 = await frameBase64(frame.uri!);
+  const src = cv.base64ToMat(base64);
+  const matMeta = typeof cv.toJSValue === 'function' ? cv.toJSValue(src) : null;
+  const actualW = Number(matMeta?.cols ?? 0) > 0 ? Number(matMeta.cols) : frame.width;
+  const actualH = Number(matMeta?.rows ?? 0) > 0 ? Number(matMeta.rows) : frame.height;
+  const rawChannels: 1 | 3 =
+    typeof matMeta?.type === 'number' && ((matMeta.type >> 3) & 511) + 1 === 1 ? 1 : 3;
+  // Preprocess on the full frame, carrying the domain (same as the
+  // OpenCV inspection path). The mask itself comes from the plan
+  // (ROI ∩ domain as a run-length region), so it is applied once, here.
+  const groups = groupsOf(unit);
+  const applied = applyGroups(cv, src, groups, frame.width, frame.height, rawChannels);
+  let mat = applied.mat;
+  const { x0, y0 } = plan.bounds;
+  const cropW = Math.min(plan.bounds.x1, actualW) - x0;
+  const cropH = Math.min(plan.bounds.y1, actualH) - y0;
+  if (cropW <= 0 || cropH <= 0) {
+    throw new Error(`計測ROI「${unit.rois?.[0]?.name ?? ''}」が画像範囲外です（交差が空）`);
+  }
+  if (cropW < actualW || cropH < actualH) {
+    mat = cropMat(cv, mat, x0, y0, cropW, cropH);
+  }
+  if (plan.restricted) {
+    // Darken the non-processing area inside the crop: mask from the
+    // run-length region, shifted into crop coordinates.
+    const mask = normalizeMask(
+      cv,
+      maskFromRegion(cv, plan.region, cropW, cropH, x0, y0),
+      cropW,
+      cropH,
+    );
+    if (mask) {
+      const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
+      cv.invoke('copyTo', mat, darkened, mask);
+      mat = darkened;
+    }
+  }
+  const FileSystem = require('expo-file-system/legacy');
+  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  if (!dir) throw new Error('ML Kit入力画像の保存先がありません');
+  const path = `${dir}mlkit-input-${Date.now()}-${Math.floor(Math.random() * 1e6)}.jpg`;
+  cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.95);
+  cv.clearBuffers?.();
+  return { uri: path, offsetX: x0, offsetY: y0, plan };
 }

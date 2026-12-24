@@ -1578,3 +1578,87 @@ test('profile graph: decimation keeps peaks, edge marker fraction',()=>{
   assert.deepEqual(profileGraphsFromOutputs({count:3,mean:10}),[]);
   assert.deepEqual(profileGraphsFromOutputs({profile:'x'}),[]);
 });
+
+test('mlkit mask: plan bounds, restriction, preprocess detection',()=>{
+  const {planMlkitInput}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  const roi=(name,x,y,width,height,shape='rect')=>({id:name,name,shape,x,y,width,height,maskMode:'inside'});
+  // full-frame ROI, no preprocess: raw file goes to ML Kit unchanged
+  const full=planMlkitInput({rois:[roi('全画面',0,0,9999,9999)]},frame);
+  assert.equal(full.restricted,false); assert.equal(full.needsProcessing,false);
+  assert.deepEqual(full.bounds,{x0:0,y0:0,x1:640,y1:480});
+  // half ROI: crop bounds are the mask bounding rectangle
+  const left=planMlkitInput({rois:[roi('左',0,0,320,480)]},frame);
+  assert.equal(left.restricted,true); assert.equal(left.needsProcessing,true);
+  assert.deepEqual(left.bounds,{x0:0,y0:0,x1:320,y1:480});
+  // circle ROI: bounds are the circle bbox, mask is the disc
+  const circle=planMlkitInput({rois:[roi('円',220,140,200,200,'circle')]},frame);
+  assert.deepEqual(circle.bounds,{x0:220,y0:140,x1:421,y1:341}); // boundary pixels included
+  assert.equal(circle.restricted,true);
+  // preprocess steps alone (full ROI) still need processing
+  const pre=planMlkitInput({rois:[roi('全画面',0,0,9999,9999)],
+    preprocessGroups:[{steps:[{id:'s',type:'invert',params:{}}]}]},frame);
+  assert.equal(pre.restricted,false); assert.equal(pre.hasPreprocess,true);
+  assert.equal(pre.needsProcessing,true);
+  // preprocess ROI restricts the domain even with a full measurement ROI
+  const dom=planMlkitInput({rois:[roi('全画面',0,0,9999,9999)],
+    preprocessGroups:[{steps:[{id:'s',type:'invert',params:{}}],rois:[roi('P',100,50,200,100)]}]},frame);
+  assert.equal(dom.restricted,true);
+  assert.deepEqual(dom.bounds,{x0:100,y0:50,x1:300,y1:150});
+  // empty intersection is a reasoned error, never full-frame
+  assert.throws(()=>planMlkitInput({rois:[roi('外',1000,1000,10,10)]},frame),/交差が空/);
+});
+
+test('mlkit mask: coordinates translated back, outside-mask results dropped',()=>{
+  const {planMlkitInput,localizeMlkitResult}=require('../.test-build/mlkitMask.js');
+  const frame={id:'f',sourceId:'s',uri:'file:///x.jpg',width:640,height:480,timestamp:'',orientation:0,mirrored:false};
+  const roi={id:'下',name:'下半分',shape:'rect',x:0,y:240,width:640,height:240,maskMode:'inside'};
+  const plan=planMlkitInput({rois:[roi]},frame);
+  // OCR on the crop (offset y=240): one block inside, one whose center
+  // lands above the ROI after translation (darkened area) -> dropped,
+  // text rebuilt without it.
+  const ocr=localizeMlkitResult('ocr',{
+    text:'XYZ 2026\nABC-987',count:2,
+    blocks:[{text:'XYZ 2026',x:70,y:20,width:300,height:80},
+            {text:'ABC-987',x:70,y:-220,width:300,height:80}],
+  },plan,plan.bounds.x0,plan.bounds.y0);
+  assert.equal(ocr.count,1);
+  assert.equal(ocr.text,'XYZ 2026');
+  assert.deepEqual(ocr.blocks,[{text:'XYZ 2026',x:70,y:260,width:300,height:80}]);
+  // barcode: unlocated code (0x0) is kept unshifted, located code shifts
+  const bar=localizeMlkitResult('barcode',{
+    count:2,values:['A','B'],
+    codes:[{value:'A',format:1,x:10,y:10,width:100,height:50},
+           {value:'B',format:1,x:0,y:0,width:0,height:0}],
+  },plan,0,240);
+  assert.equal(bar.count,2);
+  assert.equal(bar.codes[0].y,250);
+  assert.deepEqual([bar.codes[1].x,bar.codes[1].y],[0,0]);
+  // object/face centers outside the mask are dropped, labels rebuilt
+  const obj=localizeMlkitResult('object-mlkit',{
+    count:2,labels:['cup','chair'],
+    detections:[{label:'cup',score:0.9,x:100,y:100,width:50,height:50},
+                {label:'chair',score:0.8,x:100,y:-300,width:50,height:50}],
+  },plan,0,240);
+  assert.equal(obj.count,1); assert.deepEqual(obj.labels,['cup']);
+  assert.equal(obj.detections[0].y,340);
+  const face=localizeMlkitResult('face',{count:1,faces:[{x:10,y:10,width:40,height:40}]},plan,0,240);
+  assert.equal(face.faces[0].y,250);
+  // pose landmarks: translated only, never dropped
+  const pose=localizeMlkitResult('pose-mlkit',{
+    count:2,landmarks:[{type:0,name:'nose',x:320,y:10,z:0,likelihood:1},
+                       {type:27,name:'leftAnkle',x:300,y:-100,z:0,likelihood:1}],
+  },plan,0,240);
+  assert.equal(pose.landmarks.length,2);
+  assert.equal(pose.landmarks[0].y,250);
+  assert.equal(pose.landmarks[1].y,140);
+  // unrestricted plan: nothing dropped, ML Kit text preserved as-is
+  const fullPlan=planMlkitInput({rois:[{id:'全',name:'全画面',shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside'}]},frame);
+  const ocrFull=localizeMlkitResult('ocr',{
+    text:'ABC-987\nXYZ 2026',count:2,
+    blocks:[{text:'ABC-987',x:70,y:60,width:300,height:80},
+            {text:'XYZ 2026',x:70,y:260,width:300,height:80}],
+  },fullPlan,0,0);
+  assert.equal(ocrFull.count,2);
+  assert.equal(ocrFull.text,'ABC-987\nXYZ 2026');
+});

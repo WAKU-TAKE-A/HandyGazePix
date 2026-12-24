@@ -1,7 +1,8 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { NativeModules } from 'react-native';
 import { breadcrumb, logDebug } from './logger';
-import { inspectWithOpenCV } from './opencvInspect';
+import { inspectWithOpenCV, prepareMlkitInput } from './opencvInspect';
+import { MLKIT_TYPES, localizeMlkitResult } from '../core/mlkitMask';
 import { inspectWithOnnx } from './onnxInspect';
 
 // Native modules are loaded lazily, one at a time, only when actually used.
@@ -129,10 +130,15 @@ export async function inspectNative(unit: FlowUnit, frame: FrameRef): Promise<Re
 
 async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Record<string, Value> | null> {
   const type = unit.inspectionType ?? '';
-  if (['ocr', 'barcode', 'object-mlkit', 'pose-mlkit', 'face'].includes(type)) {
+  if (MLKIT_TYPES.includes(type)) {
     const mlkit = loadNativeModule('mlkit');
     if (!mlkit?.analyze || !frame.uri) return null;
-    return mlkit.analyze(type, frame.uri);
+    // ROI ∩ domain mask: crop to the mask's bounding rectangle, darken
+    // the non-processing area, apply preprocess, then translate result
+    // coordinates back to captured-image pixels (core/mlkitMask).
+    const prepared = await prepareMlkitInput(unit, frame, loadNativeModule('opencv'));
+    const raw = await mlkit.analyze(type, prepared.uri);
+    return localizeMlkitResult(type, raw, prepared.plan, prepared.offsetX, prepared.offsetY);
   }
   if (type.startsWith('onnx')) {
     // No null return: model unspecified / load failure / shape mismatch are
