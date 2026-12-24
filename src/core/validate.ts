@@ -1,7 +1,7 @@
 import { ExpressionEvaluator } from './expression';
 import type { FlowUnit, Job, SystemDef } from './types';
 import { LEGACY_JUDGEMENT_PARAMS, MODEL_PARAM_DEFS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
-import { MODEL_KINDS, modelParamKeys, requiredModelKind } from './models';
+import { MODEL_KINDS, modelParamKeys, requiredModelKind, templateSourceErrors } from './models';
 import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
 
@@ -572,6 +572,16 @@ export function validateSystem(system: any): ValidationResult {
     if (!MODEL_KINDS.includes(m.kind)) c.error(`system.models[${i}].kind`, `未知のモデル種別です: ${String(m.kind)}（${MODEL_KINDS.join(' / ')}）`);
     if (typeof m.file !== 'string' || !m.file) c.error(`system.models[${i}].file`, 'モデルファイル（file）が必要です');
     else checkParams(c, `system.models[${i}].params`, m.params ?? {}, MODEL_PARAM_DEFS[m.kind] ?? [], false);
+    checkUnknownKeys(c, `system.models[${i}]`, m, ['id', 'name', 'kind', 'file', 'params', 'templateSource']);
+    // Template creation record (kept source image + range). Absent is
+    // the direct-file form and stays valid; present must be complete
+    // and inside the source image. Provenance names inside are records,
+    // not references, so they are not checked for existence.
+    if (m.templateSource !== undefined) {
+      checkUnknownKeys(c, `system.models[${i}].templateSource`, m.templateSource, ['file', 'width', 'height', 'origin', 'rect', 'captureConditionName', 'sourceName', 'createdAt']);
+      if (m.templateSource?.rect) checkUnknownKeys(c, `system.models[${i}].templateSource.rect`, m.templateSource.rect, ['x', 'y', 'width', 'height']);
+      for (const message of templateSourceErrors(m)) c.error(`system.models[${i}].templateSource`, message);
+    }
   }
   if (system.debugLog) {
     const { maxFileKiB, generations } = system.debugLog;

@@ -325,3 +325,26 @@ export async function savePersistentVariables(values: Record<string, unknown>): 
   }
   logDebug('info', 'storage', 'variables_saved', { names: entries.map(([n]) => n) });
 }
+
+/** Model files (template source image / cropped template / picked model
+ * file) live under models/, named by model id + role, so they survive
+ * cache cleanup and are never confused with master images. */
+function modelExt(uri: string): string {
+  const m = uri.split('?')[0].match(/\.([A-Za-z0-9]{1,5})$/);
+  return m ? m[1].toLowerCase() : 'jpg';
+}
+
+export async function modelStorageUri(id: string, role: 'source' | 'template' | 'file', ext: string): Promise<string> {
+  await ensure();
+  const dir = `${root()}models/`;
+  await fs().makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
+  return `${dir}${safeName(id)}-${role}.${ext.replace(/[^A-Za-z0-9]/g, '').toLowerCase() || 'jpg'}`;
+}
+
+/** Copy into model storage. Copying onto itself (re-editing a kept
+ * source image) is a no-op returning the same uri. */
+export async function copyToModelStorage(uri: string, id: string, role: 'source' | 'template' | 'file'): Promise<string> {
+  const dest = await modelStorageUri(id, role, modelExt(uri));
+  if (uri !== dest) await fs().copyAsync({ from: uri, to: dest });
+  return dest;
+}

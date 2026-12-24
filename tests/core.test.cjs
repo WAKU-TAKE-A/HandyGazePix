@@ -1956,3 +1956,70 @@ test('references: referenced definitions are not deletable, unreferenced are',()
   assert.ok(isReferenced(refs,'job','ジョブ002'));     // job-call from another job
   assert.ok(!isReferenced(refs,'job','ジョブ003'));
 });
+
+test('template creation: rect normalization, crop record, re-edit round trip',()=>{
+  const {normalizeTemplateRect,templateRectFromRoi,roiFromTemplateRect,withTemplateCrop,withDirectModelFile,templateSourceErrors,isTemplateKind}=require('../.test-build/models.js');
+  // drawn float range -> integer crop covering every touched pixel
+  assert.deepEqual(normalizeTemplateRect({x:10.6,y:20.2,width:100.5,height:50.9},640,480),{x:10,y:20,width:102,height:52});
+  // clamped into the image; reversed drag normalized
+  assert.deepEqual(normalizeTemplateRect({x:700,y:-5,width:-100,height:60},640,480),{x:600,y:0,width:40,height:55});
+  assert.deepEqual(normalizeTemplateRect({x:-20,y:470,width:60,height:60},640,480),{x:0,y:470,width:40,height:10});
+  // too small / empty / non-numeric: explicit error, never silent
+  assert.throws(()=>normalizeTemplateRect({x:0,y:0,width:3,height:50},640,480),/小さすぎます/);
+  assert.throws(()=>normalizeTemplateRect({x:640,y:0,width:50,height:50},640,480),/小さすぎます/);
+  assert.throws(()=>normalizeTemplateRect({x:NaN,y:0,width:50,height:50},640,480),/数値でない/);
+  assert.throws(()=>normalizeTemplateRect({x:0,y:0,width:50,height:50},0,480),/元画像サイズ/);
+  // editor Roi -> rect: rect only, other shapes rejected with reason
+  const roi=roiFromTemplateRect({x:120,y:80,width:200,height:150},'テンプレート範囲');
+  assert.equal(roi.shape,'rect');
+  assert.deepEqual(templateRectFromRoi(roi,640,480),{x:120,y:80,width:200,height:150});
+  assert.throws(()=>templateRectFromRoi({...roi,shape:'rotated-rect',angle:15},640,480),/矩形のみ/);
+  assert.throws(()=>templateRectFromRoi({...roi,shape:'circle'},640,480),/矩形のみ/);
+  // confirmed crop lands on the model definition, source+rect kept
+  const model={id:'m1',name:'NCCテンプレート001',kind:'ncc-template',file:'',params:{}};
+  const made=withTemplateCrop(model,'file:///models/m1-template.png',{file:'file:///models/m1-source.jpg',width:640,height:480,origin:'capture',captureConditionName:'撮像条件001',sourceName:'背面カメラ',rect:{x:120.4,y:80.6,width:200,height:150}});
+  assert.equal(made.file,'file:///models/m1-template.png');
+  assert.deepEqual(made.templateSource.rect,{x:120,y:80,width:201,height:151});
+  assert.equal(made.templateSource.origin,'capture');
+  assert.equal(model.file,''); // input not mutated
+  assert.deepEqual(templateSourceErrors(made),[]);
+  // re-edit: stored rect -> editor Roi -> same rect back
+  assert.deepEqual(templateRectFromRoi(roiFromTemplateRect(made.templateSource.rect,'テンプレート範囲'),640,480),made.templateSource.rect);
+  // ONNX has no range; direct file selection drops the stale record
+  assert.equal(isTemplateKind('onnx'),false);
+  assert.throws(()=>withTemplateCrop({id:'o',name:'ONNX001',kind:'onnx',file:'',params:{}},'x.png',{file:'s.jpg',width:10,height:10,origin:'file',rect:{x:0,y:0,width:8,height:8}}),/範囲設定の対象ではありません/);
+  const direct=withDirectModelFile(made,'file:///picked.png');
+  assert.equal(direct.file,'file:///picked.png');
+  assert.equal(direct.templateSource,undefined);
+  assert.deepEqual(templateSourceErrors(direct),[]); // legacy/direct form stays valid
+  // structural errors
+  assert.ok(templateSourceErrors({kind:'onnx',templateSource:made.templateSource}).some(e=>/テンプレート系/.test(e)));
+  assert.ok(templateSourceErrors({kind:'ncc-template',templateSource:{...made.templateSource,rect:{x:600,y:0,width:100,height:50}}}).some(e=>/はみ出して/.test(e)));
+  assert.ok(templateSourceErrors({kind:'ncc-template',templateSource:{...made.templateSource,rect:{x:0.5,y:0,width:50,height:50}}}).some(e=>/整数/.test(e)));
+  assert.ok(templateSourceErrors({kind:'ncc-template',templateSource:{...made.templateSource,file:''}}).some(e=>/元画像/.test(e)));
+  assert.ok(templateSourceErrors({kind:'ncc-template',templateSource:{...made.templateSource,origin:'master'}}).some(e=>/origin/.test(e)));
+});
+
+test('template creation: validator accepts templateSource, rejects broken forms',()=>{
+  const {validateSystem}=require('../.test-build/validate.js');
+  const base={version:2,sources:[],captureUnits:[],rois:[],preprocessDefs:[],masterImages:[],variables:[]};
+  const good={...base,models:[
+    {id:'m1',name:'形状テンプレート001',kind:'shape-template',file:'file:///models/m1-template.png',params:{gradientThreshold:30},
+     templateSource:{file:'file:///models/m1-source.jpg',width:640,height:480,origin:'file',rect:{x:10,y:20,width:100,height:80}}},
+    {id:'m2',name:'NCCテンプレート001',kind:'ncc-template',file:'file:///legacy.png',params:{}}, // no templateSource: legacy form
+    {id:'m3',name:'ONNXモデル001',kind:'onnx',file:'file:///m.onnx',params:{}},
+  ]};
+  assert.deepEqual(validateSystem(good).errors,[]);
+  const out={...base,models:[{id:'m1',name:'形状テンプレート001',kind:'shape-template',file:'t.png',params:{},
+    templateSource:{file:'s.jpg',width:640,height:480,origin:'capture',captureConditionName:'消えた撮像条件',rect:{x:600,y:0,width:100,height:80}}}]};
+  // rect outside source image is an error; provenance name is not a reference
+  const v=validateSystem(out);
+  assert.ok(v.errors.some(e=>/はみ出して/.test(e.message)),JSON.stringify(v.errors));
+  assert.ok(!v.errors.some(e=>/消えた撮像条件/.test(e.message)));
+  const onnx={...base,models:[{id:'m3',name:'ONNXモデル001',kind:'onnx',file:'m.onnx',params:{},
+    templateSource:{file:'s.jpg',width:640,height:480,origin:'file',rect:{x:0,y:0,width:100,height:80}}}]};
+  assert.ok(validateSystem(onnx).errors.some(e=>/テンプレート系/.test(e.message)));
+  const unknown={...base,models:[{id:'m1',name:'形状テンプレート001',kind:'shape-template',file:'t.png',params:{},
+    templateSource:{file:'s.jpg',width:640,height:480,origin:'file',masterImageName:'マスター001',rect:{x:0,y:0,width:100,height:80}}}]};
+  assert.ok(validateSystem(unknown).warnings.some(w=>/masterImageName/.test(w.path)));
+});

@@ -30,7 +30,24 @@ export interface PreprocessDef { id:string; name:string; steps:PreprocessStep[];
  * params.templateUri / params.modelUri in jobs migrate to a model
  * definition on load/import (defaults.migrateModelUris). */
 export type ModelKind = 'shape-template'|'ncc-template'|'orb-template'|'onnx';
-export interface ModelDef { id:string; name:string; kind:ModelKind; file:string; params:Record<string,number|string|boolean>; }
+/** Axis-aligned crop rectangle in source-image pixels (integers).
+ * Template ranges are rectangles only (2026-12-24 judgement): a rotated
+ * crop would bake an orientation into the template, while angle search
+ * is a block-side search parameter. */
+export interface TemplateRect { x:number; y:number; width:number; height:number; }
+/** How a template model was made (2026-12-24 user policy): the template
+ * is created by importing an image (file or capture) and setting a range
+ * on it with the same drawing operation as a system ROI, but the result
+ * is the model definition itself -- it is NOT a system ROI and NOT a
+ * master image, and never appears in those lists. `file` is the kept
+ * source image (app storage) so the range can be re-edited; `rect` is
+ * the range in that image. The cropped image is ModelDef.file.
+ * captureConditionName / sourceName are provenance only: the kept
+ * source image is what re-editing uses, so deleting that capture
+ * condition does not break the model. Absent = template file was picked
+ * directly (legacy / direct file selection), still fully usable. */
+export interface TemplateSource { file:string; width:number; height:number; origin:'file'|'capture'; rect:TemplateRect; captureConditionName?:string; sourceName?:string; createdAt?:string; }
+export interface ModelDef { id:string; name:string; kind:ModelKind; file:string; params:Record<string,number|string|boolean>; templateSource?:TemplateSource; }
 /** Internal runtime form of one preprocess block: its steps plus the
  * resolved system ROIs they apply inside (undefined = full frame).
  * Never written to setting JSON; blocks carry roiRefs names instead. */

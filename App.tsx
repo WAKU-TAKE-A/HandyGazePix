@@ -4,7 +4,7 @@ import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
 import { createRunnableJob, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, migrateModelUris, uid } from './src/core/defaults';
-import { requiredModelKind } from './src/core/models';
+import { isTemplateKind, normalizeTemplateRect, requiredModelKind, roiFromTemplateRect, templateRectFromRoi, withDirectModelFile, withTemplateCrop } from './src/core/models';
 import { collectReferences, isReferenced } from './src/core/references';
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
 import { ExecutionEngine } from './src/core/engine';
@@ -20,11 +20,12 @@ import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
 import { TabIcon } from './src/ui/TabIcon';
 import { SelectionPicker, type SelectionItem } from './src/ui/SelectionPicker';
 import { ResultView } from './src/ui/ResultView';
-import type { FlowUnit, FrameRef, Job, ModelKind, RunResult, SourceKind, SystemDef } from './src/core/types';
+import type { FlowUnit, FrameRef, Job, ModelDef, ModelKind, Roi, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
+import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, copyToModelStorage, modelStorageUri, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
+import { cropTemplateImage } from './src/platform/templateImage';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
 import { saveCredential } from './src/platform/credentials';
 import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
@@ -72,7 +73,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.11';
+const JS_BUILD='2026-12-23.12';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -86,6 +87,12 @@ function AppInner(){
   const [cameraPosition,setCameraPosition]=useState<'back'|'front'|'external'>('back');
   const [commonRoiMasterId,setCommonRoiMasterId]=useState<string|undefined>(undefined);
   const [masterFlow,setMasterFlow]=useState<null|{step:'source'|'capture'|'confirm';sourceId?:string;photo?:{path:string;width:number;height:number}}>(null);
+  // Template creation (2026-12-24): import an image (file / capture),
+  // set a rectangular range with the ROI editor's drawing operation,
+  // crop natively into the model definition. The range/source live on
+  // the model (templateSource); no system ROI / master image is made.
+  type TemplateImage={uri:string;width:number;height:number;origin:'file'|'capture';sourceName?:string;captureConditionName?:string};
+  const [templateFlow,setTemplateFlow]=useState<null|{modelId:string;step:'method'|'captureCondition'|'capture'|'range';captureConditionName?:string;image?:TemplateImage;rangeRoi?:Roi|null;busy?:boolean}>(null);
   const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
   const [insertAt,setInsertAt]=useState<number|null>(null);
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
@@ -152,6 +159,84 @@ function AppInner(){
     const params=Object.fromEntries((MODEL_PARAM_DEFS[kind]??[]).filter(d=>d.default!==undefined).map(d=>[d.key,d.default as string|number|boolean]));
     setSystem(prev=>({...prev,models:[...(prev.models??[]),{id,name,kind,file:'',params}]}));
     return name;
+  };
+  const templateModel=()=>templateFlow?(system.models??[]).find(m=>m.id===templateFlow.modelId):undefined;
+  const defaultRangeRoi=(image:TemplateImage):Roi|null=>{try{return roiFromTemplateRect(normalizeTemplateRect({x:image.width/4,y:image.height/4,width:image.width/2,height:image.height/2},image.width,image.height),'テンプレート範囲')}catch{return null}};
+  const openTemplateRange=(modelId:string,image:TemplateImage,rangeRoi?:Roi|null)=>setTemplateFlow({modelId,step:'range',image,rangeRoi:rangeRoi===undefined?defaultRangeRoi(image):rangeRoi});
+  const templateFromFile=async(modelId:string)=>{
+    const ImagePicker=loadNativeModule('image-picker');
+    if(!ImagePicker){Alert.alert('テンプレート作成','ImagePickerを読み込めませんでした');return}
+    const r=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],quality:1});
+    if(r.canceled||!r.assets?.[0]){setTemplateFlow(null);return}
+    const a=r.assets[0];
+    if(!(a.width>0)||!(a.height>0)){Alert.alert('テンプレート作成','画像サイズを取得できませんでした。別の画像を選んでください');setTemplateFlow(null);return}
+    openTemplateRange(modelId,{uri:a.uri,width:a.width,height:a.height,origin:'file',sourceName:'画像ファイル'});
+  };
+  const templateFromCaptureCondition=async(modelId:string,conditionName:string)=>{
+    const cap=system.captureUnits.find(c=>c.name===conditionName);
+    if(!cap){Alert.alert('テンプレート作成',`撮像条件「${conditionName}」がありません`);return}
+    const source=system.sources.find(x=>x.id===cap.sourceId||x.name===cap.sourceName);
+    if(!source){Alert.alert('テンプレート作成',`画像ソースが見つかりません: ${cap.sourceName??cap.sourceId}`);return}
+    if(source.kind==='phone-back'||source.kind==='phone-front'||source.kind==='usb-uvc'){
+      setCameraPosition(source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back');
+      setTemplateFlow({modelId,step:'capture',captureConditionName:conditionName});
+      return;
+    }
+    try{
+      const frame=await captureFromSource(source);
+      if(!frame.uri)throw new Error('撮像結果に画像がありません');
+      if(!(frame.width>0)||!(frame.height>0))throw new Error(`撮像結果の画像サイズが不正です（${frame.width}×${frame.height}）`);
+      openTemplateRange(modelId,{uri:frame.uri,width:frame.width,height:frame.height,origin:'capture',sourceName:source.name,captureConditionName:conditionName});
+    }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e));setTemplateFlow({modelId,step:'method'})}
+  };
+  const templateCapturePhoto=async()=>{
+    if(!templateFlow)return;
+    const cap=system.captureUnits.find(c=>c.name===templateFlow.captureConditionName);
+    const source=cap?system.sources.find(x=>x.id===cap.sourceId||x.name===cap.sourceName):undefined;
+    try{
+      if(cap?.focusMode==='manual-distance')throw new Error('手動距離フォーカスは未対応です。撮像条件のフォーカスを tap / center / continuous にしてください');
+      if(!hasPermission)await cameraRef.current?.requestPermission();
+      if(cap?.focusMode==='center')await cameraRef.current?.focusCenter();
+      const photo=await cameraRef.current?.takePhoto();
+      if(!photo)throw new Error('撮像できませんでした。カメラが表示されているか確認してください');
+      if(!(photo.width>0)||!(photo.height>0))throw new Error(`撮像結果の画像サイズが不正です（${photo.width}×${photo.height}）`);
+      openTemplateRange(templateFlow.modelId,{uri:`file://${photo.path}`,width:photo.width,height:photo.height,origin:'capture',sourceName:source?.name,captureConditionName:templateFlow.captureConditionName});
+    }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e))}
+  };
+  const templateReEdit=(model:ModelDef)=>{
+    const src=model.templateSource;
+    if(!src)return;
+    openTemplateRange(model.id,{uri:src.file,width:src.width,height:src.height,origin:src.origin,sourceName:src.sourceName,captureConditionName:src.captureConditionName},roiFromTemplateRect(src.rect,'テンプレート範囲'));
+  };
+  const confirmTemplateRange=async()=>{
+    const model=templateModel();const image=templateFlow?.image;const rangeRoi=templateFlow?.rangeRoi;
+    if(!model||!image)return;
+    if(!rangeRoi){Alert.alert('テンプレート作成','範囲が描かれていません。画像上をドラッグして矩形を描いてください');return}
+    setTemplateFlow(f=>f?{...f,busy:true}:f);
+    try{
+      const rect=templateRectFromRoi(rangeRoi,image.width,image.height);
+      const sourceStored=await copyToModelStorage(image.uri,model.id,'source');
+      const dest=await modelStorageUri(model.id,'template','png');
+      await cropTemplateImage(sourceStored,rect,dest);
+      setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?withTemplateCrop(m,dest,{file:sourceStored,width:image.width,height:image.height,origin:image.origin,captureConditionName:image.captureConditionName,sourceName:image.sourceName,createdAt:new Date().toISOString(),rect}):m)}));
+      logDebug('info','model','template_created',{model:model.name,rect,origin:image.origin});
+      setTemplateFlow(null);
+      Alert.alert('テンプレート作成',`「${model.name}」を ${rect.width}×${rect.height}px で作成しました。元画像と範囲はモデル定義に保持され、「範囲を編集」で直せます`);
+    }catch(e){
+      setTemplateFlow(f=>f?{...f,busy:false}:f);
+      Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e));
+    }
+  };
+  const pickDirectModelFile=async(model:ModelDef)=>{
+    const DocumentPicker=loadNativeModule('document-picker');
+    if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}
+    try{
+      const picked=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});
+      if(picked.canceled)return;
+      const uri=picked.assets?.[0]?.uri;if(!uri)return;
+      const path=await copyToModelStorage(uri,model.id,'file');
+      setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?withDirectModelFile(m,path):m)}));
+    }catch(e){Alert.alert('モデルファイル',String(e))}
   };
   // Processed-image preview from a job preprocess block: upstream preprocess
   // blocks in order, each group carrying that block's ROI setting (roiRefs
@@ -677,17 +762,21 @@ function AppInner(){
       </>}
       {tab==='models'&&<>
         <Text style={styles.section}>モデル（{MODEL_KIND_LABELS['shape-template']}／NCC／ORB／ONNX、ブロックから名前で参照）</Text>
-        <Text style={styles.meta}>モデル生成に関わるパラメータ（勾配しきい値・最大特徴点数・ONNX入力サイズ/契約/ラベル等）はここ、探索・判定パラメータはブロック側にあります。参照中のモデルは削除できません（選択画面に✕が出ません）。</Text>
+        <Text style={styles.meta}>モデル生成に関わるパラメータ（勾配しきい値・最大特徴点数・ONNX入力サイズ/契約/ラベル等）はここ、探索・判定パラメータはブロック側にあります。参照中のモデルは削除できません（選択画面に✕が出ません）。テンプレート（形状/NCC/ORB）はファイルまたは撮像から画像を取り込み、範囲を設定して作成します（範囲設定はROIと同じ描画操作ですが、システムROI・マスター画像には登録されません）。ONNXはファイル選択のみです。</Text>
         <View style={styles.row}>
           {(Object.keys(MODEL_KIND_LABELS) as ModelKind[]).map(kind=><Button key={kind} title={`${MODEL_KIND_LABELS[kind]}追加`} onPress={()=>{const name=addModel(kind);setTab('models')}}/>)}
         </View>
         {(system.models??[]).map(model=>{const open=openIds.has(model.id)||model.id===focusModelId;const refs=references.get(`model:${model.name}`)??[];return <View key={model.id} style={styles.card}>
           <Pressable onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable>
           <Text style={styles.meta}>{model.file||'ファイル未設定'}{refs.length?` ／ 参照: ${refs.join('、')}`:' ／ 未参照'}</Text>
+          {model.templateSource&&<Text style={styles.meta}>元画像 {model.templateSource.width}×{model.templateSource.height}（{model.templateSource.origin==='capture'?`撮像${model.templateSource.captureConditionName?`: ${model.templateSource.captureConditionName}`:''}`:'ファイル'}）／ 範囲 x={model.templateSource.rect.x} y={model.templateSource.rect.y} {model.templateSource.rect.width}×{model.templateSource.rect.height}px</Text>}
+          {isTemplateKind(model.kind)&&model.file?<Image source={{uri:model.file}} style={{width:'100%',height:96,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
           {open&&<>
             <TextInput style={styles.input} value={model.name} onChangeText={name=>{const old=model.name;setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?{...m,name}:m)}));if(name&&name!==old){const rename=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,modelName:u.modelName===old?name:u.modelName,body:u.body?rename(u.body):u.body,cases:u.cases?.map(c=>({...c,units:rename(c.units)}))}));setJobs(prev=>prev.map(job=>({...job,units:rename(job.units)})))}}} placeholder="モデル名（ブロックのmodelNameで参照）"/>
-            <View style={styles.row}>
-              <Button title="ファイル選択" onPress={async()=>{const DocumentPicker=loadNativeModule('document-picker');if(!DocumentPicker){Alert.alert('ファイル選択','DocumentPickerを読み込めませんでした');return}try{const picked=await DocumentPicker.getDocumentAsync({copyToCacheDirectory:true});if(picked.canceled)return;const uri=picked.assets?.[0]?.uri;if(!uri)return;const path=await copyToMasterStorage(uri,model.id);setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?{...m,file:path}:m)}))}catch(e){Alert.alert('モデルファイル',String(e))}}}/>
+            <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
+              {isTemplateKind(model.kind)&&<Button title="画像からテンプレート作成" onPress={()=>setTemplateFlow({modelId:model.id,step:'method'})}/>}
+              {isTemplateKind(model.kind)&&model.templateSource&&<Button title="範囲を編集" onPress={()=>templateReEdit(model)}/>}
+              <Button title={isTemplateKind(model.kind)?'ファイル選択（切り取りなし）':'ファイル選択'} onPress={()=>{if(model.templateSource)Alert.alert('ファイル選択','選択したファイルをそのままテンプレートにし、保持中の元画像・範囲情報は破棄します。よろしいですか？',[{text:'キャンセル',style:'cancel'},{text:'ファイル選択へ',onPress:()=>void pickDirectModelFile(model)}]);else void pickDirectModelFile(model)}}/>
               {refs.length===0?<Pressable style={styles.deleteButton} onPress={()=>Alert.alert('モデルの削除',`「${model.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>deleteDefinition('model',model.name)}])}><Text style={styles.deleteButtonText}>モデル削除</Text></Pressable>:null}
             </View>
             {(MODEL_PARAM_DEFS[model.kind]??[]).map(def=><View key={def.key} style={{gap:4}}>
@@ -770,6 +859,26 @@ function AppInner(){
         <Image source={{uri:`file://${masterFlow.photo.path}`}} style={{width:'100%',height:360,resizeMode:'contain',backgroundColor:'#111'}}/>
         <View style={styles.row}><Button title="撮り直し" onPress={()=>setMasterFlow(f=>f?{...f,step:'capture',photo:undefined}:f)}/><Button title="OK、保存" onPress={()=>void masterSave()}/></View>
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
+      </>}
+    </View></Modal>
+    <SelectionPicker visible={templateFlow?.step==='method'} title={`テンプレート作成（${templateModel()?.name??''}）`} items={[...(templateModel()?.templateSource?['範囲を編集し直す']:[]),'ファイルから取り込む','撮像から取り込む']} onPick={method=>{const model=templateModel();if(!model)return;if(method==='範囲を編集し直す')templateReEdit(model);else if(method==='ファイルから取り込む')void templateFromFile(model.id);else setTemplateFlow({modelId:model.id,step:'captureCondition'})}} onCancel={()=>setTemplateFlow(null)}/>
+    <SelectionPicker visible={templateFlow?.step==='captureCondition'} title="撮像条件を選択" items={system.captureUnits.map(c=>{const src=system.sources.find(x=>x.id===c.sourceId||x.name===c.sourceName);return{label:`${c.name}（${src?`${src.name} / ${src.kind}`:'画像ソース不明'}）`,value:c.name,deletable:deletableNames.captureCondition.has(c.name)}})} deleteNoun="撮像条件" onDelete={name=>deleteDefinition('captureCondition',name)} onPick={name=>{if(templateFlow)void templateFromCaptureCondition(templateFlow.modelId,name)}} onCancel={()=>setTemplateFlow(f=>f?{modelId:f.modelId,step:'method'}:f)}/>
+    <Modal visible={templateFlow!==null&&(templateFlow.step==='capture'||templateFlow.step==='range')} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12,backgroundColor:'#f4f6f8'}}>
+      <Text style={styles.section}>テンプレート作成（{templateModel()?.name}）</Text>
+      {templateFlow?.step==='capture'&&<>
+        <Text>撮像（{templateFlow.captureConditionName}）</Text>
+        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
+        <View style={styles.row}><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像" onPress={()=>void templateCapturePhoto()}/></View>
+        <Button title="戻る" onPress={()=>setTemplateFlow(f=>f?{modelId:f.modelId,step:'captureCondition'}:f)}/>
+      </>}
+      {templateFlow?.step==='range'&&templateFlow.image&&<>
+        <Text>範囲設定（元画像 {templateFlow.image.width}×{templateFlow.image.height}、{templateFlow.image.origin==='capture'?`撮像: ${templateFlow.image.captureConditionName??templateFlow.image.sourceName??''}`:'ファイル'}）</Text>
+        <Text style={styles.meta}>この範囲はモデル定義自体の設定です。システムROI・マスター画像には登録されません。確定すると範囲を切り取った画像がテンプレートになり、元画像と範囲は再編集用にモデル定義へ保持されます。</Text>
+        <ScrollView style={{flex:1}}>
+          <RoiEditor title="テンプレート範囲" allowedModes={['rect']} hideIdentityFields initialSelectedId={templateFlow.rangeRoi?.id} hint="空いている場所をドラッグして矩形を描きます。矩形内ドラッグで移動、四隅のハンドルで大きさ変更。拡大・縮小・フィットと数値微調整も使えます。" emptyText="範囲がありません。画像上をドラッグして矩形を描いてください。" rois={templateFlow.rangeRoi?[templateFlow.rangeRoi]:[]} imageWidth={templateFlow.image.width} imageHeight={templateFlow.image.height} imageUri={templateFlow.image.uri} onChange={rois=>setTemplateFlow(f=>f?{...f,rangeRoi:rois.length?{...rois[rois.length-1],shape:'rect',name:'テンプレート範囲'}:null}:f)}/>
+        </ScrollView>
+        <Text>{(()=>{try{const r=templateFlow.rangeRoi?templateRectFromRoi(templateFlow.rangeRoi,templateFlow.image.width,templateFlow.image.height):null;return r?`切り取り範囲: x=${r.x} y=${r.y} ${r.width}×${r.height}px`:'切り取り範囲: 未設定'}catch(e){return `切り取り範囲: ${e instanceof Error?e.message:String(e)}`}})()}</Text>
+        <View style={styles.row}><Button title="キャンセル" onPress={()=>setTemplateFlow(null)}/><Button disabled={templateFlow.busy||!templateFlow.rangeRoi} title={templateFlow.busy?'切り取り中…':'この範囲でテンプレート確定'} onPress={()=>void confirmTemplateRange()}/></View>
       </>}
     </View></Modal>
     <Modal visible={previewUri!==null} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
