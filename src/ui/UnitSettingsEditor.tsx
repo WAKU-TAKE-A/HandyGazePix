@@ -6,6 +6,7 @@ import { requiredModelKind } from '../core/models';
 import { MODEL_KIND_LABELS } from '../core/unitCatalog';
 import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
 import { isValidName } from '../core/validate';
+import { enumOptionLabel } from '../core/labels';
 import { PreprocessStepsEditor } from './PreprocessStepsEditor';
 import { SelectionPicker, type SelectionItem } from './SelectionPicker';
 
@@ -134,12 +135,12 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
         {paramDef.description ? <Text style={styles.meta}>{paramDef.description}</Text> : null}
         {paramDef.type === 'enum' ? (
           <Button
-            title={`${String(value ?? paramDef.default ?? '未選択')} を選択`}
+            title={`${enumOptionLabel(String(value ?? paramDef.default ?? '未選択'))} を選択`}
             onPress={() => setEnumPicker({ key: paramDef.key, label: paramDef.label, options: paramDef.options ?? [], current: String(value ?? paramDef.default ?? '') })}
           />
         ) : paramDef.type === 'boolean' ? (
           <View style={styles.row}>
-            <Text>{value === undefined ? `未設定（既定値: ${String(paramDef.default ?? false)}）` : String(value)}</Text>
+            <Text>{value === undefined ? `未設定（既定値: ${paramDef.default ? '有効' : '無効'}）` : value ? '有効' : '無効'}</Text>
             <Switch
               value={Boolean(value ?? paramDef.default ?? false)}
               onValueChange={(v) => setParam(paramDef.key, v)}
@@ -436,7 +437,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           <SelectionPicker
             visible={enumPicker !== null}
             title={`${enumPicker?.label ?? ''}を選択`}
-            items={enumPicker?.options ?? []}
+            items={(enumPicker?.options ?? []).map((o) => ({ label: enumOptionLabel(o), value: o }))}
             selectedValue={enumPicker?.current}
             onPick={(option) => { if (enumPicker) setParam(enumPicker.key, option); setEnumPicker(null); }}
             onCancel={() => setEnumPicker(null)}
