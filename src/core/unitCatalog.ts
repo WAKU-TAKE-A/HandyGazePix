@@ -306,8 +306,8 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     ],
     outputs: [out('timeout', 'タイムアウト', 'boolean')],
   },
-  { kind: 'break', label: 'break', implemented: 'js', params: [], outputs: [] },
-  { kind: 'continue', label: 'continue', implemented: 'js', params: [], outputs: [] },
+  { kind: 'break', label: '繰り返しを抜ける', implemented: 'js', params: [], outputs: [] },
+  { kind: 'continue', label: '次の繰り返しへ', implemented: 'js', params: [], outputs: [] },
   {
     kind: 'wait', label: '手動待機', implemented: 'js',
     params: [

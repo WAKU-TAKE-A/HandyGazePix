@@ -2226,3 +2226,20 @@ test('display dimensions swap only on quarter turns',()=>{
   assert.deepEqual(displayDimensions(4032,3024,270),{width:3024,height:4032});
   assert.deepEqual(displayDimensions(4032,3024,-90),{width:3024,height:4032});
 });
+
+const {SOURCE_KIND_LABELS,sourceKindLabel,focusModeLabel,enumOptionLabel,unitKindLabel}=require('../.test-build/labels.js');
+test('display labels are Japanese, JSON values unchanged',()=>{
+  assert.equal(SOURCE_KIND_LABELS['phone-back'],'スマホ背面カメラ');
+  assert.equal(sourceKindLabel('usb-uvc'),'USBカメラ');
+  assert.equal(sourceKindLabel('axis-vapix'),'Axisカメラ');
+  assert.equal(sourceKindLabel('onvif'),'ONVIFカメラ');
+  assert.equal(sourceKindLabel('image-file'),'画像ファイル');
+  assert.equal(sourceKindLabel('folder'),'フォルダ');
+  assert.equal(focusModeLabel('center'),'中央AF');
+  assert.equal(enumOptionLabel('auto'),'自動');
+  assert.equal(enumOptionLabel('union'),'結合');
+  // Technical proper names stay raw.
+  assert.equal(enumOptionLabel('TM_CCOEFF_NORMED'),'TM_CCOEFF_NORMED');
+  assert.equal(unitKindLabel('capture'),'撮像');
+  assert.equal(unitKindLabel('break'),'繰り返しを抜ける');
+});
