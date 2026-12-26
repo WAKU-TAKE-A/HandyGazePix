@@ -38,13 +38,33 @@ private val POSE_LANDMARK_NAMES = listOf(
 )
 
 class MlKitModule : Module() {
+  // Clients are created once and reused (2026-12-25): getClient() per
+  // analyze() call repeated client/model setup on every capture.
+  private val textRecognizer by lazy {
+    TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+  }
+  private val barcodeScanner by lazy { BarcodeScanning.getClient() }
+  private val objectDetector by lazy {
+    ObjectDetection.getClient(
+      ObjectDetectorOptions.Builder()
+        .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+        .enableMultipleObjects()
+        .enableClassification()
+        .build()
+    )
+  }
+  private val poseDetector by lazy {
+    PoseDetection.getClient(PoseDetectorOptions.Builder().build())
+  }
+  private val faceDetector by lazy { FaceDetection.getClient() }
+
   override fun definition() = ModuleDefinition {
     Name("MlKit")
     AsyncFunction("analyze") { task: String, uri: String, promise: Promise ->
       try {
         val image = InputImage.fromFilePath(appContext.reactContext!!, Uri.parse(uri))
         when (task) {
-          "ocr" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build()).process(image)
+          "ocr" -> textRecognizer.process(image)
             .addOnSuccessListener { result ->
               promise.resolve(mapOf(
                 "text" to result.text,
@@ -55,7 +75,7 @@ class MlKitModule : Module() {
               ))
             }
             .addOnFailureListener { promise.reject("MLKIT_OCR", it.message, it) }
-          "barcode" -> BarcodeScanning.getClient().process(image)
+          "barcode" -> barcodeScanner.process(image)
             .addOnSuccessListener { list ->
               promise.resolve(mapOf(
                 "count" to list.size,
@@ -72,13 +92,7 @@ class MlKitModule : Module() {
           // Multiple objects + classification: without these options ML
           // Kit returns at most one object and no labels. A detection
           // without a classification label gets label "" and score 0.
-          "object-mlkit" -> ObjectDetection.getClient(
-            ObjectDetectorOptions.Builder()
-              .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-              .enableMultipleObjects()
-              .enableClassification()
-              .build()
-          ).process(image)
+          "object-mlkit" -> objectDetector.process(image)
             .addOnSuccessListener { list ->
               val detections = list.map { obj ->
                 val best = obj.labels.maxByOrNull { it.confidence }
@@ -94,7 +108,7 @@ class MlKitModule : Module() {
               ))
             }
             .addOnFailureListener { promise.reject("MLKIT_OBJECT", it.message, it) }
-          "pose-mlkit" -> PoseDetection.getClient(PoseDetectorOptions.Builder().build()).process(image)
+          "pose-mlkit" -> poseDetector.process(image)
             .addOnSuccessListener { pose ->
               promise.resolve(mapOf(
                 "count" to pose.allPoseLandmarks.size,
@@ -111,7 +125,7 @@ class MlKitModule : Module() {
               ))
             }
             .addOnFailureListener { promise.reject("MLKIT_POSE", it.message, it) }
-          "face" -> FaceDetection.getClient().process(image)
+          "face" -> faceDetector.process(image)
             .addOnSuccessListener { list ->
               promise.resolve(mapOf(
                 "count" to list.size,

@@ -190,6 +190,92 @@ export function resolveOnnxParams(
   return out;
 }
 
+export interface OnnxInputSizeResolution {
+  /** Effective input size to resize to / build the tensor with, px. */
+  width: number;
+  height: number;
+  /** Where the effective size came from, per dimension combined. */
+  source: 'model' | 'defined' | 'mixed';
+  /** A static model dimension differs from the defined value. */
+  mismatch: boolean;
+  /** At least one of height/width is a dynamic (symbolic) dimension. */
+  dynamic: boolean;
+  /**
+   * False when the shape is not a readable 4D NCHW shape at all; the
+   * defined size is used and the caller must say so (never silently).
+   */
+  shapeReadable: boolean;
+  /** Static model dimensions, when the model fixes them. */
+  modelWidth?: number;
+  modelHeight?: number;
+}
+
+/**
+ * Decide the effective model input size from the session's input
+ * metadata shape (NCHW: shape[2] = height, shape[3] = width) and the
+ * size stored on the model definition (2026-12-26 device bug: an
+ * RF-DETR Nano with a fixed 384x384 input was fed the defined
+ * 640x640 and rejected it).
+ *
+ * A static dimension (positive integer) is the model's truth and wins
+ * over the defined value; a disagreement sets `mismatch` so the caller
+ * can log both values. A dynamic dimension (symbolic string, 0,
+ * negative, or missing element) takes the defined value. A shape that
+ * is not 4-dimensional, or carries an element that is neither a number
+ * nor a string, is unreadable: defined size plus `shapeReadable:
+ * false`, again for the caller to surface.
+ */
+export function resolveOnnxInputSize(
+  shape: readonly (number | string)[] | null | undefined,
+  definedWidth: number,
+  definedHeight: number,
+): OnnxInputSizeResolution {
+  for (const [key, value] of [['inputWidth', definedWidth], ['inputHeight', definedHeight]] as const) {
+    if (!Number.isInteger(value) || value < 1) {
+      throw new Error(`ONNX定義入力サイズ ${key} は正の整数でなければなりません（現在: ${value}）`);
+    }
+  }
+  const defined: OnnxInputSizeResolution = {
+    width: definedWidth,
+    height: definedHeight,
+    source: 'defined',
+    mismatch: false,
+    dynamic: false,
+    shapeReadable: false,
+  };
+  if (!Array.isArray(shape) || shape.length !== 4) return defined;
+  // Per dimension: positive integer = static, string / 0 / negative /
+  // missing element = dynamic, anything else = unreadable shape.
+  const dim = (value: number | string | undefined): number | 'dynamic' | 'unreadable' => {
+    if (value === undefined || typeof value === 'string') return 'dynamic';
+    if (typeof value !== 'number' || Number.isNaN(value)) return 'unreadable';
+    if (value <= 0) return 'dynamic';
+    return Number.isInteger(value) ? value : 'unreadable';
+  };
+  const height = dim(shape[2]);
+  const width = dim(shape[3]);
+  if (height === 'unreadable' || width === 'unreadable') return defined;
+  const modelHeight = typeof height === 'number' ? height : undefined;
+  const modelWidth = typeof width === 'number' ? width : undefined;
+  return {
+    width: modelWidth ?? definedWidth,
+    height: modelHeight ?? definedHeight,
+    source:
+      modelWidth !== undefined && modelHeight !== undefined
+        ? 'model'
+        : modelWidth === undefined && modelHeight === undefined
+          ? 'defined'
+          : 'mixed',
+    mismatch:
+      (modelWidth !== undefined && modelWidth !== definedWidth) ||
+      (modelHeight !== undefined && modelHeight !== definedHeight),
+    dynamic: modelWidth === undefined || modelHeight === undefined,
+    shapeReadable: true,
+    modelWidth,
+    modelHeight,
+  };
+}
+
 /**
  * RGBA (already resized to the model input size by the platform layer) to
  * NCHW float32: (pixel/255 - mean) / std per RGB channel. This loop only

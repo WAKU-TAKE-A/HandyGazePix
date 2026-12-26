@@ -6,6 +6,7 @@ import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint }
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
+import { imageHeaderFromBase64 } from '../core/imageHeader';
 
 // Image inspection runs in OpenCV (native), not in JS pixel loops.
 // The captured JPEG is decoded by OpenCV at full resolution; only the
@@ -53,6 +54,24 @@ async function frameBase64(uri: string): Promise<string> {
   const data = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
   cachedBase64 = { uri, data };
   return data;
+}
+
+// Dimensions/channels from the image header. toJSValue(mat) would
+// JPEG-encode the full frame into a base64 string just to read
+// cols/rows/type (fast-opencv C++ convertToJSI) — per inspection
+// block, on a full-resolution capture. Fall back to it only when the
+// header is unrecognized, and say so in the log.
+function matMetaFromBase64(cv: any, mat: any, base64: string): { cols: number; rows: number; channels: 1 | 3 } | null {
+  const header = imageHeaderFromBase64(base64);
+  if (header) return { cols: header.width, rows: header.height, channels: header.channels };
+  logDebug('warn', 'native', 'image_header_unrecognized_fallback_tojsvalue');
+  const meta = typeof cv.toJSValue === 'function' ? cv.toJSValue(mat) : null;
+  if (!meta) return null;
+  return {
+    cols: Number(meta.cols ?? 0),
+    rows: Number(meta.rows ?? 0),
+    channels: typeof meta.type === 'number' && ((meta.type >> 3) & 511) + 1 === 1 ? 1 : 3,
+  };
 }
 
 function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: number, offsetY: number): any {
@@ -690,11 +709,15 @@ export async function inspectWithOpenCV(
     return result;
   }
   const roi = unit.rois?.[0];
+  const base64Started = Date.now();
   const base64 = await frameBase64(frame.uri);
+  const base64Ms = Date.now() - base64Started;
+  const decodeStarted = Date.now();
   let mat = cv.base64ToMat(base64); // BGR or grayscale, full resolution
-  const matMeta = typeof cv.toJSValue === 'function' ? cv.toJSValue(mat) : null;
-  const actualW = Number(matMeta?.cols ?? 0) > 0 ? Number(matMeta.cols) : frame.width;
-  const actualH = Number(matMeta?.rows ?? 0) > 0 ? Number(matMeta.rows) : frame.height;
+  const decodeMs = Date.now() - decodeStarted;
+  const matMeta = matMetaFromBase64(cv, mat, base64);
+  const actualW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
+  const actualH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
   const effectiveFrame: FrameRef = actualW !== frame.width || actualH !== frame.height
     ? { ...frame, width: actualW, height: actualH }
     : frame;
@@ -707,8 +730,7 @@ export async function inspectWithOpenCV(
   // Raw channel count from the Mat type already fetched above
   // (CV type = depth + (channels-1) << 3). A grayscale file is 1-channel
   // from the start; color steps on it are reasoned errors.
-  const rawChannels: 1 | 3 =
-    typeof matMeta?.type === 'number' && ((matMeta.type >> 3) & 511) + 1 === 1 ? 1 : 3;
+  const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
   // Preprocess first on the full frame, carrying the domain: a group
   // without ROI is full-frame, with ROI it restricts the domain to the
   // ROI union. Then crop to the inspection ROI for measurement.
@@ -1001,7 +1023,7 @@ export async function inspectWithOpenCV(
     } catch {
       // Template already single-channel.
     }
-    const templMeta = typeof cv.toJSValue === 'function' ? cv.toJSValue(templ) : null;
+    const templMeta = matMetaFromBase64(cv, templ, templateBase64);
     const templW = Number(templMeta?.cols ?? 0);
     const templH = Number(templMeta?.rows ?? 0);
     if (templW > 0 && templH > 0 && (templW > width || templH > height)) {
@@ -1175,6 +1197,8 @@ export async function inspectWithOpenCV(
   logDebug('info', 'native', `opencv_inspect:${type}`, {
     region: `${width}x${height}`,
     ms: Date.now() - started,
+    base64Ms,
+    decodeMs,
   });
   cv.clearBuffers?.();
   return result;
@@ -1559,11 +1583,10 @@ export async function prepareMaskedInput(
   }
   const base64 = await frameBase64(frame.uri!);
   const src = cv.base64ToMat(base64);
-  const matMeta = typeof cv.toJSValue === 'function' ? cv.toJSValue(src) : null;
-  const actualW = Number(matMeta?.cols ?? 0) > 0 ? Number(matMeta.cols) : frame.width;
-  const actualH = Number(matMeta?.rows ?? 0) > 0 ? Number(matMeta.rows) : frame.height;
-  const rawChannels: 1 | 3 =
-    typeof matMeta?.type === 'number' && ((matMeta.type >> 3) & 511) + 1 === 1 ? 1 : 3;
+  const matMeta = matMetaFromBase64(cv, src, base64);
+  const actualW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
+  const actualH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
+  const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
   // Preprocess on the full frame, carrying the domain (same as the
   // OpenCV inspection path). The mask itself comes from the plan
   // (ROI ∩ domain as a run-length region), so it is applied once, here.

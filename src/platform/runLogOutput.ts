@@ -39,6 +39,7 @@ export interface UnitLogInfo {
 }
 
 const MAX_KEEP_DIRS = 30;
+let prunedThisProcess = false;
 
 let fsCache: any = null;
 function fs(): any {
@@ -116,7 +117,13 @@ export async function createRunLogSession(jobName: string, limits?: Partial<RunL
   const extDir = getExternalFilesDir();
   const baseDirPath = (extDir ? `${stripScheme(extDir)}/run_logs` : `${stripScheme(fs().documentDirectory)}run_logs`).replace(/\/+$/, '');
   ensureDir(baseDirPath);
-  pruneOldRunDirs(baseDirPath);
+  // Pruning scans the whole run_logs directory; doing it in front of
+  // every shutter press is per-run setup with no capture benefit.
+  // Once per app process is enough (next launch prunes again).
+  if (!prunedThisProcess) {
+    prunedThisProcess = true;
+    pruneOldRunDirs(baseDirPath);
+  }
 
   const folderName = `${timestampFolderName()}_${sanitizeName(jobName)}`;
   const dirPath = `${baseDirPath}/${folderName}`;

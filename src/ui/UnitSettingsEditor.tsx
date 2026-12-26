@@ -19,7 +19,9 @@ export interface UnitSettingsEditorProps {
   onChange: (unit: FlowUnit) => void;
   /** Names of the other units in the same job, for duplicate-name warnings. */
   existingNames?: string[];
-  captureConditionNames?: string[];
+  /** System capture conditions; the picker sets name AND id together
+   * (name-only left a stale captureUnitId behind, 2026-12-26). */
+  captureConditions?: { name: string; id: string }[];
   imageBlockNames?: string[];
   roiNames?: string[];
   /** System ROI name -> shape, so shape-dependent params can hide. */
@@ -58,7 +60,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditionNames = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditions = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition' | 'model'>(null);
   const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
   const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'output'; title: string; items: SelectionItem[]; current?: string }>(null);
@@ -399,7 +401,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               : pickerKind === 'roi' ? roiNames.map((name) => ({ label: name, value: name, deletable: deletableNames.roi?.has(name) ?? false }))
               : pickerKind === 'preprocessRef' ? preprocessDefNames.map((name) => ({ label: name, value: name, deletable: deletableNames.preprocess?.has(name) ?? false }))
               : pickerKind === 'master' ? masterNames.map((name) => ({ label: name, value: name, deletable: deletableNames.master?.has(name) ?? false }))
-              : pickerKind === 'captureCondition' ? captureConditionNames.map((name) => ({ label: name, value: name, deletable: deletableNames.captureCondition?.has(name) ?? false }))
+              : pickerKind === 'captureCondition' ? captureConditions.map((c) => ({ label: c.name, value: c.name, deletable: deletableNames.captureCondition?.has(c.name) ?? false }))
               : pickerKind === 'logic' ? blockNames : pickerKind === 'roiBlock' ? (roiBlockNames ?? blockNames) : (pickerKind === 'maskInput1' || pickerKind === 'maskInput2') ? [...(roiBlockNames ?? []), ...roiNames] : imageBlockNames}
             selectedValue={pickerKind === 'model' ? unit.modelName : pickerKind === 'captureCondition' ? unit.captureUnitName : pickerKind === 'preprocessRef' ? unit.preprocessRefName : pickerKind === 'master' ? unit.masterImageName : pickerKind === 'roiBlock' ? unit.roiBlockName : pickerKind === 'maskInput1' ? unit.maskInput1 : pickerKind === 'maskInput2' ? unit.maskInput2 : pickerKind === 'image' ? unit.captureBlockName : undefined}
             onDelete={onDeleteDefinition ? (item) => {
@@ -416,7 +418,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               else if (pickerKind === 'roiBlock') onChange({ ...unit, roiBlockName: item });
               else if (pickerKind === 'maskInput1') onChange({ ...unit, maskInput1: item });
               else if (pickerKind === 'maskInput2') onChange({ ...unit, maskInput2: item });
-              else if (pickerKind === 'captureCondition') onChange({ ...unit, captureUnitName: item });
+              else if (pickerKind === 'captureCondition') onChange({ ...unit, captureUnitName: item, captureUnitId: captureConditions.find((c) => c.name === item)?.id });
               else onChange({ ...unit, captureBlockName: item });
               setPickerKind(null);
             }}
@@ -461,7 +463,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                 style={styles.input}
                 value={unit.captureUnitName ?? ''}
                 placeholder="システム登録の撮像条件名"
-                onChangeText={(text) => onChange({ ...unit, captureUnitName: text })}
+                onChangeText={(text) => onChange({ ...unit, captureUnitName: text, captureUnitId: captureConditions.find((c) => c.name === text)?.id })}
                 autoCapitalize="none"
                 autoCorrect={false}
               />

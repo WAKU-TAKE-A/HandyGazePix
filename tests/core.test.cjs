@@ -2023,3 +2023,206 @@ test('template creation: validator accepts templateSource, rejects broken forms'
     templateSource:{file:'s.jpg',width:640,height:480,origin:'file',masterImageName:'マスター001',rect:{x:0,y:0,width:100,height:80}}}]};
   assert.ok(validateSystem(unknown).warnings.some(w=>/masterImageName/.test(w.path)));
 });
+
+const {StageTimer}=require('../.test-build/timing.js');
+test('stage timer splits elapsed time by mark',()=>{
+  let t=1000; const timer=new StageTimer(()=>t);
+  t+=30; assert.equal(timer.mark('permission'),30);
+  t+=1500; timer.mark('focus');
+  t+=880; timer.mark('take_photo');
+  t+=20; timer.mark('focus'); // repeated names accumulate
+  assert.deepEqual(timer.summary(),{totalMs:2430,stages:{permission:30,focus:1520,take_photo:880}});
+  assert.equal(timer.elapsedMs(),2430);
+});
+
+const {parseImageHeader,imageHeaderFromBase64}=require('../.test-build/imageHeader.js');
+test('image header parse avoids full-frame toJSValue',()=>{
+  // Minimal JPEG: SOI, APP0, SOF0 4032x3024 3 components
+  const jpeg=Buffer.from([0xff,0xd8,0xff,0xe0,0x00,0x10,0x4a,0x46,0x49,0x46,0x00,1,1,0,0,1,0,1,0,0,
+    0xff,0xc0,0x00,0x11,0x08,0x0b,0xd0,0x0f,0xc0,0x03,1,0x22,0,2,0x11,1,3,0x11,1]);
+  assert.deepEqual(parseImageHeader(new Uint8Array(jpeg)),{width:4032,height:3024,channels:3});
+  assert.deepEqual(imageHeaderFromBase64(jpeg.toString('base64')),{width:4032,height:3024,channels:3});
+  const gray=Buffer.from(jpeg); gray[29]=1;
+  assert.equal(parseImageHeader(new Uint8Array(gray)).channels,1);
+  // PNG IHDR 640x480 gray
+  const png=Buffer.alloc(26); png.set([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a],0);
+  png.writeUInt32BE(13,8); png.write('IHDR',12,'ascii'); png.writeUInt32BE(640,16); png.writeUInt32BE(480,20);
+  png[24]=8; png[25]=0;
+  assert.deepEqual(parseImageHeader(new Uint8Array(png)),{width:640,height:480,channels:1});
+  assert.equal(parseImageHeader(new Uint8Array([1,2,3])),null);
+  assert.equal(parseImageHeader(new Uint8Array(jpeg.subarray(0,10))),null);
+});
+
+const {resolveOnnxInputSize}=require('../.test-build/onnx.js');
+test('onnx input size: static model shape wins over defined 640 (RF-DETR Nano 384)',()=>{
+  const r=resolveOnnxInputSize([1,3,384,384],640,640);
+  assert.equal(r.width,384); assert.equal(r.height,384);
+  assert.equal(r.source,'model'); assert.equal(r.mismatch,true);
+  assert.equal(r.dynamic,false); assert.equal(r.shapeReadable,true);
+  assert.equal(r.modelWidth,384); assert.equal(r.modelHeight,384);
+  // agreeing defined values: no mismatch
+  const agree=resolveOnnxInputSize([1,3,384,384],384,384);
+  assert.equal(agree.mismatch,false); assert.equal(agree.source,'model');
+  // NCHW order: shape[2]=height, shape[3]=width
+  const rect=resolveOnnxInputSize([1,3,240,320],640,640);
+  assert.equal(rect.width,320); assert.equal(rect.height,240);
+});
+test('onnx input size: dynamic dimensions take the defined values',()=>{
+  for(const shape of [[1,3,'height','width'],[1,3,0,-1],['batch',3,'h','w'],[1,3,undefined,undefined]]){
+    const r=resolveOnnxInputSize(shape,640,480);
+    assert.equal(r.width,640,JSON.stringify(shape)); assert.equal(r.height,480);
+    assert.equal(r.source,'defined'); assert.equal(r.dynamic,true);
+    assert.equal(r.mismatch,false); assert.equal(r.shapeReadable,true);
+  }
+  // mixed: static height from the model, dynamic width from the definition
+  const mixed=resolveOnnxInputSize([1,3,384,'width'],640,640);
+  assert.equal(mixed.height,384); assert.equal(mixed.width,640);
+  assert.equal(mixed.source,'mixed'); assert.equal(mixed.dynamic,true);
+  assert.equal(mixed.mismatch,true); assert.equal(mixed.modelWidth,undefined);
+});
+test('onnx input size: unreadable shape falls back to defined with the flag set',()=>{
+  for(const shape of [null,undefined,[],[384,384],[1,3,384],[1,3,384,384,1],'384x384',[1,3,384.5,384],[1,3,null,384]]){
+    const r=resolveOnnxInputSize(shape,640,480);
+    assert.equal(r.width,640,JSON.stringify(shape)); assert.equal(r.height,480);
+    assert.equal(r.source,'defined'); assert.equal(r.shapeReadable,false);
+    assert.equal(r.mismatch,false);
+  }
+  assert.throws(()=>resolveOnnxInputSize([1,3,384,384],0,640),/inputWidth/);
+  assert.throws(()=>resolveOnnxInputSize([1,3,384,384],640,1.5),/inputHeight/);
+});
+
+const {resolveCaptureUnit,resolveImageSource,planRunPreview}=require('../.test-build/captureRefs.js');
+const capRefsSystem=()=>({
+  version:2,
+  sources:[
+    {id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:[]},
+    {id:'src-file',name:'画像ファイル001',kind:'image-file',uri:'file:///tmp/a.jpg',capabilities:[]},
+    {id:'src-folder',name:'フォルダ001',kind:'folder',uri:'file:///tmp/in',capabilities:[]},
+    {id:'src-axis',name:'Axis001',kind:'axis-vapix',uri:'http://192.168.0.10',capabilities:[]},
+    {id:'src-uvc',name:'USBカメラ001',kind:'usb-uvc',capabilities:[]},
+  ],
+  // Back camera first in the list: the old OR search found it by the
+  // stale id before reaching the file condition named by the block.
+  captureUnits:[
+    {id:'cap-back',name:'撮像条件001',sourceId:'src-back',sourceName:'スマホ背面カメラ',focusMode:'center'},
+    {id:'cap-file',name:'撮像条件002',sourceId:'src-file',sourceName:'画像ファイル001',focusMode:'center'},
+    {id:'cap-folder',name:'撮像条件003',sourceId:'src-folder',sourceName:'フォルダ001',focusMode:'center'},
+    {id:'cap-axis',name:'撮像条件004',sourceId:'src-axis',sourceName:'Axis001',focusMode:'center'},
+    {id:'cap-uvc',name:'撮像条件005',sourceId:'src-uvc',sourceName:'USBカメラ001',focusMode:'center'},
+  ],
+  rois:[],variables:[],
+});
+test('capture reference: name wins over a stale id (file condition, not back camera)',()=>{
+  const system=capRefsSystem();
+  const r=resolveCaptureUnit(system.captureUnits,{captureUnitName:'撮像条件002',captureUnitId:'cap-back'});
+  assert.equal(r.ok,true); assert.equal(r.value.id,'cap-file'); assert.equal(r.via,'name');
+  const src=resolveImageSource(system.sources,r.value);
+  assert.equal(src.ok,true); assert.equal(src.value.kind,'image-file');
+  // source resolution is name-first too, stale sourceId ignored
+  const stale=resolveImageSource(system.sources,{sourceName:'画像ファイル001',sourceId:'src-back'});
+  assert.equal(stale.ok,true); assert.equal(stale.value.id,'src-file');
+  // id only (legacy, no name) still resolves by id
+  const byId=resolveCaptureUnit(system.captureUnits,{captureUnitId:'cap-file'});
+  assert.equal(byId.ok,true); assert.equal(byId.via,'id');
+  const byIdEmptyName=resolveCaptureUnit(system.captureUnits,{captureUnitName:'',captureUnitId:'cap-file'});
+  assert.equal(byIdEmptyName.ok,true); assert.equal(byIdEmptyName.value.id,'cap-file');
+});
+test('capture reference: unknown name errors with a reason, never falls back to the id',()=>{
+  const system=capRefsSystem();
+  const r=resolveCaptureUnit(system.captureUnits,{captureUnitName:'撮像条件999',captureUnitId:'cap-back'});
+  assert.equal(r.ok,false); assert.match(r.reason,/撮像条件999/); assert.match(r.reason,/cap-back/);
+  const src=resolveImageSource(system.sources,{sourceName:'消えたソース',sourceId:'src-back'});
+  assert.equal(src.ok,false); assert.match(src.reason,/消えたソース/);
+  assert.equal(resolveCaptureUnit(system.captureUnits,{}).ok,false);
+  assert.equal(resolveCaptureUnit(system.captureUnits,{captureUnitId:'cap-gone'}).ok,false);
+});
+const capBlock=(name,condName,condId)=>({id:`u-${name}`,name,kind:'capture',captureUnitName:condName,captureUnitId:condId});
+const capJob=(name,units)=>({id:`job-${name}`,name,version:1,units,variables:[],finalJudgementExpression:'',imageSave:'none'});
+test('run preview plan: file/folder/network only needs no camera',()=>{
+  const system=capRefsSystem();
+  const fileOnly=planRunPreview(capJob('ファイルジョブ',[capBlock('撮像001','撮像条件002','cap-back')]),system);
+  assert.equal(fileOnly.needsCameraPreview,false);
+  assert.equal(fileOnly.hasUnresolved,false);
+  assert.equal(fileOnly.entries.length,1);
+  assert.equal(fileOnly.entries[0].source.kind,'image-file');
+  const mixedNonCamera=planRunPreview(capJob('混在非カメラ',[
+    capBlock('撮像001','撮像条件002'),capBlock('撮像002','撮像条件003'),capBlock('撮像003','撮像条件004'),
+  ]),system);
+  assert.equal(mixedNonCamera.needsCameraPreview,false);
+  assert.deepEqual(mixedNonCamera.entries.map(e=>e.source.kind),['image-file','folder','axis-vapix']);
+  const noCapture=planRunPreview(capJob('撮像なし',[{id:'u1',name:'待機001',kind:'wait',params:{}}]),system);
+  assert.equal(noCapture.needsCameraPreview,false); assert.equal(noCapture.entries.length,0);
+});
+test('run preview plan: camera anywhere (mixed / branch / repeat / job-call) needs preview',()=>{
+  const system=capRefsSystem();
+  const mixed=planRunPreview(capJob('混在',[
+    capBlock('撮像001','撮像条件002'),capBlock('撮像002','撮像条件001'),
+  ]),system);
+  assert.equal(mixed.needsCameraPreview,true);
+  const branch=planRunPreview(capJob('分岐',[
+    capBlock('撮像001','撮像条件002'),
+    {id:'u-sw',name:'分岐001',kind:'switch',cases:[
+      {id:'c1',label:'OK',condition:'true',units:[capBlock('撮像002','撮像条件005')]},
+      {id:'c2',label:'default',units:[]},
+    ]},
+  ]),system);
+  assert.equal(branch.needsCameraPreview,true);
+  assert.equal(branch.entries.length,2);
+  const repeat=planRunPreview(capJob('繰り返し',[
+    {id:'u-rep',name:'繰り返し001',kind:'repeat',params:{count:3},body:[capBlock('撮像001','撮像条件001')]},
+  ]),system);
+  assert.equal(repeat.needsCameraPreview,true);
+  const callee=capJob('呼出先',[capBlock('撮像001','撮像条件001')]);
+  const caller=capJob('呼出元',[
+    capBlock('撮像001','撮像条件002'),
+    {id:'u-call',name:'ジョブ呼出001',kind:'job-call',params:{jobName:'呼出先'}},
+  ]);
+  const viaCall=planRunPreview(caller,system,[caller,callee]);
+  assert.equal(viaCall.needsCameraPreview,true);
+  assert.equal(viaCall.entries.length,2);
+  // self-recursive job-call terminates
+  const selfCall=capJob('自己呼出',[{id:'u-self',name:'ジョブ呼出001',kind:'job-call',params:{jobName:'自己呼出'}}]);
+  assert.equal(planRunPreview(selfCall,system,[selfCall]).entries.length,0);
+});
+test('run preview plan: unresolved references are reported, not treated as camera',()=>{
+  const system=capRefsSystem();
+  const plan=planRunPreview(capJob('参照切れ',[
+    capBlock('撮像001','撮像条件999','cap-back'),
+    capBlock('撮像002','撮像条件002'),
+  ]),system);
+  assert.equal(plan.needsCameraPreview,false);
+  assert.equal(plan.hasUnresolved,true);
+  assert.match(plan.entries[0].unresolvedReason,/撮像条件999/);
+  assert.equal(plan.entries[1].source.kind,'image-file');
+  // capture condition resolves but its source does not
+  const broken={...system,captureUnits:[...system.captureUnits,
+    {id:'cap-broken',name:'撮像条件009',sourceId:'src-back',sourceName:'消えたソース',focusMode:'center'}]};
+  const plan2=planRunPreview(capJob('ソース切れ',[capBlock('撮像001','撮像条件009')]),broken);
+  assert.equal(plan2.needsCameraPreview,false);
+  assert.equal(plan2.hasUnresolved,true);
+  assert.match(plan2.entries[0].unresolvedReason,/消えたソース/);
+});
+
+const {photoOrientationToDisplayRotation,displayDimensions}=require('../.test-build/orientation.js');
+test('photo orientation to display rotation (VisionCamera Android device orientation)',()=>{
+  // Stored pixels are sensor-landscape (e.g. 4032x3024) in every case;
+  // the value is the clockwise rotation turning them to display
+  // orientation. landscape-left (device rotated clockwise, EXIF 1) is
+  // the only case where stored and display coordinates already agree.
+  assert.equal(photoOrientationToDisplayRotation('landscape-left'),0);
+  assert.equal(photoOrientationToDisplayRotation('portrait'),90);
+  assert.equal(photoOrientationToDisplayRotation('landscape-right'),180);
+  assert.equal(photoOrientationToDisplayRotation('portrait-upside-down'),270);
+  // Unknown/missing must not be silently invented as 0 (a real case).
+  assert.equal(photoOrientationToDisplayRotation(undefined),null);
+  assert.equal(photoOrientationToDisplayRotation(null),null);
+  assert.equal(photoOrientationToDisplayRotation(''),null);
+  assert.equal(photoOrientationToDisplayRotation('sideways'),null);
+});
+test('display dimensions swap only on quarter turns',()=>{
+  assert.deepEqual(displayDimensions(4032,3024,0),{width:4032,height:3024});
+  assert.deepEqual(displayDimensions(4032,3024,90),{width:3024,height:4032});
+  assert.deepEqual(displayDimensions(4032,3024,180),{width:4032,height:3024});
+  assert.deepEqual(displayDimensions(4032,3024,270),{width:3024,height:4032});
+  assert.deepEqual(displayDimensions(4032,3024,-90),{width:3024,height:4032});
+});

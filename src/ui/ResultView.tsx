@@ -300,10 +300,15 @@ export function ResultView({
   run,
   onRecapture,
   compact = false,
+  maxHeight,
 }: {
   run: RunResult;
   onRecapture?: () => void;
   compact?: boolean;
+  /** Overlay image height cap. The run tab passes a screen-height
+   * based value in landscape so the result fits the short screen;
+   * unset keeps the portrait defaults (420, compact 300). */
+  maxHeight?: number;
 }) {
   const [highlight, setHighlight] = useState<string | null>(null);
   const frame = displayFrame(run, highlight);
@@ -341,7 +346,7 @@ export function ResultView({
           frameHeight={frame.height}
           placed={placed}
           highlightUnit={highlight}
-          maxHeight={compact ? 300 : 420}
+          maxHeight={maxHeight ?? (compact ? 300 : 420)}
         />
       ) : (
         <Text>撮像画像がないため、結果テキストのみ表示します</Text>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { AppButton as Button } from './AppButton';
 
 // The one selection screen used everywhere: full screen, title (lowered by
@@ -28,12 +28,16 @@ export function SelectionPicker({ visible, title, items, onPick, onCancel, extra
   selectedValue?: string;
 }) {
   const [query, setQuery] = useState('');
+  // Landscape: the status-bar clearance paddingTop 48 wastes a large
+  // share of the short screen height; shrink it (portrait unchanged).
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const landscape = windowWidth > windowHeight;
   useEffect(() => { if (visible) setQuery(''); }, [visible, title]);
   const normalized = items.map((item) => (typeof item === 'string' ? { label: item, value: item } : item));
   const filtered = normalized.filter((item) => item.label.includes(query));
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onCancel}>
-      <View style={styles.container}>
+    <Modal visible={visible} animationType="slide" onRequestClose={onCancel} supportedOrientations={['portrait', 'landscape']}>
+      <View style={[styles.container, landscape && { paddingTop: 12 }]}>
         <Text style={styles.title}>{title}</Text>
         <TextInput
           style={styles.input}
