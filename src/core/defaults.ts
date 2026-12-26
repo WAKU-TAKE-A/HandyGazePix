@@ -1,5 +1,6 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 import { migrateModelUris } from './models';
+import { resolveImageSource } from './captureRefs';
 export { migrateModelUris } from './models';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
 export const defaultSystem=():SystemDef=>({version:2,masterImages:[],models:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},runLog:{overlayMaxMasks:20,overlayMaxRunsPerMask:3000,overlayMaxBlobs:500},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
@@ -31,7 +32,10 @@ export function createRunnableJob(system:SystemDef,jobs:Job[]):{system:SystemDef
     back={id:uid('src'),name:taken.has('スマホ背面カメラ')?freeName('画像ソース',taken):'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']};
     sources.push(back);
   }
-  let cap=captureUnits.find(c=>c.sourceId===back!.id||c.sourceName===back!.name);
+  // Reuse only a condition that actually resolves (name-first) to the
+  // back camera; a stale sourceId next to another sourceName would
+  // capture from that other source at runtime.
+  let cap=captureUnits.find(c=>{const r=resolveImageSource(sources,c);return r.ok&&r.value.id===back!.id});
   if(!cap){
     cap={id:uid('cap'),name:freeName('撮像条件',new Set(captureUnits.map(c=>c.name))),sourceId:back.id,sourceName:back.name,focusMode:'center'};
     captureUnits.push(cap);

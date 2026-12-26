@@ -77,8 +77,8 @@ export const MODEL_PARAM_DEFS: Record<string, ParamDef[]> = {
   ],
   'onnx': [
     en('contract', '出力契約', ['rf-detr', 'yolox', 'rf-detr-seg', 'generic'], { default: 'rf-detr', description: 'rf-detr=pred_logits+pred_boxes（物体検出）、yolox=[1,N,5+C]デコード済み出力、rf-detr-seg=pred_logits+pred_boxes+pred_masks（セグメンテーション）、generic=分類[1,C]logits または セグメンテーション[1,C,H,W]argmax。ブロック種別と合わない契約は検証エラー' }),
-    int('inputWidth', 'モデル入力幅', { min: 1, max: 4096, default: 640, unit: 'px', description: 'ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる' }),
-    int('inputHeight', 'モデル入力高さ', { min: 1, max: 4096, default: 640, unit: 'px' }),
+    int('inputWidth', 'モデル入力幅', { min: 1, max: 4096, default: 640, unit: 'px', description: 'ROIをモデル入力サイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。静的入力のモデルではモデル側の形状（セッションのinputMetadata）が優先され、この値は動的入力の場合のみ使う' }),
+    int('inputHeight', 'モデル入力高さ', { min: 1, max: 4096, default: 640, unit: 'px', description: '静的入力のモデルではモデル側の形状が優先され、この値は動的入力の場合のみ使う' }),
     num('meanR', '正規化mean R', { min: -2, max: 2, default: 0.485, description: '(pixel/255-mean)/stdで正規化。既定はImageNet（RF-DETR・分類向け）。YOLOXはmean=0、std=1が目安（モデル依存・推測）' }),
     num('meanG', '正規化mean G', { min: -2, max: 2, default: 0.456 }),
     num('meanB', '正規化mean B', { min: -2, max: 2, default: 0.406 }),
@@ -249,7 +249,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
 export const UNIT_KINDS: UnitTypeDef[] = [
   {
     kind: 'capture', label: '撮像', implemented: 'js',
-    note: 'captureUnitIdでシステム登録の撮像ユニットを指定する。',
+    note: 'captureUnitNameでシステム登録の撮像条件を指定する（名前優先。captureUnitIdは名前が無い場合のみ使う旧形式の参照で、名前と食い違うIDは使わない）。',
     params: [],
     outputs: [out('frameId', 'フレームID', 'string'), out('sourceId', 'ソースID', 'string'), out('width', '幅', 'integer', 'px'), out('height', '高さ', 'integer', 'px'), out('uri', '画像URI', 'string')],
   },

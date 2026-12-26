@@ -4,6 +4,7 @@ import { LEGACY_JUDGEMENT_PARAMS, MODEL_PARAM_DEFS, PREPROCESS_TYPES, findUnitTy
 import { MODEL_KINDS, modelParamKeys, requiredModelKind, templateSourceErrors } from './models';
 import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
+import { resolveCaptureUnit, resolveImageSource } from './captureRefs';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -313,12 +314,13 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (new Set(targets).size !== targets.length) c.error(p, '対象ブロックが重複しています');
       }
       if (unit.kind === 'capture') {
-        const refName = unit.captureUnitName;
-        const refId = unit.captureUnitId;
-        if (!refName && !refId) c.error(p, '撮像ユニットにはcaptureUnitNameが必要です');
+        // Name-first, same as runtime (core/captureRefs): a stale
+        // captureUnitId next to a captureUnitName must not make a
+        // broken name reference validate clean.
+        if (!unit.captureUnitName && !unit.captureUnitId) c.error(p, '撮像ユニットにはcaptureUnitNameが必要です');
         else if (ctx.system) {
-          const found = ctx.system.captureUnits.some((cu) => cu.name === refName || cu.id === refId);
-          if (!found) c.reassign(p, `撮像ユニット「${String(refName ?? refId)}」がシステムにありません。再割り当てが必要です`);
+          const resolved = resolveCaptureUnit(ctx.system.captureUnits ?? [], unit);
+          if (!resolved.ok) c.reassign(p, `${resolved.reason}。再割り当てが必要です`);
         }
       }
       if (unit.masterImageName || unit.masterImageId) {
@@ -516,8 +518,8 @@ export function validateSystem(system: any): ValidationResult {
     if (!isValidName(cu.name)) c.error(`system.captureUnits[${i}].name`, '撮像ユニット名は半角英数・日本語・アンダースコアのみ使えます');
     if (capNames.has(cu.name)) c.error(`system.captureUnits[${i}]`, `撮像ユニット名「${cu.name}」が重複しています`, 'duplicate-name');
     capNames.add(cu.name);
-    const found = (system.sources ?? []).some((s: any) => s.id === cu.sourceId || s.name === cu.sourceName);
-    if (!found) c.error(`system.captureUnits[${i}]`, '参照先の画像ソースがありません', 'broken-reference');
+    const resolvedSource = resolveImageSource(system.sources ?? [], cu);
+    if (!resolvedSource.ok) c.error(`system.captureUnits[${i}]`, `参照先の画像ソースが解決できません: ${resolvedSource.reason}`, 'broken-reference');
     if (!['tap', 'center', 'continuous', 'manual-distance'].includes(cu.focusMode)) {
       c.error(`system.captureUnits[${i}].focusMode`, `未知のフォーカス方式です: ${String(cu.focusMode)}`);
     }

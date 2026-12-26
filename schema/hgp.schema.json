@@ -9,7 +9,7 @@
       "kind": "capture",
       "label": "撮像",
       "implemented": "js",
-      "note": "captureUnitIdでシステム登録の撮像ユニットを指定する。",
+      "note": "captureUnitNameでシステム登録の撮像条件を指定する（名前優先。captureUnitIdは名前が無い場合のみ使う旧形式の参照で、名前と食い違うIDは使わない）。",
       "params": [],
       "outputs": [
         {
@@ -2598,7 +2598,7 @@
           "max": 4096,
           "default": 640,
           "unit": "px",
-          "description": "ROIをこのサイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。モデルの固定入力サイズに合わせる"
+          "description": "ROIをモデル入力サイズへ明示的にリサイズして入力する（検査画像の黙った縮小ではない。アスペクト比は保たない）。静的入力のモデルではモデル側の形状（セッションのinputMetadata）が優先され、この値は動的入力の場合のみ使う"
         },
         {
           "key": "inputHeight",
@@ -2608,7 +2608,8 @@
           "min": 1,
           "max": 4096,
           "default": 640,
-          "unit": "px"
+          "unit": "px",
+          "description": "静的入力のモデルではモデル側の形状が優先され、この値は動的入力の場合のみ使う"
         },
         {
           "key": "meanR",

@@ -5,6 +5,7 @@ import {
   decodeClassification,
   decodeDetection,
   decodeSegmentation,
+  resolveOnnxInputSize,
   resolveOnnxParams,
   type OnnxInspectionType,
   type OnnxTensor,
@@ -45,6 +46,74 @@ function getSession(ort: any, modelUri: string, cacheKey?: string): Promise<any>
       }
     })();
     sessionCache.set(key, cached);
+  }
+  return cached;
+}
+
+/**
+ * Drop every cached session and probe result. Called when a model
+ * file is picked again: the stored path is the same, so a cached
+ * session would keep serving the old model's input shape. Sessions
+ * for other models are recreated lazily on next use.
+ */
+export function invalidateOnnxSessions(): void {
+  sessionCache.clear();
+  probeCache.clear();
+}
+
+export interface OnnxInputProbe {
+  inputName: string;
+  /** Raw NCHW shape from inputMetadata, or null when unreadable. */
+  shape: (number | string)[] | null;
+}
+
+// Probe results (input shape per model file) for the model editor:
+// opening a session just to show the fixed input size. Shares
+// sessionCache with inference (keyed by file here; inference keys by
+// definition hash, so a probed model may hold one extra session).
+const probeCache = new Map<string, Promise<OnnxInputProbe>>();
+
+function inputShapeOf(session: any, inputName: string): (number | string)[] | null {
+  const metadata: any[] = Array.isArray(session?.inputMetadata) ? session.inputMetadata : [];
+  // Match by input name; only fall back to the first entry when the
+  // metadata carries no names at all (never guess among named inputs).
+  const entry =
+    metadata.find((m) => m?.name === inputName) ??
+    (metadata.some((m) => typeof m?.name === 'string' && m.name !== '') ? undefined : metadata[0]);
+  if (!entry || entry.isTensor === false || !Array.isArray(entry.shape) || entry.shape.length === 0) {
+    return null;
+  }
+  return [...entry.shape];
+}
+
+/**
+ * Open (or reuse) the session for a model file and read its input
+ * shape, without running inference. Throws a reasoned error when the
+ * runtime or the model file cannot be loaded; an unreadable shape is
+ * reported as shape: null, not an exception, so the editor can fall
+ * back to the defined size with that fact shown.
+ */
+export function probeOnnxInput(modelUri: string): Promise<OnnxInputProbe> {
+  let cached = probeCache.get(modelUri);
+  if (!cached) {
+    cached = (async () => {
+      const ort = loadNativeModule('onnx');
+      if (!ort?.InferenceSession) {
+        throw new Error('ONNX Runtimeモジュールが読み込めません（設定タブで読み込み確認してください）');
+      }
+      const session = await getSession(ort, modelUri);
+      const inputName = session.inputNames?.[0];
+      if (!inputName) {
+        throw new Error(`ONNXモデルに入力がありません（${modelUri}）`);
+      }
+      return { inputName, shape: inputShapeOf(session, inputName) };
+    })();
+    // A failed probe must not stick: fixing the file and reopening
+    // the editor retries instead of replaying the old error.
+    cached.catch(() => {
+      if (probeCache.get(modelUri) === cached) probeCache.delete(modelUri);
+    });
+    probeCache.set(modelUri, cached);
   }
   return cached;
 }
@@ -119,6 +188,42 @@ export async function inspectWithOnnx(
   }
 
   const started = Date.now();
+  // Session first, resize second (2026-12-26 device bug): a model
+  // with a static input shape (RF-DETR Nano: 384x384) rejects any
+  // other size, so the effective size comes from the session's
+  // inputMetadata whenever the model fixes it. The defined
+  // inputWidth/inputHeight only fills dynamic dimensions. A mismatch
+  // or an unreadable shape is logged with both values, never silent.
+  const session = await getSession(ort, params.modelUri, typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined);
+  const inputName = session.inputNames?.[0];
+  if (!inputName) {
+    throw new Error(`ONNXモデルに入力がありません（${params.modelUri}）`);
+  }
+  const inputShape = inputShapeOf(session, inputName);
+  const size = resolveOnnxInputSize(inputShape, params.inputWidth, params.inputHeight);
+  if (!size.shapeReadable) {
+    logDebug('warn', 'native', 'onnx_input_shape_unreadable', {
+      contract: params.contract,
+      modelUri: params.modelUri,
+      inputName,
+      shape: inputShape,
+      definedWidth: params.inputWidth,
+      definedHeight: params.inputHeight,
+    });
+  } else if (size.mismatch) {
+    logDebug('warn', 'native', 'onnx_input_size_mismatch', {
+      contract: params.contract,
+      modelUri: params.modelUri,
+      inputName,
+      shape: inputShape,
+      definedWidth: params.inputWidth,
+      definedHeight: params.inputHeight,
+      modelWidth: size.modelWidth,
+      modelHeight: size.modelHeight,
+      effectiveWidth: size.width,
+      effectiveHeight: size.height,
+    });
+  }
   const actions: any[] = [];
   if (cropWidth < frame.width || cropHeight < frame.height) {
     actions.push({ crop: { originX: b.x0, originY: b.y0, width: cropWidth, height: cropHeight } });
@@ -126,7 +231,7 @@ export async function inspectWithOnnx(
   // Explicit model-contract resize (aspect ratio is not preserved; no
   // letterbox). Done by the library, never by a JS pixel loop over the
   // full-resolution image.
-  actions.push({ resize: { width: params.inputWidth, height: params.inputHeight } });
+  actions.push({ resize: { width: size.width, height: size.height } });
   let manipulated: any;
   try {
     manipulated = await manipulator.manipulateAsync(inputUri, actions, {
@@ -136,7 +241,7 @@ export async function inspectWithOnnx(
     });
   } catch (e) {
     throw new Error(
-      `モデル入力へのリサイズに失敗しました（${cropWidth}x${cropHeight} -> ${params.inputWidth}x${params.inputHeight}）: ${e instanceof Error ? e.message : String(e)}`,
+      `モデル入力へのリサイズに失敗しました（${cropWidth}x${cropHeight} -> ${size.width}x${size.height}）: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
   if (!manipulated?.base64) throw new Error('リサイズ結果に画像データがありません');
@@ -144,31 +249,20 @@ export async function inspectWithOnnx(
   // does the same). The decoded image is model-input size only.
   const jpeg = require('jpeg-js');
   const decoded = jpeg.decode(base64ToBytes(manipulated.base64), { useTArray: true });
-  if (decoded.width !== params.inputWidth || decoded.height !== params.inputHeight) {
+  if (decoded.width !== size.width || decoded.height !== size.height) {
     throw new Error(
-      `リサイズ結果のサイズがモデル入力と合いません: 期待 ${params.inputWidth}x${params.inputHeight}、実際 ${decoded.width}x${decoded.height}`,
+      `リサイズ結果のサイズがモデル入力と合いません: 期待 ${size.width}x${size.height}、実際 ${decoded.width}x${decoded.height}`,
     );
   }
-  const input = buildInputTensor(
-    decoded.data,
-    params.inputWidth,
-    params.inputHeight,
-    params.mean,
-    params.std,
-  );
+  const input = buildInputTensor(decoded.data, size.width, size.height, params.mean, params.std);
 
-  const session = await getSession(ort, params.modelUri, typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined);
-  const inputName = session.inputNames?.[0];
-  if (!inputName) {
-    throw new Error(`ONNXモデルに入力がありません（${params.modelUri}）`);
-  }
-  const tensor = new ort.Tensor('float32', input, [1, 3, params.inputHeight, params.inputWidth]);
+  const tensor = new ort.Tensor('float32', input, [1, 3, size.height, size.width]);
   let rawOutputs: Record<string, any>;
   try {
     rawOutputs = await session.run({ [inputName]: tensor });
   } catch (e) {
     throw new Error(
-      `ONNX推論に失敗しました（契約: ${params.contract}、入力: ${inputName} [1, 3, ${params.inputHeight}, ${params.inputWidth}]）: ${e instanceof Error ? e.message : String(e)}`,
+      `ONNX推論に失敗しました（契約: ${params.contract}、入力: ${inputName} [1, 3, ${size.height}, ${size.width}]）: ${e instanceof Error ? e.message : String(e)}`,
     );
   }
   const outputs: Record<string, OnnxTensor> = {};
@@ -184,8 +278,8 @@ export async function inspectWithOnnx(
     sourceHeight: cropHeight,
     offsetX: b.x0,
     offsetY: b.y0,
-    inputWidth: params.inputWidth,
-    inputHeight: params.inputHeight,
+    inputWidth: size.width,
+    inputHeight: size.height,
   };
   const decodedResult =
     type === 'onnx-detection'
@@ -197,6 +291,10 @@ export async function inspectWithOnnx(
   logDebug('info', 'native', `onnx_inspect:${type}`, {
     contract: params.contract,
     ms: Date.now() - started,
+    inputShape,
+    inputWidth: size.width,
+    inputHeight: size.height,
+    inputSizeSource: size.source,
     outputs: Object.entries(outputs).map(([name, t]) => `${name}=[${t.dims.join(',')}]`),
   });
   return result;
