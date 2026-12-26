@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
@@ -17,6 +17,7 @@ import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, un
 import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
 import { StageTimer } from './src/core/timing';
+import { photoOrientationToDisplayRotation } from './src/core/orientation';
 import { MLKIT_TYPES } from './src/core/mlkitMask';
 import { preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
@@ -78,7 +79,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.14';
+const JS_BUILD='2026-12-23.15';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -90,8 +91,29 @@ function AppInner(){
   const [stats,setStats]=useState({total:0,ok:0,ng:0,busy:0});
   const [status,setStatus]=useState('準備完了');
   const [cameraPosition,setCameraPosition]=useState<'back'|'front'|'external'>('back');
+  // Portrait/landscape switching (2026-12-26): app.json orientation
+  // is 'default' (native setting, needs an APK rebuild to take
+  // effect). Portrait layout is unchanged; landscape only compacts
+  // the header/tab bar and sizes the camera box / result image from
+  // the window height so they fit the short screen. Other tabs are
+  // ScrollViews and need no change.
+  const {width:windowWidth,height:windowHeight}=useWindowDimensions();
+  const landscape=windowWidth>windowHeight;
+  const cameraBoxHeight=landscape?Math.round(windowHeight*0.6):360;
+  const resultMaxHeight=landscape?Math.round(windowHeight*0.62):undefined;
+  const modalPaddingTop=landscape?12:48;
+  const prevWindowRef=useRef({width:windowWidth,height:windowHeight});
+  useEffect(()=>{
+    const prev=prevWindowRef.current;
+    if(prev.width===windowWidth&&prev.height===windowHeight)return;
+    prevWindowRef.current={width:windowWidth,height:windowHeight};
+    // Rotation resizes the preview surface; VisionCamera updates
+    // targetRotation itself, but onStopped may drop readiness until
+    // onStarted -- capture waits via waitReady before shooting.
+    logDebug('info','ui','orientation_change',{width:windowWidth,height:windowHeight,landscape,prevWidth:prev.width,prevHeight:prev.height});
+  },[windowWidth,windowHeight,landscape]);
   const [commonRoiMasterId,setCommonRoiMasterId]=useState<string|undefined>(undefined);
-  const [masterFlow,setMasterFlow]=useState<null|{step:'source'|'capture'|'confirm';sourceId?:string;photo?:{path:string;width:number;height:number}}>(null);
+  const [masterFlow,setMasterFlow]=useState<null|{step:'source'|'capture'|'confirm';sourceId?:string;photo?:{path:string;width:number;height:number;orientation?:string;isMirrored?:boolean}}>(null);
   // Template creation (2026-12-24): import an image (file / capture),
   // set a rectangular range with the ROI editor's drawing operation,
   // crop natively into the model definition. The range/source live on
@@ -131,6 +153,7 @@ function AppInner(){
   const [loggerInfo,setLoggerInfo]=useState(getLoggerInfo);
   const [lastFrameUri,setLastFrameUri]=useState<string|undefined>(undefined);
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
+  const [lastFrameOrientation,setLastFrameOrientation]=useState(0);
   const activeLogSessionRef=useRef<RunLogSession|null>(null);
   const stateRef=useRef({system,jobs,jobId});
   stateRef.current={system,jobs,jobId};
@@ -241,6 +264,9 @@ function AppInner(){
       const photo=await cameraRef.current?.takePhoto();
       if(!photo)throw new Error('撮像できませんでした。カメラが表示されているか確認してください');
       if(!(photo.width>0)||!(photo.height>0))throw new Error(`撮像結果の画像サイズが不正です（${photo.width}×${photo.height}）`);
+      // Template capture likewise keeps stored dimensions as-is;
+      // orientation is logged for later discrimination.
+      logDebug('info','model','template_capture_photo',{width:photo.width,height:photo.height,orientation:photo.orientation??null,displayRotation:photoOrientationToDisplayRotation(photo.orientation),isMirrored:photo.isMirrored??null});
       openTemplateRange(templateFlow.modelId,{uri:`file://${photo.path}`,width:photo.width,height:photo.height,origin:'capture',sourceName:source?.name,captureConditionName:templateFlow.captureConditionName});
     }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e))}
   };
@@ -337,7 +363,7 @@ function AppInner(){
       if(options?.simulation){
         // Simulation never takes a real photo: reuse the last captured
         // (saved) frame, or say plainly that there is none.
-        if(lastFrameUri)return{id:uid('frame'),sourceId:source.id,uri:lastFrameUri,width:lastFrameSize.width,height:lastFrameSize.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:source.kind==='phone-front'};
+        if(lastFrameUri)return{id:uid('frame'),sourceId:source.id,uri:lastFrameUri,width:lastFrameSize.width,height:lastFrameSize.height,timestamp:formatLocalIso(new Date()),orientation:lastFrameOrientation,mirrored:source.kind==='phone-front'};
         throw new Error('シミュレーションでは実撮像しません。先に通常実行で保存画像を作るか、画像ファイル／フォルダ撮像条件を使ってください');
       }
       const pos=source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back';
@@ -361,8 +387,14 @@ function AppInner(){
       // continuous: no one-shot focus call; the device keeps autofocusing.
       const photo=await cameraRef.current?.takePhoto();
       timer.mark('take_photo');
-      logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,...timer.summary()});
-      if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:pos==='front'}};
+      // FrameRef.orientation = clockwise degrees turning the stored
+      // pixels into display orientation (core/orientation). Stored
+      // width/height are kept as-is. An unrecognised orientation
+      // string is logged and recorded as 0 rather than guessed.
+      const displayRotation=photo?photoOrientationToDisplayRotation(photo.orientation):null;
+      if(photo&&displayRotation===null)logDebug('warn','camera','photo_orientation_unknown',{source:source.name,orientation:photo.orientation??null,width:photo.width,height:photo.height});
+      logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,photoOrientation:photo?.orientation??null,displayRotation,width:photo?.width??null,height:photo?.height??null,isMirrored:photo?.isMirrored??null,...timer.summary()});
+      if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});setLastFrameOrientation(displayRotation??0);return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:displayRotation??0,mirrored:photo.isMirrored??pos==='front'}};
     }
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
     throw new Error(`撮像できませんでした（${source.name} / ${source.kind}）。実行タブでカメラが表示されているか確認してください`);
@@ -380,7 +412,7 @@ function AppInner(){
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
     onUnitLog:async(info)=>{if(activeLogSessionRef.current)await saveUnitLog(activeLogSessionRef.current,info)},
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
-  }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize]);
+  }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize,lastFrameOrientation]);
 
   // Persistent variables (persist:true): start from the saved value,
   // write back after a real run. Simulation expands the saved value
@@ -639,6 +671,10 @@ function AppInner(){
   const masterCapture=async()=>{
     const photo=await cameraRef.current?.takePhoto();
     if(!photo){Alert.alert('マスター画像','撮像できませんでした');return}
+    // Master registration keeps the stored dimensions/orientation
+    // as-is (current spec); the capture orientation is logged so a
+    // portrait-registered master can be told apart later.
+    logDebug('info','master','capture_photo',{width:photo.width,height:photo.height,orientation:photo.orientation??null,displayRotation:photoOrientationToDisplayRotation(photo.orientation),isMirrored:photo.isMirrored??null});
     setMasterFlow(f=>f?{...f,step:'confirm',photo}:f);
   };
   const masterSave=async()=>{
@@ -719,8 +755,8 @@ function AppInner(){
   };
 
   return <View style={styles.root}>
-    <View style={styles.header}><Text style={styles.title}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
+    <View style={[styles.header,landscape&&{paddingTop:8,paddingBottom:8,flexDirection:'row',alignItems:'baseline',gap:12}]}><Text style={[styles.title,landscape&&{fontSize:18}]}>HandyGazePix</Text><Text>{status}</Text></View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
     <ScrollView contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
@@ -930,9 +966,9 @@ function AppInner(){
             the result view (collapsed, session active) so returning
             to capture does not pay camera session restart on the next
             shutter press (2026-12-25). */}
-        {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>}
+        {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>}
         {showResult&&lastRun&&lastRun.jobId===job.id&&!running
-          ? <ResultView run={lastRun} onRecapture={()=>setShowResult(false)}/>
+          ? <ResultView run={lastRun} maxHeight={resultMaxHeight} onRecapture={()=>setShowResult(false)}/>
           : <>
         {runPreview.needsCameraPreview
           ? <View style={styles.row}><Button title="背面" onPress={()=>setCameraPosition('back')}/><Button title="前面" onPress={()=>setCameraPosition('front')}/><Button title="外部(UVC)" onPress={()=>setCameraPosition('external')}/><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像してマスター登録" onPress={()=>void addMasterFromCapture()}/></View>
@@ -970,7 +1006,7 @@ function AppInner(){
         <Text>{job.name}: 全{stats.total}件 / OK {stats.ok} / NG {stats.ng}{stats.busy?` / BUSY ${stats.busy}`:''}</Text>
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
-        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact/>}</View>)}
+        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
@@ -1009,28 +1045,28 @@ function AppInner(){
       </>}
     </ScrollView>
     <SelectionPicker visible={masterFlow?.step==='source'} title="画像ソースを選択" items={system.sources.map(src=>({label:`${src.name}（${src.kind}）`,value:src.id,deletable:!isReferenced(references,'source',src.id)&&!isReferenced(references,'source',src.name)}))} deleteNoun="画像ソース" onDelete={id=>deleteDefinition('source',id)} onPick={async(id)=>{const src=system.sources.find(x=>x.id===id);if(!src)return;if(src.kind!=='phone-front'&&src.kind!=='phone-back'){try{const frame=await captureFromSource(src);if(frame.uri)await addMaster(frame.uri,frame.width,frame.height,'capture',src.name);setMasterFlow(null)}catch(e){Alert.alert('マスター画像',String(e))}return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}} onCancel={()=>setMasterFlow(null)}/>
-    <Modal visible={masterFlow!==null&&masterFlow.step!=='source'} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12,backgroundColor:'#f4f6f8'}}>
+    <Modal visible={masterFlow!==null&&masterFlow.step!=='source'} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12,backgroundColor:'#f4f6f8'}}>
       <Text style={styles.section}>マスター画像登録</Text>
       {masterFlow?.step==='capture'&&<>
         <Text>2. 撮像（{system.sources.find(x=>x.id===masterFlow.sourceId)?.name}）</Text>
-        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
+        <View style={[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像" onPress={()=>void masterCapture()}/></View>
         <Button title="戻る" onPress={()=>setMasterFlow({step:'source'})}/>
       </>}
       {masterFlow?.step==='confirm'&&masterFlow.photo&&<>
         <Text>3. 確認（{masterFlow.photo.width}×{masterFlow.photo.height}）</Text>
-        <Image source={{uri:`file://${masterFlow.photo.path}`}} style={{width:'100%',height:360,resizeMode:'contain',backgroundColor:'#111'}}/>
+        <Image source={{uri:`file://${masterFlow.photo.path}`}} style={{width:'100%',height:cameraBoxHeight,resizeMode:'contain',backgroundColor:'#111'}}/>
         <View style={styles.row}><Button title="撮り直し" onPress={()=>setMasterFlow(f=>f?{...f,step:'capture',photo:undefined}:f)}/><Button title="OK、保存" onPress={()=>void masterSave()}/></View>
         <Button title="キャンセル" onPress={()=>setMasterFlow(null)}/>
       </>}
     </View></Modal>
     <SelectionPicker visible={templateFlow?.step==='method'} title={`テンプレート作成（${templateModel()?.name??''}）`} items={[...(templateModel()?.templateSource?['範囲を編集し直す']:[]),'ファイルから取り込む','撮像から取り込む']} onPick={method=>{const model=templateModel();if(!model)return;if(method==='範囲を編集し直す')templateReEdit(model);else if(method==='ファイルから取り込む')void templateFromFile(model.id);else setTemplateFlow({modelId:model.id,step:'captureCondition'})}} onCancel={()=>setTemplateFlow(null)}/>
     <SelectionPicker visible={templateFlow?.step==='captureCondition'} title="撮像条件を選択" items={system.captureUnits.map(c=>{const resolved=resolveImageSource(system.sources,c);return{label:`${c.name}（${resolved.ok?`${resolved.value.name} / ${resolved.value.kind}`:'画像ソース不明'}）`,value:c.name,deletable:deletableNames.captureCondition.has(c.name)}})} deleteNoun="撮像条件" onDelete={name=>deleteDefinition('captureCondition',name)} onPick={name=>{if(templateFlow)void templateFromCaptureCondition(templateFlow.modelId,name)}} onCancel={()=>setTemplateFlow(f=>f?{modelId:f.modelId,step:'method'}:f)}/>
-    <Modal visible={templateFlow!==null&&(templateFlow.step==='capture'||templateFlow.step==='range')} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12,backgroundColor:'#f4f6f8'}}>
+    <Modal visible={templateFlow!==null&&(templateFlow.step==='capture'||templateFlow.step==='range')} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12,backgroundColor:'#f4f6f8'}}>
       <Text style={styles.section}>テンプレート作成（{templateModel()?.name}）</Text>
       {templateFlow?.step==='capture'&&<>
         <Text>撮像（{templateFlow.captureConditionName}）</Text>
-        <View style={styles.cameraBox}><CameraPanel ref={cameraRef} position={cameraPosition} onPermissionChange={setHasPermission}/></View>
+        <View style={[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像" onPress={()=>void templateCapturePhoto()}/></View>
         <Button title="戻る" onPress={()=>setTemplateFlow(f=>f?{modelId:f.modelId,step:'captureCondition'}:f)}/>
       </>}
@@ -1044,12 +1080,12 @@ function AppInner(){
         <View style={styles.row}><Button title="キャンセル" onPress={()=>setTemplateFlow(null)}/><Button disabled={templateFlow.busy||!templateFlow.rangeRoi} title={templateFlow.busy?'切り取り中…':'この範囲でテンプレート確定'} onPress={()=>void confirmTemplateRange()}/></View>
       </>}
     </View></Modal>
-    <Modal visible={previewUri!==null} animationType="slide"><View style={{flex:1,padding:16,paddingTop:48,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
+    <Modal visible={previewUri!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:landscape?Math.round(windowHeight*0.62):480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
     <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>{if(jobs.length<=1)return;const rest=jobs.filter(j=>j.id!==id);void clearRuns(id);setJobs(rest);if(jobId===id)setJobId(rest[0].id)}} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertAt!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const t=unitTemplates.find(x=>x.label===label);if(!t)return;const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}} onCancel={()=>setInsertAt(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
-    <Modal visible={Boolean(waitState)} transparent><View style={styles.modal}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
+    <Modal visible={Boolean(waitState)} transparent supportedOrientations={['portrait','landscape']}><View style={[styles.modal,landscape&&{marginTop:24}]}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
 }
 const styles=StyleSheet.create({

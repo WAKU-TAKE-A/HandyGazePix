@@ -2202,3 +2202,27 @@ test('run preview plan: unresolved references are reported, not treated as camer
   assert.equal(plan2.hasUnresolved,true);
   assert.match(plan2.entries[0].unresolvedReason,/消えたソース/);
 });
+
+const {photoOrientationToDisplayRotation,displayDimensions}=require('../.test-build/orientation.js');
+test('photo orientation to display rotation (VisionCamera Android device orientation)',()=>{
+  // Stored pixels are sensor-landscape (e.g. 4032x3024) in every case;
+  // the value is the clockwise rotation turning them to display
+  // orientation. landscape-left (device rotated clockwise, EXIF 1) is
+  // the only case where stored and display coordinates already agree.
+  assert.equal(photoOrientationToDisplayRotation('landscape-left'),0);
+  assert.equal(photoOrientationToDisplayRotation('portrait'),90);
+  assert.equal(photoOrientationToDisplayRotation('landscape-right'),180);
+  assert.equal(photoOrientationToDisplayRotation('portrait-upside-down'),270);
+  // Unknown/missing must not be silently invented as 0 (a real case).
+  assert.equal(photoOrientationToDisplayRotation(undefined),null);
+  assert.equal(photoOrientationToDisplayRotation(null),null);
+  assert.equal(photoOrientationToDisplayRotation(''),null);
+  assert.equal(photoOrientationToDisplayRotation('sideways'),null);
+});
+test('display dimensions swap only on quarter turns',()=>{
+  assert.deepEqual(displayDimensions(4032,3024,0),{width:4032,height:3024});
+  assert.deepEqual(displayDimensions(4032,3024,90),{width:3024,height:4032});
+  assert.deepEqual(displayDimensions(4032,3024,180),{width:4032,height:3024});
+  assert.deepEqual(displayDimensions(4032,3024,270),{width:3024,height:4032});
+  assert.deepEqual(displayDimensions(4032,3024,-90),{width:3024,height:4032});
+});

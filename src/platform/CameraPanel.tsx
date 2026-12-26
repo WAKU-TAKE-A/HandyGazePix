@@ -7,8 +7,22 @@ import { logDebug } from './logger';
 // VisionCamera is required only when this panel first renders (run tab),
 // never at app startup. If the require crashes natively, the breadcrumb
 // written by loadNativeModule identifies it on the next launch.
+export interface CapturedPhoto {
+  path: string;
+  /** Stored pixel dimensions (sensor orientation; a portrait-held
+   * shot still reports e.g. 4032x3024). Never swapped. */
+  width: number;
+  height: number;
+  /** VisionCamera PhotoFile.orientation: on Android the device
+   * orientation at capture ('portrait' | 'landscape-left' |
+   * 'landscape-right' | 'portrait-upside-down'). Convert with
+   * core/orientation.photoOrientationToDisplayRotation. */
+  orientation?: string;
+  isMirrored?: boolean;
+}
+
 export interface CameraPanelHandle {
-  takePhoto: () => Promise<{ path: string; width: number; height: number } | null>;
+  takePhoto: () => Promise<CapturedPhoto | null>;
   focusCenter: () => Promise<void>;
   requestPermission: () => Promise<boolean>;
   /** Resolves true once the camera session has started (preview running)
@@ -25,10 +39,14 @@ interface Props {
   /** Keep the session warm while hidden (result view on the run tab).
    * Defaults to true; the panel is only mounted where a camera is wanted. */
   isActive?: boolean;
+  /** Preview fit. Default 'cover' (VisionCamera default, portrait
+   * behaviour unchanged). Landscape passes 'contain' so the whole
+   * sensor field is visible instead of cropped top/bottom. */
+  resizeMode?: 'cover' | 'contain';
 }
 
 const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(function CameraPanelInner(
-  { position, onPermissionChange, isActive = true, vc },
+  { position, onPermissionChange, isActive = true, resizeMode = 'cover', vc },
   ref,
 ) {
   const cameraRef = useRef<any>(null);
@@ -91,9 +109,17 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
       logDebug('info', 'camera', 'take_photo_ok', {
         width: photo.width,
         height: photo.height,
+        orientation: photo.orientation,
+        isMirrored: photo.isMirrored,
         ms: Date.now() - started,
       });
-      return photo;
+      return {
+        path: photo.path,
+        width: photo.width,
+        height: photo.height,
+        orientation: photo.orientation,
+        isMirrored: photo.isMirrored,
+      };
     },
     focusCenter: async () => {
       const { width, height } = layoutRef.current;
@@ -147,6 +173,7 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
         style={StyleSheet.absoluteFill}
         device={device}
         isActive={isActive}
+        resizeMode={resizeMode}
         photo
         onInitialized={() =>
           logDebug('info', 'camera', 'camera_initialized', {
@@ -164,6 +191,9 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
           });
         }}
         onStopped={() => {
+          // Also fires when a screen rotation resizes the preview
+          // surface; readiness drops until onStarted, and capture
+          // waits via waitReady before shooting (App.tsx).
           setReady(false);
           logDebug('info', 'camera', 'camera_stopped', { position });
         }}
