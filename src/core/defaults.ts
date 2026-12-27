@@ -1,6 +1,7 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 import { migrateModelUris } from './models';
 import { resolveImageSource } from './captureRefs';
+import { renameBlockInJob, renameCaptureUnit } from './renames';
 export { migrateModelUris } from './models';
 export const uid=(p='id')=>`${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,8)}`;
 export const defaultSystem=():SystemDef=>({version:2,masterImages:[],models:[],preprocessDefs:[{id:'pre-def-001',name:'前処理定義001',steps:[{id:'pre-def-diff',type:'smoothed-difference',params:{small_ksize_x:3,small_ksize_y:3,large_ksize_x:31,large_ksize_y:31,offset:128}}]}],debugLog:{maxFileKiB:1024,generations:10},runLog:{overlayMaxMasks:20,overlayMaxRunsPerMask:3000,overlayMaxBlobs:500},sources:[{id:'src-back',name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']}],
@@ -229,27 +230,70 @@ export function migrateInlineRois(system:SystemDef,jobs:Job[]):{system:SystemDef
   return{system:{...system,rois},jobs:outJobs};
 }
 
-/** One-time rename of legacy names to 001 numbering, updating references. */
+/** Load/import migration. Runs on every startup, so it must be
+ * idempotent and must never rename a name the user chose: capture
+ * conditions and blocks keep any valid, unique name exactly as-is
+ * (the old form forced 撮像条件NNN / trailing-3-digits on every
+ * launch, rewinding GUI renames and breaking references it did not
+ * follow). Only names that cannot work as references are repaired:
+ * empty, invalid characters, or duplicates. A repaired unique name
+ * rewrites every reference (core/renames); a duplicate beyond the
+ * first is renamed without touching references, which resolve to
+ * the first definition by name. Inputs are not mutated. */
 export function migrateLegacyNames(system:SystemDef,jobs:Job[]):{system:SystemDef;jobs:Job[]}{
-  system={...system,captureUnits:system.captureUnits.map((c:any)=>{const{preprocess,...rest}=c;return rest})};
+  const validName=/^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$/;
+  const reserved=new Set(['true','false','OK','NG','and','or']);
+  system={...system,captureUnits:(system.captureUnits??[]).map((c:any)=>{const{preprocess,...rest}=c;return rest}),
+    masterImages:(system.masterImages??[]).map(m=>({...m}))};
   delete (system as any).backgroundExecution;
   ({system,jobs}=migrateInlinePreprocess(system,jobs));
   ({system,jobs}=migrateInlineRois(system,jobs));
   ({system,jobs}=migrateMeanFilterSteps(system,jobs));
   ({system,jobs}=migrateAreaColorToGray(system,jobs));
   ({system,jobs}=migrateModelUris(system,jobs));
-  const renames=new Map<string,string>();
-  const num=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
-  const condTaken=new Set(system.captureUnits.filter(c=>/^撮像条件\d{3}$/.test(c.name)).map(c=>c.name));
-  system.captureUnits.forEach(c=>{if(!/^撮像条件\d{3}$/.test(c.name)){const to=num('撮像条件',condTaken);renames.set(c.name,to);c.name=to}});
-  const fixStr=(v?:string)=>v&&renames.has(v)?renames.get(v):v;
-  (system.masterImages??[]).forEach(m=>{m.captureConditionName=fixStr(m.captureConditionName)});
-  system.rois.forEach(r=>{r.captureConditionName=fixStr(r.captureConditionName)});
-  const fixUnits=(units:FlowUnit[])=>units.forEach(u=>{
-    if(!/\d{3}$/.test(u.name)){const base=u.name.replace(/\d+$/,'');const taken=new Set(units.map(x=>x.name));const to=num(base,taken);renames.set(u.name,to);u.name=to}
-    u.captureUnitName=fixStr(u.captureUnitName);u.captureBlockName=fixStr(u.captureBlockName);
-    fixUnits(u.body??[]);(u.cases??[]).forEach(c=>fixUnits(c.units));
+  const numbered=(base:string,taken:Set<string>)=>{let n=1;while(taken.has(`${base}${String(n).padStart(3,'0')}`))n++;const name=`${base}${String(n).padStart(3,'0')}`;taken.add(name);return name};
+  // Capture conditions: repair empty / invalid / duplicate only.
+  {
+    const seen=new Set<string>();
+    const taken=new Set(system.captureUnits.map(c=>c.name).filter(n=>validName.test(n)));
+    for(const cap of [...system.captureUnits]){
+      const duplicate=seen.has(cap.name);
+      if(validName.test(cap.name)&&!duplicate){seen.add(cap.name);continue}
+      const to=numbered('撮像条件',taken);
+      if(duplicate){
+        // References by this name resolve to the first definition;
+        // renaming this one must not steal them. Blocks carrying
+        // this condition's id are healed to the new name.
+        system={...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name:to}:c)};
+        jobs=jobs.map(job=>({...job,units:(()=>{const walk=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,
+          captureUnitName:u.captureUnitId===cap.id?to:u.captureUnitName,
+          body:u.body?walk(u.body):u.body,cases:u.cases?.map(c=>({...c,units:walk(c.units)}))}));return walk(job.units)})()}));
+      }else{
+        ({system,jobs}=renameCaptureUnit(system,jobs,cap.id,to));
+      }
+      seen.add(to);
+    }
+  }
+  // Blocks, per job: repair empty / invalid / reserved / duplicate.
+  jobs=jobs.map(job=>{
+    let current=job;
+    const collect=(units:FlowUnit[]):FlowUnit[]=>units.flatMap(u=>[u,...collect(u.body??[]),...(u.cases??[]).flatMap(c=>collect(c.units??[]))]);
+    const seen=new Set<string>();
+    const taken=new Set(collect(current.units).map(u=>u.name).filter(n=>validName.test(n)&&!reserved.has(n)));
+    for(const unit of collect(current.units)){
+      const duplicate=seen.has(unit.name);
+      if(validName.test(unit.name)&&!reserved.has(unit.name)&&!duplicate){seen.add(unit.name);continue}
+      const base=(unit.name.replace(/[^A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]/g,'').replace(/\d+$/,'')||'ブロック');
+      const to=numbered(base,taken);
+      if(duplicate){
+        const walk=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?{...u,name:to}:{...u,body:u.body?walk(u.body):u.body,cases:u.cases?.map(c=>({...c,units:walk(c.units)}))});
+        current={...current,units:walk(current.units)};
+      }else{
+        current=renameBlockInJob(current,unit.id,to);
+      }
+      seen.add(to);
+    }
+    return current;
   });
-  jobs.forEach(j=>{fixUnits(j.units);renames.forEach((to,from)=>{j.finalJudgementExpression=j.finalJudgementExpression.split(`${from}.`).join(`${to}.`)})});
   return{system,jobs};
 }

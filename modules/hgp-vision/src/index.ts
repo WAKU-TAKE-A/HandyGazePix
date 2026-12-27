@@ -182,3 +182,26 @@ export function addAdbRequestListener(cb: (event: AdbRequestEvent) => void): { r
   }
   return { remove: () => {} };
 }
+
+export interface NormalizeOrientationResult {
+  ok: boolean;
+  error?: string;
+  /** True when pixels were actually rotated/flipped. */
+  normalized?: boolean;
+  exifOrientation?: number;
+  rotationDeg?: number;
+  flipHorizontal?: boolean;
+  width?: number;
+  height?: number;
+}
+
+/** Bake EXIF orientation into pixels, writing dst with no EXIF
+ * rotation left. Returns null when the native side predates this
+ * function (old APK + OTA JS); the caller logs and falls back. */
+export async function normalizeImageOrientation(
+  srcPath: string,
+  dstPath: string,
+): Promise<NormalizeOrientationResult | null> {
+  if (typeof native.normalizeImageOrientation !== 'function') return null;
+  return native.normalizeImageOrientation(srcPath, dstPath);
+}

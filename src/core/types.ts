@@ -71,11 +71,13 @@ export interface SystemDef { version:number; sources:ImageSource[]; captureUnits
  * never goes back to color. Undefined channels = 3 (color). Both are
  * runtime-only, derived deterministically from the preprocess groups;
  * never written to setting JSON. */
-/** width/height are the stored pixel dimensions (never swapped).
- * `orientation` is the clockwise rotation in degrees (0/90/180/270)
- * that turns the stored pixels into display orientation; see
- * src/core/orientation.ts for the definition, the VisionCamera basis
- * and the known EXIF-vs-stored coordinate limitation. */
+/** width/height are the orientation-normalized pixel dimensions:
+ * EXIF rotation is baked into the pixels right after capture
+ * (2026-12-27, platform/normalizeImage.ts), so `orientation` is 0
+ * and display / ML Kit / OpenCV / ONNX / overlay share these
+ * coordinates. Non-zero only on the old-APK fallback, where it is
+ * the clockwise rotation turning stored pixels into display
+ * orientation (src/core/orientation.ts). */
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; domain?:RunLengthRegion; channels?:1|3; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; domain?:RunLengthRegion; channels?:1|3; }
 /** One thing a block draws on the captured image, in captured-image
@@ -96,4 +98,4 @@ export type OverlayItem =
  * for redraw; the uri may be a cache file that no longer exists). */
 export interface OverlayFrame { uri?:string; width:number; height:number; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; overlay?:OverlayItem[]; overlayFrame?:OverlayFrame; overlayTruncated?:number; }
-export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }
+export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; judgementReasons?:string[]; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }

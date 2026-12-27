@@ -168,6 +168,7 @@ test('validate: logic reference and plaintext password rejected',()=>{
   const r=validateJob(job,{system:defSys(),jobs:[job]});
   assert.ok(r.errors.some(e=>/対象ブロック/.test(e.message)));
   const {validateSystem}=require('../.test-build/validate.js');
+const {collectReferences:collectRefsAudit,isReferenced:isRefAudit}=require('../.test-build/references.js');
   const sys=defSys();sys.sources.push({id:'s1',name:'カメラ001',kind:'axis-vapix',uri:'http://192.168.0.10',password:'secret',capabilities:[]});
   const sr=validateSystem(sys);
   assert.ok(sr.errors.some(e=>/平文/.test(e.message)));
@@ -434,6 +435,7 @@ test('simulation preprocess: grayscale methods, auto-threshold, simple-mean meas
 });
 test('system preprocess definition reference',async()=>{
   const {validateSystem}=require('../.test-build/validate.js');
+const {collectReferences:collectRefsAudit,isReferenced:isRefAudit}=require('../.test-build/references.js');
   const system=defaultSystem();
   assert.equal(validateSystem(system).errors.length,0);
   const job=defaultJob();
@@ -628,6 +630,7 @@ test('mean filter removed: steps migrate to blur, validator errors',()=>{
   const {migrateMeanFilterSteps}=require('../.test-build/defaults.js');
   const {PREPROCESS_TYPES}=require('../.test-build/unitCatalog.js');
   const {validateSystem}=require('../.test-build/validate.js');
+const {collectReferences:collectRefsAudit,isReferenced:isRefAudit}=require('../.test-build/references.js');
   assert.ok(!PREPROCESS_TYPES.some(t=>t.type==='mean'),'mean must not be offered');
   const system=defaultSystem();
   system.preprocessDefs=[{id:'pd',name:'前処理定義001',steps:[
@@ -774,6 +777,7 @@ test('validator: roiBlockName target and region system ROI',()=>{
   const sys2=defSys();
   sys2.rois.push({id:'roi-reg',name:'ROI900',shape:'region',x:0,y:0,width:10,height:10,maskMode:'inside'});
   const {validateSystem}=require('../.test-build/validate.js');
+const {collectReferences:collectRefsAudit,isReferenced:isRefAudit}=require('../.test-build/references.js');
   const r2=validateSystem(sys2);
   assert.ok(r2.errors.some(e=>/regionFile/.test(e.message)));
 });
@@ -2002,6 +2006,7 @@ test('template creation: rect normalization, crop record, re-edit round trip',()
 
 test('template creation: validator accepts templateSource, rejects broken forms',()=>{
   const {validateSystem}=require('../.test-build/validate.js');
+const {collectReferences:collectRefsAudit,isReferenced:isRefAudit}=require('../.test-build/references.js');
   const base={version:2,sources:[],captureUnits:[],rois:[],preprocessDefs:[],masterImages:[],variables:[]};
   const good={...base,models:[
     {id:'m1',name:'形状テンプレート001',kind:'shape-template',file:'file:///models/m1-template.png',params:{gradientThreshold:30},
@@ -2203,7 +2208,7 @@ test('run preview plan: unresolved references are reported, not treated as camer
   assert.match(plan2.entries[0].unresolvedReason,/消えたソース/);
 });
 
-const {photoOrientationToDisplayRotation,displayDimensions}=require('../.test-build/orientation.js');
+const {photoOrientationToDisplayRotation,displayDimensions,exifOrientationToTransform}=require('../.test-build/orientation.js');
 test('photo orientation to display rotation (VisionCamera Android device orientation)',()=>{
   // Stored pixels are sensor-landscape (e.g. 4032x3024) in every case;
   // the value is the clockwise rotation turning them to display
@@ -2225,4 +2230,243 @@ test('display dimensions swap only on quarter turns',()=>{
   assert.deepEqual(displayDimensions(4032,3024,180),{width:4032,height:3024});
   assert.deepEqual(displayDimensions(4032,3024,270),{width:3024,height:4032});
   assert.deepEqual(displayDimensions(4032,3024,-90),{width:3024,height:4032});
+});
+
+test('EXIF orientation to pixel transform (rotate CW, then flip H)',()=>{
+  assert.deepEqual(exifOrientationToTransform(1),{rotationDeg:0,flipHorizontal:false});
+  assert.deepEqual(exifOrientationToTransform(2),{rotationDeg:0,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(3),{rotationDeg:180,flipHorizontal:false});
+  assert.deepEqual(exifOrientationToTransform(4),{rotationDeg:180,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(5),{rotationDeg:90,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(6),{rotationDeg:90,flipHorizontal:false});
+  assert.deepEqual(exifOrientationToTransform(7),{rotationDeg:270,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(8),{rotationDeg:270,flipHorizontal:false});
+  assert.equal(exifOrientationToTransform(0),null);
+  assert.equal(exifOrientationToTransform(undefined),null);
+  // Quarter turns (EXIF 5-8) swap dimensions; camera portrait shot
+  // (EXIF 6, stored 4032x3024) normalizes to 3024x4032.
+  for(const exif of [5,6,7,8])assert.deepEqual(displayDimensions(4032,3024,exifOrientationToTransform(exif).rotationDeg),{width:3024,height:4032});
+  for(const exif of [1,2,3,4])assert.deepEqual(displayDimensions(4032,3024,exifOrientationToTransform(exif).rotationDeg),{width:4032,height:3024});
+  // EXIF 6 agrees with the VisionCamera portrait mapping.
+  assert.equal(exifOrientationToTransform(6).rotationDeg,photoOrientationToDisplayRotation('portrait'));
+  assert.equal(exifOrientationToTransform(1).rotationDeg,photoOrientationToDisplayRotation('landscape-left'));
+  assert.equal(exifOrientationToTransform(3).rotationDeg,photoOrientationToDisplayRotation('landscape-right'));
+  assert.equal(exifOrientationToTransform(8).rotationDeg,photoOrientationToDisplayRotation('portrait-upside-down'));
+});
+
+const {SOURCE_KIND_LABELS,sourceKindLabel,focusModeLabel,enumOptionLabel,unitKindLabel}=require('../.test-build/labels.js');
+test('display labels are Japanese, JSON values unchanged',()=>{
+  assert.equal(SOURCE_KIND_LABELS['phone-back'],'スマホ背面カメラ');
+  assert.equal(sourceKindLabel('usb-uvc'),'USBカメラ');
+  assert.equal(sourceKindLabel('axis-vapix'),'Axisカメラ');
+  assert.equal(sourceKindLabel('onvif'),'ONVIFカメラ');
+  assert.equal(sourceKindLabel('image-file'),'画像ファイル');
+  assert.equal(sourceKindLabel('folder'),'フォルダ');
+  assert.equal(focusModeLabel('center'),'中央AF');
+  assert.equal(enumOptionLabel('auto'),'自動');
+  assert.equal(enumOptionLabel('union'),'結合');
+  // Technical proper names stay raw.
+  assert.equal(enumOptionLabel('TM_CCOEFF_NORMED'),'TM_CCOEFF_NORMED');
+  assert.equal(unitKindLabel('capture'),'撮像');
+  assert.equal(unitKindLabel('break'),'繰り返しを抜ける');
+});
+
+// ---- 2026-12-27 invariants audit fixes (JS .18) ----
+const {migrateLegacyNames}=require('../.test-build/defaults.js');
+const {renameInExpression,renameBlockInJob,renameJob,renameMasterImage,renameRoi}=require('../.test-build/renames.js');
+const {parseDefinitions,shouldSaveDefinitions}=require('../.test-build/definitions.js');
+const {applyBlockJson}=require('../.test-build/blockJson.js');
+const {assertOrientationBaked,frameOrientation}=require('../.test-build/orientation.js');
+const {shapeMatchOptions}=require('../.test-build/models.js');
+const {validateSystem}=require('../.test-build/validate.js');
+const {collectReferences:collectRefsAudit,isReferenced:isRefAudit}=require('../.test-build/references.js');
+
+test('audit1: migrateLegacyNames keeps user names, repairs only empty/invalid/duplicate',()=>{
+  const system=defSys();
+  system.captureUnits=[{id:'cap-a',name:'正面カメラ条件',sourceId:'src-back',sourceName:'スマホ背面カメラ',focusMode:'center'},
+    {id:'cap-b',name:'正面カメラ条件',sourceId:'src-back',focusMode:'center'},
+    {id:'cap-c',name:'',sourceId:'src-back',focusMode:'center'}];
+  system.masterImages=[{id:'m1',name:'マスター001',uri:'u',width:10,height:10,origin:'file',captureConditionName:'正面カメラ条件',createdAt:''}];
+  const job={id:'j1',name:'ジョブ',version:1,imageSave:'none',variables:[],finalJudgementExpression:'検査.判定 = OK and 別検査.判定 = OK',units:[
+    {id:'u1',name:'撮像',kind:'capture',captureUnitName:'正面カメラ条件',captureUnitId:'cap-a'},
+    {id:'u2',name:'撮像',kind:'capture',captureUnitName:'正面カメラ条件',captureUnitId:'cap-b'},
+    {id:'u3',name:'検査',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像',roiRefs:['ROI001'],judgement:[{output:'mean',min:0}]},
+    {id:'u4',name:'別検査',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像',roiRefs:['ROI001'],judgement:[{output:'mean',min:0}]},
+    {id:'u5',name:'呼出 先',kind:'job-call',params:{jobName:'ジョブ'}},
+  ]};
+  const before=JSON.stringify({system,job});
+  const m=migrateLegacyNames(system,[job]);
+  // User-chosen valid names survive untouched (no 撮像条件NNN / 末尾3桁 forcing).
+  assert.equal(m.system.captureUnits[0].name,'正面カメラ条件');
+  assert.equal(m.jobs[0].units[0].name,'撮像');
+  assert.equal(m.jobs[0].units[2].name,'検査');
+  assert.equal(m.jobs[0].finalJudgementExpression,'検査.判定 = OK and 別検査.判定 = OK');
+  // Duplicate capture condition renamed without stealing name references;
+  // the block carrying its id is healed.
+  assert.notEqual(m.system.captureUnits[1].name,'正面カメラ条件');
+  assert.equal(m.jobs[0].units[1].captureUnitName,m.system.captureUnits[1].name);
+  assert.equal(m.jobs[0].units[0].captureUnitName,'正面カメラ条件');
+  assert.equal(m.system.masterImages[0].captureConditionName,'正面カメラ条件');
+  // Empty capture condition gets a usable name.
+  assert.ok(m.system.captureUnits[2].name.length>0);
+  // Duplicate block renamed; references keep resolving to the first.
+  assert.notEqual(m.jobs[0].units[1].name,'撮像');
+  assert.equal(m.jobs[0].units[2].captureBlockName,'撮像');
+  // Invalid block name repaired and references follow.
+  assert.ok(!m.jobs[0].units[4].name.includes(' '));
+  // Idempotent: a second launch changes nothing.
+  const m2=migrateLegacyNames(m.system,m.jobs);
+  assert.deepEqual(JSON.parse(JSON.stringify(m2)),JSON.parse(JSON.stringify(m)));
+  // Inputs not mutated.
+  assert.equal(JSON.stringify({system,job}),before);
+});
+
+test('audit2: corrupt definitions are not defaults; saving waits for load',()=>{
+  assert.equal(parseDefinitions('{broken').status,'corrupt');
+  assert.equal(parseDefinitions('{"system":{}}').status,'corrupt');
+  assert.equal(parseDefinitions(JSON.stringify({system:defSys(),jobs:[defJob()]})).status,'ok');
+  assert.equal(shouldSaveDefinitions(false,null),false);
+  assert.equal(shouldSaveDefinitions(true,'壊れています'),false);
+  assert.equal(shouldSaveDefinitions(true,null),true);
+});
+
+test('audit3: job-call and master resolution are name-first in engine and validator',async()=>{
+  const system=defSys();
+  system.masterImages=[{id:'m-old',name:'旧マスター',uri:'old.jpg',width:10,height:10,origin:'file',createdAt:''},
+    {id:'m-new',name:'新マスター',uri:'new.jpg',width:20,height:20,origin:'file',createdAt:''}];
+  const inner={id:'job-inner',name:'内側',version:1,imageSave:'none',variables:[],finalJudgementExpression:'true',units:[]};
+  const outer={id:'job-outer',name:'外側',version:1,imageSave:'none',variables:[],finalJudgementExpression:'呼出001.判定 = OK',units:[
+    {id:'u-call',name:'呼出001',kind:'job-call',params:{jobName:'無いジョブ',jobId:'job-inner'}}]};
+  const engine=new ExecutionEngine(system,[outer,inner],{capture:async()=>{throw new Error('no capture')}});
+  const r=await engine.run(outer.id,true);
+  assert.equal(r.judgement,'NG');
+  assert.match(r.units[0].error,/無いジョブ/);
+  assert.ok(JSON.stringify(r.units[0].outputs.judgementReasons).includes('無いジョブ'));
+  const v=validateJob(outer,{system,jobs:[outer,inner]});
+  assert.ok(v.needsReassign.some(e=>/無いジョブ/.test(e.message)));
+  // Master: stale id next to a valid name resolves to the name; a
+  // broken name does not fall back to the id.
+  const pcJob={id:'j-pc',name:'位置補正ジョブ',version:1,imageSave:'none',variables:[],finalJudgementExpression:'位置補正001.ok',units:[
+    {id:'u-cap',name:'撮像001',kind:'capture',captureUnitName:'撮像条件001',captureUnitId:'cap-back'},
+    {id:'u-pc',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',masterImageName:'新マスター',masterImageId:'m-old',params:{method:'orb'}}]};
+  assert.equal(validateJob(pcJob,{system,jobs:[pcJob]}).needsReassign.length,0);
+  const broken=JSON.parse(JSON.stringify(pcJob));broken.units[1].masterImageName='無いマスター';
+  assert.ok(validateJob(broken,{system,jobs:[broken]}).needsReassign.some(e=>/無いマスター/.test(e.message)));
+});
+
+test('audit4: renames follow every reference, identifier-unit in expressions',()=>{
+  assert.equal(renameInExpression('検査001.判定 = OK and 別検査001.判定 = OK and "検査001.判定" = "x"','検査001','外観001','block'),
+    '外観001.判定 = OK and 別検査001.判定 = OK and "検査001.判定" = "x"');
+  assert.equal(renameInExpression('mean > 0 and ROI001.mean < 10 and 検査001.ROI001.mean < 10 and 検査001.ROI0011.mean < 10','ROI001','左ROI','roi'),
+    'mean > 0 and 左ROI.mean < 10 and 検査001.左ROI.mean < 10 and 検査001.ROI0011.mean < 10');
+  const job={id:'j1',name:'ジョブ001',version:1,imageSave:'none',variables:[],finalJudgementExpression:'検査001.判定 = OK',units:[
+    {id:'u1',name:'検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:['ROI001'],judgement:[{output:'ROI001.mean',min:0}],judgementExpression:'ROI001.mean > 0 and 検査001.ROI001.mean > 0'},
+    {id:'u2',name:'判定001',kind:'logic',targetBlockNames:['検査001'],params:{operation:'and'}},
+    {id:'u3',name:'繰返001',kind:'repeat',params:{count:3,until:'検査001.判定 = OK and ROI001.mean > 0'},body:[]},
+    {id:'u4',name:'マスク001',kind:'mask-op',maskInput1:'ROI001',params:{operation:'union'}},
+  ]};
+  const renamed=renameBlockInJob(job,'u1','外観001');
+  assert.equal(renamed.units[1].targetBlockNames[0],'外観001');
+  assert.equal(renamed.units[2].params.until,'外観001.判定 = OK and ROI001.mean > 0');
+  assert.equal(renamed.finalJudgementExpression,'外観001.判定 = OK');
+  const system=defSys();
+  const roiRenamed=renameRoi(system,[job],'roi-001','左ROI');
+  assert.equal(roiRenamed.jobs[0].units[0].roiRefs[0],'左ROI');
+  assert.equal(roiRenamed.jobs[0].units[0].judgement[0].output,'左ROI.mean');
+  assert.equal(roiRenamed.jobs[0].units[0].judgementExpression,'左ROI.mean > 0 and 検査001.左ROI.mean > 0');
+  assert.equal(roiRenamed.jobs[0].units[2].params.until,'検査001.判定 = OK and 左ROI.mean > 0');
+  assert.equal(roiRenamed.jobs[0].units[3].maskInput1,'左ROI');
+  // Job rename follows job-call params.jobName (and heals jobId).
+  const caller={id:'j2',name:'呼出元',version:1,imageSave:'none',variables:[],finalJudgementExpression:'true',units:[
+    {id:'c1',name:'呼出001',kind:'job-call',params:{jobName:'ジョブ001',jobId:'stale'}}]};
+  const jobs=renameJob([job,caller],'j1','改名ジョブ');
+  assert.equal(jobs[1].units[0].params.jobName,'改名ジョブ');
+  assert.equal(jobs[1].units[0].params.jobId,'j1');
+  // Master rename follows blocks and ROIs.
+  system.masterImages=[{id:'m1',name:'マスター001',uri:'u',width:10,height:10,origin:'file',createdAt:''}];
+  system.rois[0].masterImageName='マスター001';system.rois[0].masterImageId='m1';
+  const pc={...job,units:[{id:'p1',name:'位置補正001',kind:'position-correction',captureBlockName:'撮像001',masterImageName:'マスター001',masterImageId:'m1',params:{method:'orb'}}]};
+  const masterRenamed=renameMasterImage(system,[pc],'m1','基準画像');
+  assert.equal(masterRenamed.system.rois[0].masterImageName,'基準画像');
+  assert.equal(masterRenamed.jobs[0].units[0].masterImageName,'基準画像');
+});
+
+test('audit5: references collect bare ROI in expressions (and ROI001.mean)',()=>{
+  const system=defSys();
+  const job={id:'j1',name:'ジョブ',version:1,imageSave:'none',variables:[],finalJudgementExpression:'検査001.判定 = OK and ROI002.mean > 0',units:[
+    {id:'u1',name:'検査001',kind:'inspection',inspectionType:'gray',captureBlockName:'撮像001',roiRefs:[],judgementExpression:'mean > 0 and ROI001.mean < 10'}]};
+  const refs=collectRefsAudit(system,[job]);
+  assert.ok(isRefAudit(refs,'roi','ROI001'));
+  assert.ok(isRefAudit(refs,'roi','ROI002'));
+});
+
+test('audit6: unnormalized image is a reasoned error, never orientation 0',()=>{
+  assert.throws(()=>assertOrientationBaked(false,'マスター画像'),/向き正規化/);
+  assert.doesNotThrow(()=>assertOrientationBaked(true,'マスター画像'));
+  assert.equal(frameOrientation(true,null,'カメラ'),0);
+  assert.equal(frameOrientation(false,90,'カメラ'),90);
+  assert.throws(()=>frameOrientation(false,null,'カメラ'),/向きも不明/);
+});
+
+test('audit7: unknown block kind is reasoned NG; final expression error keeps its reason',async()=>{
+  const system=defSys();
+  const job={id:'j1',name:'ジョブ',version:1,imageSave:'none',variables:[],finalJudgementExpression:'存在しない.判定 = OK',units:[
+    {id:'u1',name:'謎001',kind:'mystery-kind'}]};
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')}});
+  const r=await engine.run(job.id,true);
+  assert.equal(r.judgement,'NG');
+  assert.match(r.units[0].error,/未知のブロック種別/);
+  assert.ok(r.judgementReasons.some(x=>/終了判定式エラー/.test(x)));
+  const blank={...job,units:[],finalJudgementExpression:''};
+  const r2=await new ExecutionEngine(system,[blank],{capture:async()=>{throw new Error('x')}}).run(blank.id,true);
+  assert.equal(r2.judgement,'NG');
+  assert.ok(r2.judgementReasons.some(x=>/未設定/.test(x)));
+});
+
+test('audit8: block JSON apply migrates abolished forms, rejects unknown/range/broken',()=>{
+  const system=defSys();const job=defJob();job.units=job.units.filter(u=>u.kind!=='wait');
+  const gray=job.units.find(u=>u.inspectionType==='gray');
+  const ok=applyBlockJson(system,[job],job.id,gray.id,{...gray,inspectionType:'area-color',params:{}});
+  assert.equal(ok.ok,true);
+  assert.equal(ok.jobs[0].units.find(u=>u.id===gray.id).inspectionType,'gray');
+  const unknown=applyBlockJson(system,[job],job.id,gray.id,{...gray,params:{noSuchKey:1}});
+  assert.equal(unknown.ok,false);assert.match(unknown.error,/未知のキー/);
+  const blob=job.units.find(u=>u.inspectionType==='blob');
+  const range=applyBlockJson(system,[job],job.id,blob.id,{...blob,params:{threshold:300}});
+  assert.equal(range.ok,false);assert.match(range.error,/しきい値/);
+  const broken=applyBlockJson(system,[job],job.id,gray.id,{...gray,roiRefs:['無いROI']});
+  assert.equal(broken.ok,false);assert.match(broken.error,/無いROI/);
+});
+
+test('audit9: shape matching has no hidden native score threshold',()=>{
+  assert.equal(shapeMatchOptions({}).scoreThreshold,0);
+  assert.equal(shapeMatchOptions({scoreThreshold:0.9}).scoreThreshold,0);
+});
+
+test('audit10: validator holes (imageSave, variables, ROI x/y, master uri, unknown keys, typed refs)',()=>{
+  const job=defJob();job.imageSave='sometimes';
+  assert.ok(validateJob(job,{system:defSys(),jobs:[job]}).errors.some(e=>e.path==='job.imageSave'));
+  const job2=defJob();job2.variables=[{id:'v1',name:'数',scope:'global',type:'date',initial:0,extra:1}];
+  const v2=validateJob(job2,{system:defSys(),jobs:[job2]});
+  assert.ok(v2.errors.some(e=>e.path==='job.variables[0].scope'));
+  assert.ok(v2.errors.some(e=>e.path==='job.variables[0].type'));
+  assert.ok(v2.errors.some(e=>e.path==='job.variables[0].initial'));
+  assert.ok(v2.warnings.some(w=>w.path==='job.variables[0].extra'&&w.code==='unknown-key'));
+  const system=defSys();
+  system.rois[0].x='40';system.rois[0].bogus=1;
+  system.sources[0].bogus=1;system.captureUnits[0].bogus=1;
+  system.masterImages=[{id:'m1',name:'マスター001',width:10,height:10,origin:'file',createdAt:'',bogus:1}];
+  system.preprocessDefs[0].bogus=1;system.preprocessDefs[0].steps[0].bogus=1;
+  const vs=validateSystem(system);
+  assert.ok(vs.errors.some(e=>e.path==='system.rois[0].x'));
+  assert.ok(vs.errors.some(e=>e.path==='system.masterImages[0].uri'));
+  for(const path of ['system.rois[0].bogus','system.sources[0].bogus','system.captureUnits[0].bogus','system.masterImages[0].bogus','system.preprocessDefs[0].bogus','system.preprocessDefs[0].steps[0].bogus']){
+    assert.ok(vs.warnings.some(w=>w.path===path&&w.code==='unknown-key'),path);
+  }
+  const job3=defJob();job3.units[0].captureUnitName={name:'撮像条件001'};
+  job3.units[2].judgement[0].bogus=1;
+  const v3=validateJob(job3,{system:defSys(),jobs:[job3]});
+  assert.ok(v3.errors.some(e=>/captureUnitNameは文字列/.test(e.message)&&/オブジェクト/.test(e.message)));
+  assert.ok(!v3.errors.some(e=>e.message.includes('[object Object]')));
+  assert.ok(v3.warnings.some(w=>/judgement\[0\]\.bogus/.test(w.path)&&w.code==='unknown-key'));
 });

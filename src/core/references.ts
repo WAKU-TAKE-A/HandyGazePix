@@ -23,13 +23,24 @@ function add(map: ReferenceMap, category: DefinitionCategory, key: string | unde
 }
 
 /** ROI names referenced inside an expression as `block.ROI名.output`
- * or a bare `ROI名.output` judgement reference. Only names that are
- * actual system ROIs count, so block/output names never false-match. */
+ * or a bare `ROI名.output` judgement reference (including after
+ * `and` / `or` / parentheses, which the old startsWith check
+ * missed). Identifier chains are scanned with string literals
+ * removed; only the first segment (bare) or second segment
+ * (block-qualified) can be an ROI, and only names that are actual
+ * system ROIs count, so block/output names never false-match. */
 function roiNamesInExpression(expr: string | undefined, roiNames: Set<string>): string[] {
   if (!expr) return [];
+  const stripped = expr.replace(/"[^"]*"|'[^']*'/g, '""');
   const found: string[] = [];
-  for (const name of roiNames) {
-    if (expr.includes(`.${name}.`) || expr.startsWith(`${name}.`)) found.push(name);
+  const re = /([A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*(?:\.[A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*)+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(stripped)) !== null) {
+    const segments = m[1].split('.');
+    if (roiNames.has(segments[0]) && !found.includes(segments[0])) found.push(segments[0]);
+    if (segments.length > 2 && roiNames.has(segments[1]) && !found.includes(segments[1])) {
+      found.push(segments[1]);
+    }
   }
   return found;
 }
@@ -74,10 +85,10 @@ export function collectReferences(system: SystemDef, jobs: Job[]): ReferenceMap 
         if (input && !blockNames.has(input) && roiNames.has(input)) add(map, 'roi', input, ref);
       }
       for (const cond of unit.judgement ?? []) {
-        const dot = cond.output?.lastIndexOf('.') ?? -1;
-        if (dot > 0) {
-          const head = cond.output.slice(0, dot);
-          if (roiNames.has(head)) add(map, 'roi', head, ref);
+        if (typeof cond.output === 'string') {
+          const segments = cond.output.split('.');
+          if (segments.length > 1 && roiNames.has(segments[0])) add(map, 'roi', segments[0], ref);
+          else if (segments.length > 2 && roiNames.has(segments[1])) add(map, 'roi', segments[1], ref);
         }
       }
       for (const name of roiNamesInExpression(unit.judgementExpression, roiNames)) add(map, 'roi', name, ref);

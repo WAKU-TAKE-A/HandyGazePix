@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AppButton as Button } from './AppButton';
 import type { PreprocessStep } from '../core/types';
 import { PREPROCESS_TYPES } from '../core/unitCatalog';
+import { enumOptionLabel } from '../core/labels';
 import { SelectionPicker } from './SelectionPicker';
 
 // Shared editor for preprocess steps: used by job preprocess blocks and by
@@ -45,7 +46,7 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
                 <View key={pd.key} style={styles.field}>
                   <Text style={styles.meta}>{pd.label}（{pd.key}）</Text>
                   {pd.type === 'enum' ? (
-                    <Button title={`${String(step.params?.[pd.key] ?? pd.default ?? '未選択')} を選択`} onPress={() => setEnumPicker({ stepIndex: i, key: pd.key, label: pd.label, options: pd.options ?? [], current: String(step.params?.[pd.key] ?? pd.default ?? '') })} />
+                    <Button title={`${enumOptionLabel(String(step.params?.[pd.key] ?? pd.default ?? '未選択'))} を選択`} onPress={() => setEnumPicker({ stepIndex: i, key: pd.key, label: pd.label, options: pd.options ?? [], current: String(step.params?.[pd.key] ?? pd.default ?? '') })} />
                   ) : (
                     <TextInput style={styles.input} keyboardType="numeric" defaultValue={String(step.params?.[pd.key] ?? pd.default ?? '')} onEndEditing={(e) => { const v = Number(e.nativeEvent.text); if (Number.isFinite(v)) onChange(steps.map((x, j) => j === i ? { ...x, params: { ...x.params, [pd.key]: v } } : x)); }} />
                   )}
@@ -71,7 +72,7 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
       <SelectionPicker
         visible={enumPicker !== null}
         title={`${enumPicker?.label ?? ''}を選択`}
-        items={enumPicker?.options ?? []}
+        items={(enumPicker?.options ?? []).map((o) => ({ label: enumOptionLabel(o), value: o }))}
         selectedValue={enumPicker?.current}
         onPick={(option) => {
           if (enumPicker) onChange(steps.map((x, j) => j === enumPicker.stepIndex ? { ...x, params: { ...x.params, [enumPicker.key]: option } } : x));

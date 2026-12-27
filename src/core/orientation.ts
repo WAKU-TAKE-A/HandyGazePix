@@ -37,14 +37,14 @@
 //   (EXIF 8). Each 90-degree clockwise device rotation therefore
 //   subtracts 90 degrees from the rotation the stored pixels need.
 //
-// Known limitation, recorded not fixed (2026-12-26): consumers that
-// apply EXIF (RN Image display, ML Kit InputImage.fromFilePath) work
-// in display coordinates, while the OpenCV path (imdecode of the raw
-// stored pixels) works in stored coordinates. They agree only when
-// orientation is 0 ('landscape-left' capture). FrameRef.orientation
-// now carries the real value so a later fix can tell the cases apart
-// instead of guessing; until then, portrait captures can have ML Kit
-// / display coordinates rotated relative to OpenCV coordinates.
+// Normalization (2026-12-27): captured images are rotated natively
+// right after capture (platform/normalizeImage.ts +
+// hgp-vision normalizeImageOrientation) so the stored file itself is
+// in display orientation with no EXIF rotation left. Display, ML Kit,
+// OpenCV and ONNX therefore share one coordinate system, and
+// FrameRef width/height/orientation describe the normalized image
+// (orientation 0). The mapping above remains for logging and for the
+// fallback when the native normalizer is unavailable (old APK).
 
 export type PhotoOrientation =
   | 'portrait'
@@ -84,4 +84,59 @@ export function displayDimensions(
   return normalized === 90 || normalized === 270
     ? { width: height, height: width }
     : { width, height };
+}
+
+/** EXIF Orientation tag (1-8) to the pixel transform that makes the
+ * stored pixels display correctly: rotate clockwise by rotationDeg,
+ * then flip horizontally when flipHorizontal (the native side applies
+ * them in that order). null for missing/unknown values.
+ * 1 identity, 2 flip H, 3 rot180, 4 flip V (= rot180 + flip H),
+ * 5 transpose (= rot90 + flip H), 6 rot90, 7 transverse
+ * (= rot270 + flip H), 8 rot270. */
+export function exifOrientationToTransform(
+  exif: number | null | undefined,
+): { rotationDeg: number; flipHorizontal: boolean } | null {
+  switch (exif) {
+    case 1: return { rotationDeg: 0, flipHorizontal: false };
+    case 2: return { rotationDeg: 0, flipHorizontal: true };
+    case 3: return { rotationDeg: 180, flipHorizontal: false };
+    case 4: return { rotationDeg: 180, flipHorizontal: true };
+    case 5: return { rotationDeg: 90, flipHorizontal: true };
+    case 6: return { rotationDeg: 90, flipHorizontal: false };
+    case 7: return { rotationDeg: 270, flipHorizontal: true };
+    case 8: return { rotationDeg: 270, flipHorizontal: false };
+    default: return null;
+  }
+}
+
+/** Guard against claiming normalization that did not happen
+ * (invariants §1/§5): when the native normalizer is unavailable
+ * (old APK) or the image could not be materialised locally, the
+ * stored pixels may still carry EXIF rotation. Paths that register
+ * coordinates against the image (master images, template sources,
+ * file/folder/network capture) must stop with a reason instead of
+ * proceeding as if orientation were 0. */
+export function assertOrientationBaked(orientationBaked: boolean, context: string): void {
+  if (!orientationBaked) {
+    throw new Error(
+      `画像の向き正規化ができませんでした（${context}）。EXIF回転が残っている可能性があるため、座標系がずれたまま進めません。APKを更新するか、向き正規化済みの画像を使ってください`,
+    );
+  }
+}
+
+/** FrameRef.orientation for a camera capture: 0 only when the
+ * rotation was actually baked into the pixels. On the old-APK
+ * fallback the known display rotation is recorded as-is (explicit,
+ * warning-logged by the caller); an unknown rotation is an error,
+ * never a fabricated 0. */
+export function frameOrientation(
+  orientationBaked: boolean,
+  displayRotation: number | null,
+  context: string,
+): number {
+  if (orientationBaked) return 0;
+  if (displayRotation !== null) return displayRotation;
+  throw new Error(
+    `画像の向き正規化ができず、撮像時の向きも不明です（${context}）。座標系を確定できないため撮像を中止します。APKを更新してください`,
+  );
 }

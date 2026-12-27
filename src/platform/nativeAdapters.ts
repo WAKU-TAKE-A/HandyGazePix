@@ -4,6 +4,7 @@ import { breadcrumb, logDebug } from './logger';
 import { inspectWithOpenCV, prepareMaskedInput } from './opencvInspect';
 import { MLKIT_TYPES, localizeMlkitResult, pointInPlanMask } from '../core/mlkitMask';
 import { inspectWithOnnx } from './onnxInspect';
+import { shapeMatchOptions } from '../core/models';
 
 // Native modules are loaded lazily, one at a time, only when actually used.
 // A breadcrumb is persisted before each require(), so if a module crashes the
@@ -169,17 +170,7 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
             ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
             ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
           })
-        : await vision.shapeMatch(templateUri, prepared.uri, {
-            cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
-            angleStartDeg: Number(unit.params?.angleStartDeg ?? -30),
-            angleEndDeg: Number(unit.params?.angleEndDeg ?? 30),
-            angleStepDeg: Number(unit.params?.angleStepDeg ?? 2),
-            scaleMin: Number(unit.params?.scaleMin ?? 0.9),
-            scaleMax: Number(unit.params?.scaleMax ?? 1.1),
-            scaleStep: Number(unit.params?.scaleStep ?? 0.1),
-            gradientThreshold: Number(unit.params?.gradientThreshold ?? 30),
-            maxFeatures: Number(unit.params?.maxFeatures ?? 300),
-          });
+        : await vision.shapeMatch(templateUri, prepared.uri, shapeMatchOptions(unit.params));
     for (const st of result.stages ?? []) {
       logDebug(result.ok ? 'info' : 'warn', 'native', `${type}:${st.stage}`, { ms: st.ms, detail: st.detail });
     }

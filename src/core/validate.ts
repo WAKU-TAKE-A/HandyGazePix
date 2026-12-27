@@ -4,7 +4,7 @@ import { LEGACY_JUDGEMENT_PARAMS, MODEL_PARAM_DEFS, PREPROCESS_TYPES, findUnitTy
 import { MODEL_KINDS, modelParamKeys, requiredModelKind, templateSourceErrors } from './models';
 import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
-import { resolveCaptureUnit, resolveImageSource } from './captureRefs';
+import { resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './captureRefs';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -99,7 +99,7 @@ function checkParams(c: Collector, path: string, params: Record<string, unknown>
       if (typeof value !== 'boolean') c.error(p, `${def.label}は真偽値でなければなりません`);
     } else if (def.type === 'enum') {
       if (typeof value !== 'string' || !(def.options ?? []).includes(value)) {
-        c.error(p, `${def.label}は ${(def.options ?? []).join(' / ')} のいずれかでなければなりません（現在: ${String(value)}）`);
+        c.error(p, `${def.label}は ${(def.options ?? []).join(' / ')} のいずれかでなければなりません（現在: ${describeValue(value)}）`);
       }
     }
   }
@@ -167,6 +167,70 @@ function checkUnknownKeys(c: Collector, path: string, obj: any, known: string[])
   }
 }
 
+/** Human-readable actual value for error messages: a wrong-typed
+ * reference field must say what it actually is, never collapse to
+ * "[object Object]" or a comma-joined array. */
+export function describeValue(value: unknown): string {
+  if (typeof value === 'string') return `文字列「${value}」`;
+  if (typeof value === 'number' || typeof value === 'boolean') return `${typeof value === 'number' ? '数値' : '真偽値'} ${String(value)}`;
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return `配列（${value.length}件）`;
+  if (value === undefined) return '未設定';
+  return `オブジェクト（キー: ${Object.keys(value as object).join(', ') || 'なし'}）`;
+}
+
+function checkStringField(c: Collector, path: string, value: unknown, label: string): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== 'string') {
+    c.error(path, `${label}は文字列でなければなりません（現在: ${describeValue(value)}）`);
+    return false;
+  }
+  return true;
+}
+
+function checkStringArrayField(c: Collector, path: string, value: unknown, label: string): boolean {
+  if (value === undefined) return true;
+  if (!Array.isArray(value)) {
+    c.error(path, `${label}は文字列の配列でなければなりません（現在: ${describeValue(value)}）`);
+    return false;
+  }
+  let ok = true;
+  value.forEach((item, i) => {
+    if (typeof item !== 'string') {
+      c.error(`${path}[${i}]`, `${label}の要素は文字列でなければなりません（現在: ${describeValue(item)}）`);
+      ok = false;
+    }
+  });
+  return ok;
+}
+
+const VARIABLE_SCOPES = ['job', 'system'];
+const VARIABLE_TYPES = ['number', 'string', 'boolean', 'datetime'];
+
+function checkVariables(c: Collector, path: string, variables: any, expectedScope: string) {
+  if (variables === undefined) return;
+  if (!Array.isArray(variables)) {
+    c.error(path, `variablesは配列でなければなりません（現在: ${describeValue(variables)}）`);
+    return;
+  }
+  const names = new Set<string>();
+  variables.forEach((v: any, i: number) => {
+    const vp = `${path}[${i}]`;
+    if (!v || typeof v !== 'object') { c.error(vp, '変数はオブジェクトでなければなりません'); return; }
+    checkUnknownKeys(c, vp, v, ['id', 'name', 'scope', 'type', 'initial', 'persist', 'keepPrevious']);
+    if (!isValidName(v.name)) c.error(`${vp}.name`, `変数名は半角英数・日本語・アンダースコアのみ使えます（現在: ${describeValue(v.name)}）`);
+    if (!VARIABLE_SCOPES.includes(v.scope)) c.error(`${vp}.scope`, `変数のscopeは job / system のいずれかでなければなりません（現在: ${describeValue(v.scope)}）`);
+    else if (v.scope !== expectedScope) c.error(`${vp}.scope`, `${expectedScope === 'job' ? 'ジョブ' : 'システム'}変数のscopeは ${expectedScope} でなければなりません（現在: ${describeValue(v.scope)}）`);
+    if (!VARIABLE_TYPES.includes(v.type)) c.error(`${vp}.type`, `変数のtypeは ${VARIABLE_TYPES.join(' / ')} のいずれかでなければなりません（現在: ${describeValue(v.type)}）`);
+    if (!Array.isArray(v.initial)) c.error(`${vp}.initial`, `変数のinitialは配列でなければなりません（現在: ${describeValue(v.initial)}）`);
+    if (v.persist !== undefined && typeof v.persist !== 'boolean') c.error(`${vp}.persist`, `persistは真偽値でなければなりません（現在: ${describeValue(v.persist)}）`);
+    if (v.keepPrevious !== undefined && typeof v.keepPrevious !== 'boolean') c.error(`${vp}.keepPrevious`, `keepPreviousは真偽値でなければなりません（現在: ${describeValue(v.keepPrevious)}）`);
+    const key = `${v.scope}.${v.name}`;
+    if (names.has(key)) c.error(vp, `変数「${key}」が重複しています`, 'duplicate-name');
+    names.add(key);
+  });
+}
+
 export function validateJob(job: any, ctx: ValidationContext = {}): ValidationResult {
   const c = new Collector();
   if (!job || typeof job !== 'object') {
@@ -174,7 +238,11 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
     return c.result();
   }
   checkUnknownKeys(c, 'job', job, ['id', 'name', 'version', 'units', 'variables', 'finalJudgementExpression', 'imageSave']);
-  if (!isValidName(job.name)) c.error('job.name', 'ジョブ名は半角英数・日本語・アンダースコアのみ使えます');
+  if (!isValidName(job.name)) c.error('job.name', `ジョブ名は半角英数・日本語・アンダースコアのみ使えます（現在: ${describeValue(job.name)}）`);
+  if (!['OK', 'NG', 'all', 'none'].includes(job.imageSave)) {
+    c.error('job.imageSave', `imageSaveは OK / NG / all / none のいずれかでなければなりません（現在: ${describeValue(job.imageSave)}）`);
+  }
+  checkStringField(c, 'job.finalJudgementExpression', job.finalJudgementExpression, '終了判定式');
   if (!Array.isArray(job.units)) {
     c.error('job.units', 'unitsは配列でなければなりません');
     return c.result();
@@ -200,7 +268,15 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         return;
       }
       checkUnknownKeys(c, p, unit, ['id', 'name', 'kind', 'saveLog', 'captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'targetBlockNames', 'maskInput1', 'maskInput2', 'maskBlockNames', 'judgement', 'judgementExpression', 'inspectionType', 'method', 'rois', 'roiRefs', 'roiBlockName', 'preprocess', 'preprocessRefName', 'modelName', 'preprocessGroups', 'params', 'cases', 'body']);
-      if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名「${String(unit.name)}」は半角英数・日本語・アンダースコアのみ使えます`);
+      // Reference fields must be strings: a wrong type used to
+      // collapse into "[object Object]" in the resolution errors.
+      for (const field of ['captureUnitId', 'captureUnitName', 'masterImageId', 'masterImageName', 'captureBlockName', 'maskInput1', 'maskInput2', 'roiBlockName', 'preprocessRefName', 'modelName', 'judgementExpression', 'inspectionType'] as const) {
+        checkStringField(c, `${p}.${field}`, unit[field], field);
+      }
+      checkStringArrayField(c, `${p}.targetBlockNames`, unit.targetBlockNames, 'targetBlockNames');
+      checkStringArrayField(c, `${p}.maskBlockNames`, unit.maskBlockNames, 'maskBlockNames');
+      checkStringArrayField(c, `${p}.roiRefs`, unit.roiRefs, 'roiRefs');
+      if (!isValidName(unit.name)) c.error(`${p}.name`, `ユニット名（${describeValue(unit.name)}）は半角英数・日本語・アンダースコアのみ使えます`);
       else if (RESERVED_UNIT_NAMES.has(unit.name)) c.error(`${p}.name`, `ユニット名「${unit.name}」は式の予約語のため使えません（true / false / OK / NG / and / or）`);
       const legacyAreaColor = unit.kind === 'inspection' && unit.inspectionType === 'area-color';
       if (legacyAreaColor) {
@@ -220,6 +296,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         c.warn(`${p}.method`, `未知のmethodです: ${String(unit.method)}`, 'unknown-key');
       }
       for (const [j, step] of (unit.preprocess ?? []).entries()) {
+        checkUnknownKeys(c, `${p}.preprocess[${j}]`, step, ['id', 'type', 'enabled', 'params']);
         const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
         if (!pre) c.error(`${p}.preprocess[${j}]`, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
         else checkParams(c, `${p}.preprocess[${j}].params`, step.params, pre.params, false);
@@ -231,7 +308,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           const outputKeys = new Set((def?.outputs ?? []).map((o) => o.key));
           unit.judgement.forEach((cond: any, j: number) => {
             const jp = `${p}.judgement[${j}]`;
-            if (!cond || typeof cond.output !== 'string') c.error(jp, 'judgement条件にはoutputが必要です');
+            if (cond && typeof cond === 'object') checkUnknownKeys(c, jp, cond, ['output', 'min', 'max', 'equals', 'aggregate', 'roi']);
+            if (!cond || typeof cond.output !== 'string') c.error(jp, `judgement条件には文字列のoutputが必要です（現在: ${describeValue(cond?.output)}）`);
             else if (def && outputKeys.size > 0 && !outputKeys.has(cond.output)) {
               // Multi-ROI outputs are addressed as ROI名.出力キー (and
               // RetRoi[i].出力キー for produced-region ROIs).
@@ -269,9 +347,9 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           }
         }
       }
-      if (unit.judgementExpression) {
+      if (typeof unit.judgementExpression === 'string' && unit.judgementExpression) {
         const outputKeys = new Set((def?.outputs ?? []).map((o) => o.key));
-        checkExpression(c, `${p}.judgementExpression`, String(unit.judgementExpression),
+        checkExpression(c, `${p}.judgementExpression`, unit.judgementExpression,
           new Set([...exprFirst, ...(unit.roiRefs ?? []), 'RetRoi']),
           new Set([...outputKeys, '判定', 'judgementReasons']));
       }
@@ -323,10 +401,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (!resolved.ok) c.reassign(p, `${resolved.reason}。再割り当てが必要です`);
         }
       }
-      if (unit.masterImageName || unit.masterImageId) {
+      if ((typeof unit.masterImageName === 'string' && unit.masterImageName) || (typeof unit.masterImageId === 'string' && unit.masterImageId)) {
         if (ctx.system) {
-          const found = (ctx.system.masterImages ?? []).some((m: any) => m.name === unit.masterImageName || m.id === unit.masterImageId);
-          if (!found) c.reassign(p, `マスター画像「${String(unit.masterImageName ?? unit.masterImageId)}」がシステムにありません。再割り当てが必要です`);
+          // Name-first, same as runtime: a stale masterImageId next
+          // to a masterImageName must not validate clean.
+          const resolved = resolveByNameOrId(ctx.system.masterImages ?? [], unit.masterImageName, unit.masterImageId, 'マスター画像');
+          if (!resolved.ok) c.reassign(p, `${resolved.reason}。再割り当てが必要です`);
         }
       }
       if ((unit as any).preprocess?.length) c.error(p, 'ブロック内の前処理ステップ（preprocess）は廃止されました。システム前処理として定義し、preprocessRefNameで参照してください');
@@ -436,10 +516,14 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
         const targetId = unit.params?.jobId;
+        checkStringField(c, `${p}.params.jobName`, targetName, 'params.jobName');
+        checkStringField(c, `${p}.params.jobId`, targetId, 'params.jobId');
         if (!targetName && !targetId) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
-        else if (ctx.jobs) {
-          const target = ctx.jobs.find((j) => j.name === targetName || j.id === targetId);
-          if (!target) c.reassign(p, `呼出先ジョブ「${String(targetName ?? targetId)}」がありません。再割り当てが必要です`);
+        else if (ctx.jobs && (typeof targetName === 'string' || typeof targetId === 'string')) {
+          // Name-first, same as runtime (core/captureRefs).
+          const resolved = resolveByNameOrId(ctx.jobs, typeof targetName === 'string' ? targetName : undefined, typeof targetId === 'string' ? targetId : undefined, 'ジョブ');
+          const target = resolved.ok ? resolved.value : undefined;
+          if (!target) c.reassign(p, `呼出先が解決できません: ${resolved.ok ? '' : resolved.reason}。再割り当てが必要です`);
           else {
             const collision = [...collectUnitNames(target)].filter((n) => unitNames.has(n));
             if (collision.length > 0) {
@@ -449,7 +533,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         }
       }
       if (unit.kind === 'arithmetic') {
-        const lines = String(unit.params?.expression ?? '').split('\n').filter((l: string) => l.trim());
+        checkStringField(c, `${p}.params.expression`, unit.params?.expression, 'params.expression');
+        const lines = (typeof unit.params?.expression === 'string' ? unit.params.expression : '').split('\n').filter((l: string) => l.trim());
         if (!lines.length) c.error(`${p}.params.expression`, '四則演算の代入式が空です');
         lines.forEach((line: string, li: number) => {
           const lp = `${p}.params.expression[${li}]`;
@@ -459,8 +544,10 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           checkExpression(c, lp, m[2], exprFirst);
         });
       }
-      if (unit.kind === 'repeat' && unit.params?.until) {
-        checkExpression(c, `${p}.params.until`, String(unit.params.until), exprFirst);
+      if (unit.kind === 'repeat' && unit.params?.until !== undefined) {
+        if (checkStringField(c, `${p}.params.until`, unit.params.until, 'params.until') && unit.params.until) {
+          checkExpression(c, `${p}.params.until`, unit.params.until as string, exprFirst);
+        }
       }
       if (unit.kind === 'switch') {
         const cases = unit.cases ?? [];
@@ -469,7 +556,9 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (defaults.length > 1) c.error(`${p}.cases`, `defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);
       }
       for (const [j, kase] of (unit.cases ?? []).entries()) {
-        if (kase.condition) checkExpression(c, `${p}.cases[${j}].condition`, String(kase.condition), exprFirst);
+        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'units']);
+        checkStringField(c, `${p}.cases[${j}].condition`, kase?.condition, '分岐条件式');
+        if (typeof kase?.condition === 'string' && kase.condition) checkExpression(c, `${p}.cases[${j}].condition`, kase.condition, exprFirst);
         walk(kase.units ?? [], `${p}.cases[${j}].units`);
       }
       if (unit.body) walk(unit.body, `${p}.body`);
@@ -477,18 +566,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
   };
   walk(job.units, 'job.units');
 
-  if (job.finalJudgementExpression) {
-    checkExpression(c, 'job.finalJudgementExpression', String(job.finalJudgementExpression), exprFirst);
+  if (typeof job.finalJudgementExpression === 'string' && job.finalJudgementExpression) {
+    checkExpression(c, 'job.finalJudgementExpression', job.finalJudgementExpression, exprFirst);
   } else {
     c.warn('job.finalJudgementExpression', 'ジョブ全体の終了判定が未設定です');
   }
-  const varNames = new Set<string>();
-  for (const [i, v] of (job.variables ?? []).entries()) {
-    if (!isValidName(v.name)) c.error(`job.variables[${i}].name`, '変数名は半角英数・日本語・アンダースコアのみ使えます');
-    const key = `${v.scope}.${v.name}`;
-    if (varNames.has(key)) c.error(`job.variables[${i}]`, `変数「${key}」が重複しています`, 'duplicate-name');
-    varNames.add(key);
-  }
+  checkVariables(c, 'job.variables', job.variables, 'job');
   return c.result();
 }
 
@@ -502,6 +585,7 @@ export function validateSystem(system: any): ValidationResult {
   const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
   const sourceNames = new Set<string>();
   for (const [i, s] of (system.sources ?? []).entries()) {
+    checkUnknownKeys(c, `system.sources[${i}]`, s, ['id', 'name', 'kind', 'uri', 'deviceId', 'usernameRef', 'capabilities', 'snapshotUrl', 'authMode', 'username', 'credentialRef', 'timeoutMs', 'folderOrder', 'fileExtensions', 'moveAfterReadUri', 'password']);
     if (!isValidName(s.name)) c.error(`system.sources[${i}].name`, '画像ソース名は半角英数・日本語・アンダースコアのみ使えます');
     if (sourceNames.has(s.name)) c.error(`system.sources[${i}]`, `画像ソース名「${s.name}」が重複しています`, 'duplicate-name');
     sourceNames.add(s.name);
@@ -515,6 +599,9 @@ export function validateSystem(system: any): ValidationResult {
   }
   const capNames = new Set<string>();
   for (const [i, cu] of (system.captureUnits ?? []).entries()) {
+    checkUnknownKeys(c, `system.captureUnits[${i}]`, cu, ['id', 'name', 'sourceId', 'sourceName', 'focusMode', 'manualFocusDistanceCm']);
+    checkStringField(c, `system.captureUnits[${i}].sourceId`, cu.sourceId, 'sourceId');
+    checkStringField(c, `system.captureUnits[${i}].sourceName`, cu.sourceName, 'sourceName');
     if (!isValidName(cu.name)) c.error(`system.captureUnits[${i}].name`, '撮像ユニット名は半角英数・日本語・アンダースコアのみ使えます');
     if (capNames.has(cu.name)) c.error(`system.captureUnits[${i}]`, `撮像ユニット名「${cu.name}」が重複しています`, 'duplicate-name');
     capNames.add(cu.name);
@@ -526,6 +613,23 @@ export function validateSystem(system: any): ValidationResult {
   }
   const roiNames = new Set<string>();
   for (const [i, r] of (system.rois ?? []).entries()) {
+    checkUnknownKeys(c, `system.rois[${i}]`, r, ['id', 'name', 'shape', 'regionFile', 'region', 'x', 'y', 'width', 'height', 'angle', 'points', 'lineWidth', 'innerRadius', 'maskMode', 'masterImageId', 'masterImageName', 'captureConditionName', 'anchor']);
+    for (const field of ['x', 'y', 'width', 'height'] as const) {
+      if (typeof r[field] !== 'number' || !Number.isFinite(r[field])) {
+        c.error(`system.rois[${i}].${field}`, `ROIの${field}は有限の数値でなければなりません（現在: ${describeValue(r[field])}）`);
+      }
+    }
+    for (const field of ['angle', 'lineWidth', 'innerRadius'] as const) {
+      if (r[field] !== undefined && (typeof r[field] !== 'number' || !Number.isFinite(r[field]))) {
+        c.error(`system.rois[${i}].${field}`, `ROIの${field}は有限の数値でなければなりません（現在: ${describeValue(r[field])}）`);
+      }
+    }
+    checkStringField(c, `system.rois[${i}].masterImageName`, r.masterImageName, 'masterImageName');
+    checkStringField(c, `system.rois[${i}].masterImageId`, r.masterImageId, 'masterImageId');
+    if ((typeof r.masterImageName === 'string' && r.masterImageName) || (typeof r.masterImageId === 'string' && r.masterImageId)) {
+      const resolvedMaster = resolveByNameOrId(system.masterImages ?? [], r.masterImageName, r.masterImageId, 'マスター画像');
+      if (!resolvedMaster.ok) c.error(`system.rois[${i}]`, resolvedMaster.reason, 'broken-reference');
+    }
     if (!isValidName(r.name)) c.error(`system.rois[${i}].name`, 'システムROI名は半角英数・日本語・アンダースコアのみ使えます');
     if (roiNames.has(r.name)) c.error(`system.rois[${i}]`, `システムROI名「${r.name}」が重複しています`, 'duplicate-name');
     roiNames.add(r.name);
@@ -535,7 +639,7 @@ export function validateSystem(system: any): ValidationResult {
       // Open line band: points define the shape; width/height are the
       // bounding box and may be zero on one axis (axis-aligned line).
       if (!Array.isArray(r.points) || r.points.length < 2) c.error(`system.rois[${i}].points`, `${r.shape === 'polyline' ? 'フリーライン' : '直線'}ROIにはpointsが2点以上必要です`);
-      else if (r.points.some((pt: any) => typeof pt?.x !== 'number' || typeof pt?.y !== 'number')) c.error(`system.rois[${i}].points`, 'pointsの各点には数値のx / yが必要です');
+      else if (r.points.some((pt: any) => typeof pt?.x !== 'number' || !Number.isFinite(pt.x) || typeof pt?.y !== 'number' || !Number.isFinite(pt.y))) c.error(`system.rois[${i}].points`, 'pointsの各点には数値のx / yが必要です');
       if (r.lineWidth !== undefined && !(r.lineWidth > 0)) c.error(`system.rois[${i}].lineWidth`, 'lineWidth（線の太さ）は正の数でなければなりません');
       if (!(r.width >= 0) || !(r.height >= 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは0以上でなければなりません');
     } else if (!(r.width > 0) || !(r.height > 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは正の数でなければなりません');
@@ -547,19 +651,23 @@ export function validateSystem(system: any): ValidationResult {
   }
   const masterNames = new Set<string>();
   for (const [i, m] of (system.masterImages ?? []).entries()) {
+    checkUnknownKeys(c, `system.masterImages[${i}]`, m, ['id', 'name', 'uri', 'width', 'height', 'origin', 'sourceId', 'sourceName', 'captureConditionName', 'createdAt']);
+    if (typeof m.uri !== 'string' || !m.uri) c.error(`system.masterImages[${i}].uri`, `マスター画像にはuriが必要です（現在: ${describeValue(m.uri)}）`);
     if (!isValidName(m.name)) c.error(`system.masterImages[${i}].name`, 'マスター画像名は半角英数・日本語・アンダースコアのみ使えます');
     if (masterNames.has(m.name)) c.error(`system.masterImages[${i}]`, `マスター画像名「${m.name}」が重複しています`, 'duplicate-name');
     masterNames.add(m.name);
-    if (!(m.width > 0) || !(m.height > 0)) c.error(`system.masterImages[${i}]`, 'マスター画像のサイズが不正です');
+    if (typeof m.width !== 'number' || !Number.isFinite(m.width) || !(m.width > 0) || typeof m.height !== 'number' || !Number.isFinite(m.height) || !(m.height > 0)) c.error(`system.masterImages[${i}]`, `マスター画像のサイズが不正です（現在: ${describeValue(m.width)}×${describeValue(m.height)}）`);
     if (!['capture', 'file'].includes(m.origin)) c.error(`system.masterImages[${i}].origin`, `未知の登録方法です: ${String(m.origin)}`);
   }
   const preNames = new Set<string>();
   for (const [i, d] of (system.preprocessDefs ?? []).entries()) {
+    checkUnknownKeys(c, `system.preprocessDefs[${i}]`, d, ['id', 'name', 'steps']);
     if (!isValidName(d.name)) c.error(`system.preprocessDefs[${i}].name`, '前処理定義名は半角英数・日本語・アンダースコアのみ使えます');
     if (preNames.has(d.name)) c.error(`system.preprocessDefs[${i}]`, `前処理定義名「${d.name}」が重複しています`, 'duplicate-name');
     preNames.add(d.name);
     if (!Array.isArray(d.steps)) c.error(`system.preprocessDefs[${i}].steps`, 'stepsは配列でなければなりません');
     else for (const [j, step] of d.steps.entries()) {
+      checkUnknownKeys(c, `system.preprocessDefs[${i}].steps[${j}]`, step, ['id', 'type', 'enabled', 'params']);
       const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
       if (!pre) c.error(`system.preprocessDefs[${i}].steps[${j}]`, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
       else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
@@ -585,6 +693,9 @@ export function validateSystem(system: any): ValidationResult {
       for (const message of templateSourceErrors(m)) c.error(`system.models[${i}].templateSource`, message);
     }
   }
+  checkVariables(c, 'system.variables', system.variables, 'system');
+  if (system.debugLog) checkUnknownKeys(c, 'system.debugLog', system.debugLog, ['maxFileKiB', 'generations']);
+  if (system.runLog) checkUnknownKeys(c, 'system.runLog', system.runLog, ['overlayMaxMasks', 'overlayMaxRunsPerMask', 'overlayMaxBlobs']);
   if (system.debugLog) {
     const { maxFileKiB, generations } = system.debugLog;
     if (typeof maxFileKiB !== 'number' || maxFileKiB < 64 || maxFileKiB > 16384) c.error('system.debugLog.maxFileKiB', '64〜16384の範囲でなければなりません');
@@ -637,7 +748,7 @@ export function validatePackage(pkg: any, ctx: ValidationContext = {}): Validati
   }
   else if (pkg.kind === 'units') {
     if (!Array.isArray(pkg.payload)) c.error('package.payload', 'unitsパッケージのpayloadは配列でなければなりません');
-    else merge(validateJob({ name: 'import', units: pkg.payload, finalJudgementExpression: 'true' }, ctx));
+    else merge(validateJob({ name: 'import', units: pkg.payload, finalJudgementExpression: 'true', imageSave: 'none', variables: [] }, ctx));
   } else c.error('package.kind', `未知のkindです: ${String(pkg.kind)}`);
   return c.result();
 }
