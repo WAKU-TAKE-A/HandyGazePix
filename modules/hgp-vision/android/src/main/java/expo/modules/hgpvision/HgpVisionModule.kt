@@ -4,7 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.media.ExifInterface
 import android.provider.Settings
 import android.util.Log
 import expo.modules.kotlin.modules.Module
@@ -190,6 +192,87 @@ class HgpVisionModule : Module() {
       }
       bitmap.recycle()
       true
+    }
+
+    // Bake the EXIF orientation into the pixels (2026-12-27): decode,
+    // rotate/flip per the EXIF tag, write dst with no EXIF rotation
+    // left, so display / ML Kit / OpenCV / ONNX share one coordinate
+    // system. No downscaling; JPEG re-encode quality 95 (only when a
+    // transform is actually needed -- identity copies the file as-is).
+    AsyncFunction("normalizeImageOrientation") { srcPath: String, dstPath: String ->
+      val src = File(stripFileScheme(srcPath))
+      val dst = File(stripFileScheme(dstPath))
+      if (!src.exists()) {
+        return@AsyncFunction mapOf("ok" to false, "error" to "画像ファイルがありません: ${src.absolutePath}")
+      }
+      val exif = try {
+        ExifInterface(src.absolutePath).getAttributeInt(
+          ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED
+        )
+      } catch (e: Exception) {
+        ExifInterface.ORIENTATION_UNDEFINED
+      }
+      // rotationDeg clockwise, then horizontal flip (core/orientation.ts).
+      val transform = when (exif) {
+        ExifInterface.ORIENTATION_NORMAL -> Pair(0, false)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> Pair(0, true)
+        ExifInterface.ORIENTATION_ROTATE_180 -> Pair(180, false)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> Pair(180, true)
+        ExifInterface.ORIENTATION_TRANSPOSE -> Pair(90, true)
+        ExifInterface.ORIENTATION_ROTATE_90 -> Pair(90, false)
+        ExifInterface.ORIENTATION_TRANSVERSE -> Pair(270, true)
+        ExifInterface.ORIENTATION_ROTATE_270 -> Pair(270, false)
+        else -> null
+      }
+      if (transform == null) {
+        // No readable EXIF orientation: report it, copy unchanged.
+        if (src.absolutePath != dst.absolutePath) {
+          dst.parentFile?.mkdirs()
+          src.copyTo(dst, overwrite = true)
+        }
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(dst.absolutePath, opts)
+        return@AsyncFunction mapOf(
+          "ok" to true, "normalized" to false, "exifOrientation" to exif,
+          "rotationDeg" to 0, "flipHorizontal" to false,
+          "width" to opts.outWidth, "height" to opts.outHeight
+        )
+      }
+      val (rotationDeg, flipHorizontal) = transform
+      if (rotationDeg == 0 && !flipHorizontal) {
+        if (src.absolutePath != dst.absolutePath) {
+          dst.parentFile?.mkdirs()
+          src.copyTo(dst, overwrite = true)
+        }
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(dst.absolutePath, opts)
+        return@AsyncFunction mapOf(
+          "ok" to true, "normalized" to false, "exifOrientation" to exif,
+          "rotationDeg" to 0, "flipHorizontal" to false,
+          "width" to opts.outWidth, "height" to opts.outHeight
+        )
+      }
+      val decoded = BitmapFactory.decodeFile(src.absolutePath)
+        ?: return@AsyncFunction mapOf("ok" to false, "error" to "画像をデコードできませんでした: ${src.absolutePath}")
+      val matrix = Matrix()
+      matrix.postRotate(rotationDeg.toFloat())
+      if (flipHorizontal) matrix.postScale(-1f, 1f)
+      val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+      if (rotated !== decoded) decoded.recycle()
+      dst.parentFile?.mkdirs()
+      val isPng = dst.name.lowercase().endsWith(".png")
+      dst.outputStream().use { out ->
+        if (isPng) rotated.compress(Bitmap.CompressFormat.PNG, 100, out)
+        else rotated.compress(Bitmap.CompressFormat.JPEG, 95, out)
+      }
+      val w = rotated.width
+      val h = rotated.height
+      rotated.recycle()
+      mapOf(
+        "ok" to true, "normalized" to true, "exifOrientation" to exif,
+        "rotationDeg" to rotationDeg, "flipHorizontal" to flipHorizontal,
+        "width" to w, "height" to h
+      )
     }
 
     Function("isAdbEnabled") {

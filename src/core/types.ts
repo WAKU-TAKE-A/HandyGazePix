@@ -71,11 +71,13 @@ export interface SystemDef { version:number; sources:ImageSource[]; captureUnits
  * never goes back to color. Undefined channels = 3 (color). Both are
  * runtime-only, derived deterministically from the preprocess groups;
  * never written to setting JSON. */
-/** width/height are the stored pixel dimensions (never swapped).
- * `orientation` is the clockwise rotation in degrees (0/90/180/270)
- * that turns the stored pixels into display orientation; see
- * src/core/orientation.ts for the definition, the VisionCamera basis
- * and the known EXIF-vs-stored coordinate limitation. */
+/** width/height are the orientation-normalized pixel dimensions:
+ * EXIF rotation is baked into the pixels right after capture
+ * (2026-12-27, platform/normalizeImage.ts), so `orientation` is 0
+ * and display / ML Kit / OpenCV / ONNX / overlay share these
+ * coordinates. Non-zero only on the old-APK fallback, where it is
+ * the clockwise rotation turning stored pixels into display
+ * orientation (src/core/orientation.ts). */
 export interface FrameRef { id:string; sourceId:string; uri?:string; width:number; height:number; timestamp:string; orientation:number; mirrored:boolean; raster?:RasterImage; domain?:RunLengthRegion; channels?:1|3; }
 export interface RasterImage { width:number; height:number; data:Uint8ClampedArray; domain?:RunLengthRegion; channels?:1|3; }
 /** One thing a block draws on the captured image, in captured-image

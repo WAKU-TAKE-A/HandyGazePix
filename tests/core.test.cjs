@@ -2203,7 +2203,7 @@ test('run preview plan: unresolved references are reported, not treated as camer
   assert.match(plan2.entries[0].unresolvedReason,/消えたソース/);
 });
 
-const {photoOrientationToDisplayRotation,displayDimensions}=require('../.test-build/orientation.js');
+const {photoOrientationToDisplayRotation,displayDimensions,exifOrientationToTransform}=require('../.test-build/orientation.js');
 test('photo orientation to display rotation (VisionCamera Android device orientation)',()=>{
   // Stored pixels are sensor-landscape (e.g. 4032x3024) in every case;
   // the value is the clockwise rotation turning them to display
@@ -2225,6 +2225,28 @@ test('display dimensions swap only on quarter turns',()=>{
   assert.deepEqual(displayDimensions(4032,3024,180),{width:4032,height:3024});
   assert.deepEqual(displayDimensions(4032,3024,270),{width:3024,height:4032});
   assert.deepEqual(displayDimensions(4032,3024,-90),{width:3024,height:4032});
+});
+
+test('EXIF orientation to pixel transform (rotate CW, then flip H)',()=>{
+  assert.deepEqual(exifOrientationToTransform(1),{rotationDeg:0,flipHorizontal:false});
+  assert.deepEqual(exifOrientationToTransform(2),{rotationDeg:0,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(3),{rotationDeg:180,flipHorizontal:false});
+  assert.deepEqual(exifOrientationToTransform(4),{rotationDeg:180,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(5),{rotationDeg:90,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(6),{rotationDeg:90,flipHorizontal:false});
+  assert.deepEqual(exifOrientationToTransform(7),{rotationDeg:270,flipHorizontal:true});
+  assert.deepEqual(exifOrientationToTransform(8),{rotationDeg:270,flipHorizontal:false});
+  assert.equal(exifOrientationToTransform(0),null);
+  assert.equal(exifOrientationToTransform(undefined),null);
+  // Quarter turns (EXIF 5-8) swap dimensions; camera portrait shot
+  // (EXIF 6, stored 4032x3024) normalizes to 3024x4032.
+  for(const exif of [5,6,7,8])assert.deepEqual(displayDimensions(4032,3024,exifOrientationToTransform(exif).rotationDeg),{width:3024,height:4032});
+  for(const exif of [1,2,3,4])assert.deepEqual(displayDimensions(4032,3024,exifOrientationToTransform(exif).rotationDeg),{width:4032,height:3024});
+  // EXIF 6 agrees with the VisionCamera portrait mapping.
+  assert.equal(exifOrientationToTransform(6).rotationDeg,photoOrientationToDisplayRotation('portrait'));
+  assert.equal(exifOrientationToTransform(1).rotationDeg,photoOrientationToDisplayRotation('landscape-left'));
+  assert.equal(exifOrientationToTransform(3).rotationDeg,photoOrientationToDisplayRotation('landscape-right'));
+  assert.equal(exifOrientationToTransform(8).rotationDeg,photoOrientationToDisplayRotation('portrait-upside-down'));
 });
 
 const {SOURCE_KIND_LABELS,sourceKindLabel,focusModeLabel,enumOptionLabel,unitKindLabel}=require('../.test-build/labels.js');

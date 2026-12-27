@@ -14,6 +14,7 @@ import { loadCredential } from './credentials';
 import { logDebug } from './logger';
 import { loadConsumed, markConsumed, resetConsumed } from './storage';
 import { copyFile, getImageDimensions, listDir } from '../../modules/hgp-vision';
+import { normalizeCapturedImage } from './normalizeImage';
 
 /** ImageSource plus the network/folder fields (types.ts carries the same). */
 export type CaptureSource = ImageSource & {
@@ -46,13 +47,18 @@ function fs(): any {
   return require('expo-file-system/legacy');
 }
 
-function frame(source: CaptureSource, uri: string, width: number, height: number): FrameRef {
+/** Every non-phone capture passes orientation normalization
+ * (2026-12-27): EXIF rotation is baked into the pixels so file /
+ * folder / network images share the camera path's coordinate system.
+ * FrameRef dimensions are the normalized ones, orientation 0. */
+async function frame(source: CaptureSource, uri: string, width: number, height: number): Promise<FrameRef> {
+  const norm = await normalizeCapturedImage(uri, width, height, `${source.name}（${source.kind}）`);
   return {
     id: uid('frame'),
     sourceId: source.id,
-    uri,
-    width,
-    height,
+    uri: norm.uri,
+    width: norm.width,
+    height: norm.height,
     timestamp: formatLocalIso(new Date()),
     orientation: 0,
     mirrored: false,
@@ -317,7 +323,7 @@ async function captureNetwork(source: CaptureSource, opts?: CaptureOptions): Pro
     height,
     bytes: bytes.length,
   });
-  return frame(source, dest, width, height);
+  return await frame(source, dest, width, height);
 }
 
 // ---- image file / folder ----
@@ -344,7 +350,7 @@ async function captureImageFile(source: CaptureSource): Promise<FrameRef> {
           copyFile(rawPath, cacheDest);
           const { width, height } = await imageSize(cacheDest);
           logDebug('info', 'capture', 'image_file_ok', { source: source.name, width, height, via: 'native-copy' });
-          return frame(source, cacheDest, width, height);
+          return await frame(source, cacheDest, width, height);
         } catch {
           // fall through to original error
         }
@@ -355,7 +361,7 @@ async function captureImageFile(source: CaptureSource): Promise<FrameRef> {
   }
   const { width, height } = await imageSize(uri);
   logDebug('info', 'capture', 'image_file_ok', { source: source.name, width, height });
-  return frame(source, uri, width, height);
+  return await frame(source, uri, width, height);
 }
 
 function joinUri(base: string, name: string): string {
@@ -487,7 +493,7 @@ async function captureFolder(source: CaptureSource, opts?: CaptureOptions): Prom
     remaining: cursor.remaining(entries),
     moved: finalUri !== entry.path,
   });
-  return frame(source, finalUri, size.width, size.height);
+  return await frame(source, finalUri, size.width, size.height);
 }
 
 /** Explicitly clear a folder source's consumed records (manual reset). */

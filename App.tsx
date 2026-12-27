@@ -34,6 +34,7 @@ import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDe
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 import { cropTemplateImage } from './src/platform/templateImage';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
+import { normalizeCapturedImage } from './src/platform/normalizeImage';
 import { saveCredential } from './src/platform/credentials';
 import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
 import { addAdbRequestListener, copyFile, deletePath, ensureDir, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
@@ -80,7 +81,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.16';
+const JS_BUILD='2026-12-23.17';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -147,6 +148,7 @@ function AppInner(){
   const toggleOpen=(id:string)=>{if(id===focusPreprocessId&&openIds.has(id))setFocusPreprocessId(null);if(id===focusRoiId&&openIds.has(id))setFocusRoiId(null);setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n})};
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
   const cameraRef=useRef<CameraPanelHandle>(null);
+  const mainScrollRef=useRef<ScrollView>(null);
   const logListRef=useRef<FlatList<string>>(null);
   const [hasPermission,setHasPermission]=useState(false);
   const [nativeStates,setNativeStates]=useState(nativeModuleStates);
@@ -233,7 +235,10 @@ function AppInner(){
     if(r.canceled||!r.assets?.[0]){setTemplateFlow(null);return}
     const a=r.assets[0];
     if(!(a.width>0)||!(a.height>0)){Alert.alert('テンプレート作成','画像サイズを取得できませんでした。別の画像を選んでください');setTemplateFlow(null);return}
-    openTemplateRange(modelId,{uri:a.uri,width:a.width,height:a.height,origin:'file',sourceName:'画像ファイル'});
+    try{
+      const norm=await normalizeCapturedImage(a.uri,a.width,a.height,'テンプレート元画像（ファイル）');
+      openTemplateRange(modelId,{uri:norm.uri,width:norm.width,height:norm.height,origin:'file',sourceName:'画像ファイル'});
+    }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e));setTemplateFlow(null)}
   };
   const templateFromCaptureCondition=async(modelId:string,conditionName:string)=>{
     const cap=system.captureUnits.find(c=>c.name===conditionName);
@@ -265,10 +270,9 @@ function AppInner(){
       const photo=await cameraRef.current?.takePhoto();
       if(!photo)throw new Error('撮像できませんでした。カメラが表示されているか確認してください');
       if(!(photo.width>0)||!(photo.height>0))throw new Error(`撮像結果の画像サイズが不正です（${photo.width}×${photo.height}）`);
-      // Template capture likewise keeps stored dimensions as-is;
-      // orientation is logged for later discrimination.
       logDebug('info','model','template_capture_photo',{width:photo.width,height:photo.height,orientation:photo.orientation??null,displayRotation:photoOrientationToDisplayRotation(photo.orientation),isMirrored:photo.isMirrored??null});
-      openTemplateRange(templateFlow.modelId,{uri:`file://${photo.path}`,width:photo.width,height:photo.height,origin:'capture',sourceName:source?.name,captureConditionName:templateFlow.captureConditionName});
+      const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,'テンプレート元画像（撮像）');
+      openTemplateRange(templateFlow.modelId,{uri:norm.uri,width:norm.width,height:norm.height,origin:'capture',sourceName:source?.name,captureConditionName:templateFlow.captureConditionName});
     }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e))}
   };
   const templateReEdit=(model:ModelDef)=>{
@@ -394,8 +398,20 @@ function AppInner(){
       // string is logged and recorded as 0 rather than guessed.
       const displayRotation=photo?photoOrientationToDisplayRotation(photo.orientation):null;
       if(photo&&displayRotation===null)logDebug('warn','camera','photo_orientation_unknown',{source:source.name,orientation:photo.orientation??null,width:photo.width,height:photo.height});
-      logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,photoOrientation:photo?.orientation??null,displayRotation,width:photo?.width??null,height:photo?.height??null,isMirrored:photo?.isMirrored??null,...timer.summary()});
-      if(photo){const uri=`file://${photo.path}`;setLastFrameUri(uri);setLastFrameSize({width:photo.width,height:photo.height});setLastFrameOrientation(displayRotation??0);return{id:uid('frame'),sourceId:source.id,uri,width:photo.width,height:photo.height,timestamp:formatLocalIso(new Date()),orientation:displayRotation??0,mirrored:photo.isMirrored??pos==='front'}};
+      if(photo){
+        // Bake EXIF rotation into the pixels (2026-12-27): from here
+        // on, display / ML Kit / OpenCV / ONNX / overlay / log images
+        // share the normalized coordinate system, FrameRef dimensions
+        // are the normalized ones and orientation is 0. Only the
+        // old-APK fallback (orientationBaked=false) keeps the old
+        // stored dimensions + displayRotation.
+        const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,`${source.name}（${source.kind}）`);
+        timer.mark('normalize');
+        if(norm.orientationBaked&&displayRotation!==null&&norm.rotationDeg!==undefined&&norm.rotationDeg!==displayRotation)logDebug('warn','camera','orientation_exif_mismatch',{source:source.name,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,exifRotationDeg:norm.rotationDeg});
+        logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
+        setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(norm.orientationBaked?0:displayRotation??0);
+        return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation:norm.orientationBaked?0:displayRotation??0,mirrored:photo.isMirrored??pos==='front'};
+      }
     }
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
     throw new Error(`撮像できませんでした（${source.name} / ${source.kind}）。実行タブでカメラが表示されているか確認してください`);
@@ -653,6 +669,8 @@ function AppInner(){
   const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
     const id=uid('master');
     try{
+      const norm=await normalizeCapturedImage(uri,width,height,'マスター画像');
+      uri=norm.uri;width=norm.width;height=norm.height;
       const stored=await copyToMasterStorage(uri,id);
       let n=1;while((system.masterImages??[]).some(m=>m.name===`マスター${String(n).padStart(3,'0')}`))n++;const name=`マスター${String(n).padStart(3,'0')}`;
       setSystem({...system,masterImages:[...(system.masterImages??[]),{id,name,uri:stored,width,height,origin,sourceName,createdAt:new Date().toISOString()}]});
@@ -672,9 +690,7 @@ function AppInner(){
   const masterCapture=async()=>{
     const photo=await cameraRef.current?.takePhoto();
     if(!photo){Alert.alert('マスター画像','撮像できませんでした');return}
-    // Master registration keeps the stored dimensions/orientation
-    // as-is (current spec); the capture orientation is logged so a
-    // portrait-registered master can be told apart later.
+    // Normalization happens in addMaster; orientation logged here.
     logDebug('info','master','capture_photo',{width:photo.width,height:photo.height,orientation:photo.orientation??null,displayRotation:photoOrientationToDisplayRotation(photo.orientation),isMirrored:photo.isMirrored??null});
     setMasterFlow(f=>f?{...f,step:'confirm',photo}:f);
   };
@@ -685,6 +701,9 @@ function AppInner(){
   };
   const refreshRuns=async()=>{try{setStats(await runStats(job.id));setRunCards(await latestRuns(job.id,runFilter,10))}catch(e){logDebug('warn','storage','refresh_runs_failed',{error:e})}};
   useEffect(()=>{if(tab==='logs')void refreshRuns()},[tab,job.id,runFilter]);
+  // Result display starts at the top: the shared ScrollView keeps its
+  // offset from the run controls, which hid the judgement banner.
+  useEffect(()=>{if(showResult)mainScrollRef.current?.scrollTo({y:0,animated:false})},[showResult,lastRun]);
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(await allRunsForJob(job.id)),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
   const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
@@ -758,7 +777,7 @@ function AppInner(){
   return <View style={styles.root}>
     <View style={[styles.header,landscape&&{paddingTop:8,paddingBottom:8,flexDirection:'row',alignItems:'baseline',gap:12}]}><Text style={[styles.title,landscape&&{fontSize:18}]}>HandyGazePix</Text><Text>{status}</Text></View>
     <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
-    <ScrollView contentContainerStyle={styles.body}>
+    <ScrollView ref={mainScrollRef} contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
         <Text style={styles.cardTitle}>{job.name}</Text>
