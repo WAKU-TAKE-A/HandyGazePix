@@ -65,6 +65,30 @@ export function modelCacheKey(model: Pick<ModelDef, 'kind' | 'file' | 'params'>)
   return `model-${hash(0x811c9dc5)}${hash(0x01000193)}`;
 }
 
+/** Native shape-match options from block + model params.
+ * scoreThreshold is deliberately 0: the native default (0.7) was a
+ * hidden second judgement -- a match below 0.7 came back as an
+ * error / not-found even when the block judgement allowed it, and
+ * the actual best score was lost. Judgement lives in exactly one
+ * place, the block's judgement list / expression (the template
+ * block starts at score >= 0.7), so the native side always returns
+ * its best candidate and its score. */
+export function shapeMatchOptions(params: Record<string, unknown> | undefined) {
+  const p = params ?? {};
+  return {
+    cacheKey: typeof p.__modelCacheKey === 'string' ? p.__modelCacheKey : undefined,
+    angleStartDeg: Number(p.angleStartDeg ?? -30),
+    angleEndDeg: Number(p.angleEndDeg ?? 30),
+    angleStepDeg: Number(p.angleStepDeg ?? 2),
+    scaleMin: Number(p.scaleMin ?? 0.9),
+    scaleMax: Number(p.scaleMax ?? 1.1),
+    scaleStep: Number(p.scaleStep ?? 0.1),
+    gradientThreshold: Number(p.gradientThreshold ?? 30),
+    maxFeatures: Number(p.maxFeatures ?? 300),
+    scoreThreshold: 0,
+  };
+}
+
 export interface ModelConversion { jobName: string; unitName: string; modelName: string; kind: ModelKind; }
 
 const KIND_NAME_BASE: Record<ModelKind, string> = {

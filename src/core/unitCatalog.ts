@@ -153,7 +153,7 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'shape-matching', label: '形状マッチング', implemented: 'native',
-    note: '勾配方向方式（推測実装・判断待ち）。モデル（shape-template）をmodelNameで参照し、勾配しきい値・最大特徴点数はモデル側、角度・スケール探索範囲はブロック側。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。実機・性能未検証。',
+    note: '勾配方向方式（推測実装・判断待ち）。モデル（shape-template）をmodelNameで参照し、勾配しきい値・最大特徴点数はモデル側、角度・スケール探索範囲はブロック側。hgp-vision C++でテンプレート勾配方向とのコサイン類似度を角度・スケール探索する。NCCマッチングとは別。入力はマスク（計測ROI∩ドメイン）の外接矩形で切り取りマスク外を25%暗転し、前処理も適用する。中心がマスク外の一致は未検出（score=0）。座標は撮像画像座標へ戻す。スコアしきい値はネイティブ側に持たず（scoreThreshold=0で最良候補と実スコアを常に返す）、判定はブロックの判定リスト／判定式に一本化する。実機・性能未検証。',
     params: [
       num('angleStartDeg', '角度探索開始', { min: -360, max: 360, default: -30, unit: 'deg' }),
       num('angleEndDeg', '角度探索終了', { min: -360, max: 360, default: 30, unit: 'deg' }),

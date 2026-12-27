@@ -3,6 +3,7 @@ import type { Job, RunLengthRegion, RunResult, SystemDef } from '../core/types';
 import { deserializeRegion, serializeRegion } from '../core/region';
 import { loadNativeModule } from './nativeAdapters';
 import { logDebug } from './logger';
+import { parseDefinitions } from '../core/definitions';
 
 // expo-file-system/legacy and expo-sqlite are required lazily on first use,
 // not at app startup.
@@ -25,16 +26,41 @@ export async function saveDefinitions(system: SystemDef, jobs: Job[]) {
   await fs().writeAsStringAsync(`${root()}definitions.json`, JSON.stringify({ version: 1, system, jobs }, null, 2));
 }
 
-export async function loadDefinitions(): Promise<{ system: SystemDef; jobs: Job[] } | null> {
+export type LoadDefinitionsResult =
+  | { status: 'ok'; system: SystemDef; jobs: Job[] }
+  | { status: 'missing' }
+  | { status: 'corrupt'; error: string; backupUri?: string };
+
+/** Load definitions without ever conflating "no file yet" (first
+ * launch, defaults may be saved) with "file exists but is broken"
+ * (must not be overwritten with defaults: the caller stops saving
+ * and shows the error). A corrupt file is copied aside first so the
+ * original bytes survive whatever the user does next. */
+export async function loadDefinitions(): Promise<LoadDefinitionsResult> {
+  const uri = `${root()}definitions.json`;
+  let text: string;
   try {
-    const s = await fs().readAsStringAsync(`${root()}definitions.json`);
-    return JSON.parse(s);
+    text = await fs().readAsStringAsync(uri);
   } catch (e) {
-    // First launch has no definitions file yet; that is normal, not a warning.
-    if (String((e as Error)?.message ?? e).includes('ENOENT')) logDebug('info', 'storage', 'definitions_not_found_first_launch');
-    else logDebug('warn', 'storage', 'load_definitions_failed', { error: e });
-    return null;
+    if (String((e as Error)?.message ?? e).includes('ENOENT')) {
+      logDebug('info', 'storage', 'definitions_not_found_first_launch');
+      return { status: 'missing' };
+    }
+    const error = `定義ファイルを読み込めませんでした: ${String((e as Error)?.message ?? e)}`;
+    logDebug('error', 'storage', 'load_definitions_failed', { error });
+    return { status: 'corrupt', error };
   }
+  const parsed = parseDefinitions(text);
+  if (parsed.status === 'ok') return parsed;
+  let backupUri: string | undefined;
+  try {
+    backupUri = `${root()}definitions.corrupt-${Date.now()}.json`;
+    await fs().copyAsync({ from: uri, to: backupUri });
+  } catch {
+    backupUri = undefined;
+  }
+  logDebug('error', 'storage', 'definitions_corrupt', { error: parsed.error, backupUri: backupUri ?? null });
+  return { status: 'corrupt', error: parsed.error, backupUri };
 }
 
 let dbPromise: Promise<any> | null = null;

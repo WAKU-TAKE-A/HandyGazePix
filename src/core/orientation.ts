@@ -108,3 +108,35 @@ export function exifOrientationToTransform(
     default: return null;
   }
 }
+
+/** Guard against claiming normalization that did not happen
+ * (invariants §1/§5): when the native normalizer is unavailable
+ * (old APK) or the image could not be materialised locally, the
+ * stored pixels may still carry EXIF rotation. Paths that register
+ * coordinates against the image (master images, template sources,
+ * file/folder/network capture) must stop with a reason instead of
+ * proceeding as if orientation were 0. */
+export function assertOrientationBaked(orientationBaked: boolean, context: string): void {
+  if (!orientationBaked) {
+    throw new Error(
+      `画像の向き正規化ができませんでした（${context}）。EXIF回転が残っている可能性があるため、座標系がずれたまま進めません。APKを更新するか、向き正規化済みの画像を使ってください`,
+    );
+  }
+}
+
+/** FrameRef.orientation for a camera capture: 0 only when the
+ * rotation was actually baked into the pixels. On the old-APK
+ * fallback the known display rotation is recorded as-is (explicit,
+ * warning-logged by the caller); an unknown rotation is an error,
+ * never a fabricated 0. */
+export function frameOrientation(
+  orientationBaked: boolean,
+  displayRotation: number | null,
+  context: string,
+): number {
+  if (orientationBaked) return 0;
+  if (displayRotation !== null) return displayRotation;
+  throw new Error(
+    `画像の向き正規化ができず、撮像時の向きも不明です（${context}）。座標系を確定できないため撮像を中止します。APKを更新してください`,
+  );
+}

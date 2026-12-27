@@ -5,7 +5,7 @@ import type { FlowUnit, JudgementCondition, ModelKind } from '../core/types';
 import { requiredModelKind } from '../core/models';
 import { MODEL_KIND_LABELS } from '../core/unitCatalog';
 import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
-import { isValidName } from '../core/validate';
+import { isValidName, validateJob } from '../core/validate';
 import { enumOptionLabel } from '../core/labels';
 import { PreprocessStepsEditor } from './PreprocessStepsEditor';
 import { SelectionPicker, type SelectionItem } from './SelectionPicker';
@@ -31,7 +31,13 @@ export interface UnitSettingsEditorProps {
   /** Earlier block names in the job, for AND/OR target selection. */
   blockNames?: string[];
   roiBlockNames?: string[];
-  masterNames?: string[];
+  /** System master images; the picker sets name AND id together
+   * (name-only left a stale masterImageId behind). */
+  masters?: { name: string; id: string }[];
+  /** Block JSON apply hook (App): migration + validation against
+   * the real system/jobs. Returns an error message, or null when
+   * committed. Without it, a local validation still runs. */
+  onApplyJson?: (unit: FlowUnit) => string | null;
   /** System preprocess definition names, for preprocess blocks. */
   preprocessDefNames?: string[];
   /** Jump to the system ROI editor for this ROI name. */
@@ -61,7 +67,7 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditions = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masterNames = [], preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditions = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masters = [], onApplyJson, preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
   const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition' | 'model'>(null);
   const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
   const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'output'; title: string; items: SelectionItem[]; current?: string }>(null);
@@ -260,11 +266,31 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
       setJsonError('nameとkindが必要です');
       return;
     }
+    const candidate = { ...next, id: unit.id };
+    if (onApplyJson) {
+      // App runs migration + validateJob against the real
+      // system/jobs and commits only when clean.
+      const error = onApplyJson(candidate);
+      if (error) {
+        setJsonError(error);
+        return;
+      }
+    } else {
+      const result = validateJob(
+        { name: 'import', version: 1, units: [candidate], variables: [], finalJudgementExpression: 'true', imageSave: 'none' },
+        {},
+      );
+      const relevant = [...result.errors, ...result.warnings.filter((w) => w.code === 'unknown-key')];
+      if (relevant.length) {
+        setJsonError(relevant.map((issue) => `${issue.path}: ${issue.message}`).join('\n'));
+        return;
+      }
+      onChange(candidate);
+    }
     setJsonError(null);
     setNameDraft(next.name);
     setNumberDrafts({});
     setJudgementDrafts({});
-    onChange({ ...next, id: unit.id });
     setMode('form');
   };
 
@@ -375,7 +401,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           {unit.kind === 'position-correction' ? (
             <View style={styles.field}>
               <Text style={styles.label}>マスター画像</Text>
-              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（マスター画像を選択）</Text>}
+              {unit.masterImageName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, masterImageName: undefined, masterImageId: undefined })}><Text>{unit.masterImageName} ×</Text></Pressable></View> : <Text style={styles.meta}>未選択（マスター画像を選択）</Text>}
               <Button title="マスター画像を選択" onPress={() => setPickerKind('master')} />
             </View>
           ) : null}
@@ -401,7 +427,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             items={pickerKind === 'model' ? modelNames.map((name) => ({ label: name, value: name, deletable: deletableNames.model?.has(name) ?? false }))
               : pickerKind === 'roi' ? roiNames.map((name) => ({ label: name, value: name, deletable: deletableNames.roi?.has(name) ?? false }))
               : pickerKind === 'preprocessRef' ? preprocessDefNames.map((name) => ({ label: name, value: name, deletable: deletableNames.preprocess?.has(name) ?? false }))
-              : pickerKind === 'master' ? masterNames.map((name) => ({ label: name, value: name, deletable: deletableNames.master?.has(name) ?? false }))
+              : pickerKind === 'master' ? masters.map((m) => ({ label: m.name, value: m.name, deletable: deletableNames.master?.has(m.name) ?? false }))
               : pickerKind === 'captureCondition' ? captureConditions.map((c) => ({ label: c.name, value: c.name, deletable: deletableNames.captureCondition?.has(c.name) ?? false }))
               : pickerKind === 'logic' ? blockNames : pickerKind === 'roiBlock' ? (roiBlockNames ?? blockNames) : (pickerKind === 'maskInput1' || pickerKind === 'maskInput2') ? [...(roiBlockNames ?? []), ...roiNames] : imageBlockNames}
             selectedValue={pickerKind === 'model' ? unit.modelName : pickerKind === 'captureCondition' ? unit.captureUnitName : pickerKind === 'preprocessRef' ? unit.preprocessRefName : pickerKind === 'master' ? unit.masterImageName : pickerKind === 'roiBlock' ? unit.roiBlockName : pickerKind === 'maskInput1' ? unit.maskInput1 : pickerKind === 'maskInput2' ? unit.maskInput2 : pickerKind === 'image' ? unit.captureBlockName : undefined}
@@ -415,7 +441,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               else if (pickerKind === 'roi') onChange({ ...unit, roiRefs: [...new Set([...(unit.roiRefs ?? []), item])] });
               else if (pickerKind === 'preprocessRef') onChange({ ...unit, preprocessRefName: item });
               else if (pickerKind === 'logic') onChange({ ...unit, targetBlockNames: [...new Set([...(unit.targetBlockNames ?? []), item])] });
-              else if (pickerKind === 'master') onChange({ ...unit, masterImageName: item });
+              else if (pickerKind === 'master') onChange({ ...unit, masterImageName: item, masterImageId: masters.find((m) => m.name === item)?.id });
               else if (pickerKind === 'roiBlock') onChange({ ...unit, roiBlockName: item });
               else if (pickerKind === 'maskInput1') onChange({ ...unit, maskInput1: item });
               else if (pickerKind === 'maskInput2') onChange({ ...unit, maskInput2: item });

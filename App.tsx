@@ -5,8 +5,11 @@ import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel'
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
 import { createRunnableJob, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, migrateModelUris, uid } from './src/core/defaults';
 import { isTemplateKind, normalizeTemplateRect, requiredModelKind, roiFromTemplateRect, templateRectFromRoi, withDirectModelFile, withTemplateCrop } from './src/core/models';
-import { collectReferences, isReferenced } from './src/core/references';
-import { planRunPreview, resolveCaptureUnit, resolveImageSource } from './src/core/captureRefs';
+import { collectReferences, isReferenced, referrersOf } from './src/core/references';
+import { renameBlockInJob, renameCaptureUnit, renameImageSource, renameJob, renameMasterImage, renameModel, renamePreprocessDef, renameRoi } from './src/core/renames';
+import { shouldSaveDefinitions } from './src/core/definitions';
+import { applyBlockJson } from './src/core/blockJson';
+import { planRunPreview, resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './src/core/captureRefs';
 import { resolveOnnxInputSize } from './src/core/onnx';
 import { invalidateOnnxSessions, probeOnnxInput } from './src/platform/onnxInspect';
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
@@ -18,7 +21,7 @@ import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, un
 import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
 import { StageTimer } from './src/core/timing';
-import { photoOrientationToDisplayRotation } from './src/core/orientation';
+import { assertOrientationBaked, frameOrientation, photoOrientationToDisplayRotation } from './src/core/orientation';
 import { MLKIT_TYPES } from './src/core/mlkitMask';
 import { preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
@@ -81,11 +84,17 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.17';
+const JS_BUILD='2026-12-23.18';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
   const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings'>('jobs');
+  // Saving stays off until the initial load finishes (the initial
+  // default state must never overwrite definitions.json), and stays
+  // off for the session when the file is corrupt (defaults must not
+  // replace it; the corrupt file was copied aside in storage).
+  const [definitionsReady,setDefinitionsReady]=useState(false);
+  const [definitionsError,setDefinitionsError]=useState<string|null>(null);
   const [system,setSystem]=useState<SystemDef>(defaultSystem);
   const [jobs,setJobs]=useState<Job[]>([defaultJob()]);
   const [jobId,setJobId]=useState('job-demo');
@@ -175,24 +184,38 @@ function AppInner(){
   // get no delete mark (core/references collects every name/id path).
   const references=useMemo(()=>collectReferences(system,jobs),[system,jobs]);
   const deletableNames=useMemo(()=>({
-    roi:new Set(system.rois.filter(r=>!isReferenced(references,'roi',r.name)).map(r=>r.name)),
-    preprocess:new Set((system.preprocessDefs??[]).filter(d=>!isReferenced(references,'preprocess',d.name)).map(d=>d.name)),
+    roi:new Set(system.rois.filter(r=>!isReferenced(references,'roi',r.name)&&!isReferenced(references,'roi',r.id)).map(r=>r.name)),
+    preprocess:new Set((system.preprocessDefs??[]).filter(d=>!isReferenced(references,'preprocess',d.name)&&!isReferenced(references,'preprocess',d.id)).map(d=>d.name)),
     master:new Set((system.masterImages??[]).filter(m=>!isReferenced(references,'master',m.name)&&!isReferenced(references,'master',m.id)).map(m=>m.name)),
     captureCondition:new Set(system.captureUnits.filter(c=>!isReferenced(references,'captureUnit',c.name)&&!isReferenced(references,'captureUnit',c.id)).map(c=>c.name)),
-    model:new Set((system.models??[]).filter(m=>!isReferenced(references,'model',m.name)).map(m=>m.name)),
+    model:new Set((system.models??[]).filter(m=>!isReferenced(references,'model',m.name)&&!isReferenced(references,'model',m.id)).map(m=>m.name)),
   }),[system,references]);
-  const deleteDefinition=(category:string,name:string)=>{
-    // Re-check at deletion time: state may have changed since the
-    // picker rendered, and a referenced definition must never go.
+  const deleteDefinition=(category:string,nameOrId:string)=>{
+    // One deletion path for tabs and selection screens alike:
+    // re-collect references at deletion time and re-check BOTH the
+    // name and the id of the actual definition (a reference may
+    // carry either). No substring search over job JSON.
+    const cat=(category==='captureCondition'?'captureUnit':category) as 'job'|'source'|'captureUnit'|'roi'|'preprocess'|'master'|'model';
+    const defs:{id:string;name:string}[]=
+      cat==='roi'?system.rois:
+      cat==='preprocess'?(system.preprocessDefs??[]):
+      cat==='master'?(system.masterImages??[]):
+      cat==='captureUnit'?system.captureUnits:
+      cat==='model'?(system.models??[]):
+      cat==='source'?system.sources:jobs;
+    const def=defs.find(d=>d.name===nameOrId)??defs.find(d=>d.id===nameOrId);
+    if(!def){Alert.alert('削除できません',`「${nameOrId}」がありません`);return}
+    if(cat==='job'&&jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}
     const refs=collectReferences(system,jobs);
-    const cat=category==='captureCondition'?'captureUnit':category;
-    if(isReferenced(refs,cat as any,name)){Alert.alert('削除できません',`「${name}」は参照中のため削除できません`);return}
-    if(category==='roi')setSystem(prev=>({...prev,rois:prev.rois.filter(r=>r.name!==name)}));
-    else if(category==='preprocess')setSystem(prev=>({...prev,preprocessDefs:(prev.preprocessDefs??[]).filter(d=>d.name!==name)}));
-    else if(category==='master')setSystem(prev=>({...prev,masterImages:(prev.masterImages??[]).filter(m=>m.name!==name)}));
-    else if(category==='captureCondition')setSystem(prev=>({...prev,captureUnits:prev.captureUnits.filter(c=>c.name!==name)}));
-    else if(category==='model')setSystem(prev=>({...prev,models:(prev.models??[]).filter(m=>m.name!==name)}));
-    else if(category==='source')setSystem(prev=>({...prev,sources:prev.sources.filter(x=>x.id!==name&&x.name!==name)}));
+    const referrers=[...referrersOf(refs,cat,def.name),...referrersOf(refs,cat,def.id)];
+    if(referrers.length){Alert.alert('削除できません',`「${def.name}」は参照中のため削除できません（参照元: ${[...new Set(referrers)].join('、')}）`);return}
+    if(cat==='roi')setSystem(prev=>({...prev,rois:prev.rois.filter(r=>r.id!==def.id)}));
+    else if(cat==='preprocess')setSystem(prev=>({...prev,preprocessDefs:(prev.preprocessDefs??[]).filter(d=>d.id!==def.id)}));
+    else if(cat==='master')setSystem(prev=>({...prev,masterImages:(prev.masterImages??[]).filter(m=>m.id!==def.id)}));
+    else if(cat==='captureUnit')setSystem(prev=>({...prev,captureUnits:prev.captureUnits.filter(c=>c.id!==def.id)}));
+    else if(cat==='model')setSystem(prev=>({...prev,models:(prev.models??[]).filter(m=>m.id!==def.id)}));
+    else if(cat==='source')setSystem(prev=>({...prev,sources:prev.sources.filter(x=>x.id!==def.id)}));
+    else if(cat==='job'){const rest=jobs.filter(j=>j.id!==def.id);void clearRuns(def.id);setJobs(rest);if(jobId===def.id)setJobId(rest[0].id)}
   };
   // Probe the input shape of open ONNX models with a file set, so the
   // editor can show the model's fixed size instead of hand-entered
@@ -236,7 +259,7 @@ function AppInner(){
     const a=r.assets[0];
     if(!(a.width>0)||!(a.height>0)){Alert.alert('テンプレート作成','画像サイズを取得できませんでした。別の画像を選んでください');setTemplateFlow(null);return}
     try{
-      const norm=await normalizeCapturedImage(a.uri,a.width,a.height,'テンプレート元画像（ファイル）');
+      const norm=await normalizeCapturedImage(a.uri,a.width,a.height,'テンプレート元画像（ファイル）');assertOrientationBaked(norm.orientationBaked,'テンプレート元画像（ファイル）');
       openTemplateRange(modelId,{uri:norm.uri,width:norm.width,height:norm.height,origin:'file',sourceName:'画像ファイル'});
     }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e));setTemplateFlow(null)}
   };
@@ -271,7 +294,7 @@ function AppInner(){
       if(!photo)throw new Error('撮像できませんでした。カメラが表示されているか確認してください');
       if(!(photo.width>0)||!(photo.height>0))throw new Error(`撮像結果の画像サイズが不正です（${photo.width}×${photo.height}）`);
       logDebug('info','model','template_capture_photo',{width:photo.width,height:photo.height,orientation:photo.orientation??null,displayRotation:photoOrientationToDisplayRotation(photo.orientation),isMirrored:photo.isMirrored??null});
-      const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,'テンプレート元画像（撮像）');
+      const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,'テンプレート元画像（撮像）');assertOrientationBaked(norm.orientationBaked,'テンプレート元画像（撮像）');
       openTemplateRange(templateFlow.modelId,{uri:norm.uri,width:norm.width,height:norm.height,origin:'capture',sourceName:source?.name,captureConditionName:templateFlow.captureConditionName});
     }catch(e){Alert.alert('テンプレート作成',e instanceof Error?e.message:String(e))}
   };
@@ -335,8 +358,8 @@ function AppInner(){
     }catch(e){Alert.alert('処理後画像',String(e))}
   };
 
-  useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved){const migrated=migrateLegacyNames(saved.system,saved.jobs);saved.system=migrated.system;saved.jobs=migrated.jobs;setSystem(saved.system);if(saved.system.debugLog)setDebugLogConfig({maxFileBytes:saved.system.debugLog.maxFileKiB*1024,generations:saved.system.debugLog.generations});setJobs(saved.jobs);setJobId(saved.jobs[0]?.id??'')}logDebug('info','boot','initial_load_done')})().catch(e=>logDebug('error','boot','initial_load_failed',{error:e}))},[]);
-  useEffect(()=>{saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs]);
+  useEffect(()=>{const info=getLoggerInfo();if(info.previousCrashed)Alert.alert('前回クラッシュ',`最後の節目: ${info.previousSession?.lastBreadcrumb??'不明'}`);logDebug('info','boot','first_render');(async()=>{const saved=await loadDefinitions();if(saved.status==='ok'){const migrated=migrateLegacyNames(saved.system,saved.jobs);setSystem(migrated.system);if(migrated.system.debugLog)setDebugLogConfig({maxFileBytes:migrated.system.debugLog.maxFileKiB*1024,generations:migrated.system.debugLog.generations});setJobs(migrated.jobs);setJobId(migrated.jobs[0]?.id??'');setDefinitionsReady(true)}else if(saved.status==='missing'){setDefinitionsReady(true)}else{setDefinitionsError(saved.error);Alert.alert('定義ファイルエラー',`${saved.error}\n既定値で上書きしないよう、保存を停止しています。${saved.backupUri?`壊れたファイルは ${saved.backupUri} に退避しました。`:''}`)}logDebug('info','boot','initial_load_done',{status:saved.status})})().catch(e=>{logDebug('error','boot','initial_load_failed',{error:e});setDefinitionsError(`定義の読み込みに失敗しました: ${e instanceof Error?e.message:String(e)}`);Alert.alert('定義ファイルエラー',`定義の読み込みに失敗しました。既定値で上書きしないよう、保存を停止しています。\n${e instanceof Error?e.message:String(e)}`)})},[]);
+  useEffect(()=>{if(!shouldSaveDefinitions(definitionsReady,definitionsError))return;saveDefinitions(system,jobs).catch(e=>logDebug('warn','storage','save_definitions_failed',{error:e}))},[system,jobs,definitionsReady,definitionsError]);
   const refreshLog=()=>{setLogText(readDebugLogText(8000));setLoggerInfo(getLoggerInfo())};
 
   const updateJob=(next:Job)=>setJobs(prev=>prev.map(j=>j.id===next.id?next:j));
@@ -409,8 +432,8 @@ function AppInner(){
         timer.mark('normalize');
         if(norm.orientationBaked&&displayRotation!==null&&norm.rotationDeg!==undefined&&norm.rotationDeg!==displayRotation)logDebug('warn','camera','orientation_exif_mismatch',{source:source.name,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,exifRotationDeg:norm.rotationDeg});
         logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
-        setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(norm.orientationBaked?0:displayRotation??0);
-        return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation:norm.orientationBaked?0:displayRotation??0,mirrored:photo.isMirrored??pos==='front'};
+        const orientation=frameOrientation(norm.orientationBaked,displayRotation,`${source.name}（${source.kind}）`);if(!norm.orientationBaked)logDebug('warn','camera','orientation_fallback_old_apk',{source:source.name,displayRotation});setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(orientation);
+        return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation,mirrored:photo.isMirrored??pos==='front'};
       }
     }
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
@@ -537,7 +560,7 @@ function AppInner(){
                 {const mm=migrateModelUris(candidateSystem,candidateJobs);candidateSystem=mm.system;candidateJobs=mm.jobs;modelConverted.push(...mm.converted)}pkg.payload=candidateSystem;
               }else if(pkg.kind==='units'){
                 if(!Array.isArray(pkg.payload))throw new Error('unitsパッケージのpayloadは配列でなければなりません');
-                const targetJob=cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
+                const targetJob=cur.jobs.find(j=>j.id===cur.jobId);
                 if(!targetJob)throw new Error('追加先ジョブがありません');
                 const appended=(pkg.payload as FlowUnit[]).map(u=>reassignIds(u) as FlowUnit);
                 const mergedJob:Job=appendUnits(targetJob,appended).job;
@@ -567,8 +590,11 @@ function AppInner(){
             }
             if(event.method==='POST'&&event.path==='/run'){
               const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean;simulation?:boolean};
-              const target=(req.jobId||req.jobName)?cur.jobs.find(j=>(req.jobId&&j.id===req.jobId)||(req.jobName&&j.name===req.jobName)):cur.jobs.find(j=>j.id===cur.jobId)??cur.jobs[0];
-              if(!target){reply(404,{ok:false,error:'job not found'});return}
+              // Name-first like every other reference; no silent
+              // jobs[0] substitute when the named/selected job is gone.
+              const resolvedTarget=(req.jobId||req.jobName)?resolveByNameOrId(cur.jobs,req.jobName,req.jobId,'ジョブ'):(()=>{const selected=cur.jobs.find(j=>j.id===cur.jobId);return selected?{ok:true as const,value:selected,via:'id' as const}:{ok:false as const,reason:'選択中のジョブがありません（jobName / jobIdを指定してください）'}})();
+              if(!resolvedTarget.ok){reply(404,{ok:false,error:resolvedTarget.reason});return}
+              const target=resolvedTarget.value;
               const forceSaveLog=req.forceSaveLog!==false;
               const session=forceSaveLog||hasSaveLogUnit(target.units)||target.imageSave!=='none'?await createRunLogSession(target.name,cur.system.runLog,target.imageSave):null;
               const adbEngine=new ExecutionEngine(cur.system,cur.jobs,{
@@ -669,7 +695,7 @@ function AppInner(){
   const addMaster=async(uri:string,width:number,height:number,origin:'capture'|'file',sourceName?:string)=>{
     const id=uid('master');
     try{
-      const norm=await normalizeCapturedImage(uri,width,height,'マスター画像');
+      const norm=await normalizeCapturedImage(uri,width,height,'マスター画像');assertOrientationBaked(norm.orientationBaked,'マスター画像');
       uri=norm.uri;width=norm.width;height=norm.height;
       const stored=await copyToMasterStorage(uri,id);
       let n=1;while((system.masterImages??[]).some(m=>m.name===`マスター${String(n).padStart(3,'0')}`))n++;const name=`マスター${String(n).padStart(3,'0')}`;
@@ -774,6 +800,15 @@ function AppInner(){
     }catch(e){logDebug('error','job','import_failed',{error:e});Alert.alert('インポート失敗',e instanceof Error?e.message:String(e))}
   };
 
+  // Block JSON mode: migration + validation in core/blockJson;
+  // commit only when it returns ok.
+  const applyUnitJson=(unitId:string,next:FlowUnit):string|null=>{
+    const result=applyBlockJson(system,jobs,job.id,unitId,next);
+    if(!result.ok)return result.error;
+    setSystem(result.system);setJobs(result.jobs);
+    return null;
+  };
+
   return <View style={styles.root}>
     <View style={[styles.header,landscape&&{paddingTop:8,paddingBottom:8,flexDirection:'row',alignItems:'baseline',gap:12}]}><Text style={[styles.title,landscape&&{fontSize:18}]}>HandyGazePix</Text><Text>{status}</Text></View>
     <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
@@ -782,7 +817,7 @@ function AppInner(){
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
         <Text style={styles.cardTitle}>{job.name}</Text>
         <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
-        <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>updateJob({...job,name})}/>
+        <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>setJobs(prev=>renameJob(prev,job.id,name))}/>
         <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
         <Text style={styles.label}>ジョブの正常性</Text>
         {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
@@ -797,10 +832,8 @@ function AppInner(){
             {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masterNames={(system.masterImages??[]).map(m=>m.name)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
-              if(next.name!==unit.name){const old=unit.name;const follow=(expr?:string)=>expr?expr.split(`${old}.`).join(`${next.name}.`):expr;
-                const renameIn=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>u.id===unit.id?next:{...u,captureBlockName:u.captureBlockName===old?next.name:u.captureBlockName,roiBlockName:u.roiBlockName===old?next.name:u.roiBlockName,maskInput1:u.maskInput1===old?next.name:u.maskInput1,maskInput2:u.maskInput2===old?next.name:u.maskInput2,maskBlockNames:u.maskBlockNames?.map(n=>n===old?next.name:n),targetBlockNames:(u.targetBlockNames??[]).map(n=>n===old?next.name:n),judgementExpression:follow(u.judgementExpression),params:u.kind==='arithmetic'&&typeof u.params?.expression==='string'?{...u.params,expression:follow(u.params.expression as string)}:u.params,cases:u.cases?.map(c=>({...c,condition:follow(c.condition),units:renameIn(c.units)})),body:u.body?renameIn(u.body):u.body});
-                updateJob({...job,units:renameIn(job.units),finalJudgementExpression:follow(job.finalJudgementExpression)??job.finalJudgementExpression});
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masters={(system.masterImages??[]).map(m=>({name:m.name,id:m.id}))} onApplyJson={next=>applyUnitJson(unit.id,next)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+              if(next.name!==unit.name){const staged:Job={...job,units:job.units.map(u=>u.id===unit.id?{...next,name:unit.name}:u)};updateJob(renameBlockInJob(staged,unit.id,next.name));
               }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
             }}/>
             <Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
@@ -808,13 +841,13 @@ function AppInner(){
           <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>
         </View>)}
         <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
-        <Button title="ジョブ削除" onPress={()=>{if(jobs.length<=1){Alert.alert('ジョブ','最後のジョブは削除できません');return}const rest=jobs.filter(j=>j.id!==job.id);void clearRuns(job.id);setJobs(rest);setJobId(rest[0].id)}}/>
+        <Button title="ジョブ削除" onPress={()=>deleteDefinition('job',job.id)}/>
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
         {system.sources.map(source=><View key={source.id} style={styles.card}>{header(source.id,source.name)}{openIds.has(source.id)&&<>
           {system.sources.filter(x=>x.name===source.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
-          <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem(prev=>({...prev,sources:prev.sources.map(s=>s.id===source.id?{...s,name}:s),captureUnits:prev.captureUnits.map(c=>c.sourceId===source.id?{...c,sourceName:name}:c)}))}/>
+          <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem(prev=>renameImageSource(prev,source.id,name))}/>
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{sourceKinds.map(kind=><Pressable key={kind} style={[styles.chip,source.kind===kind&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,kind}:s)})}><Text>{SOURCE_KIND_LABELS[kind]}</Text></Pressable>)}</View>
           {(source.kind==='axis-vapix'||source.kind==='onvif')&&<>
             <Text style={styles.label}>カメラURL（例 http://192.168.0.10）</Text>
@@ -860,26 +893,26 @@ function AppInner(){
             <Button title="処理済みリストのリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','処理済みリストをリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
           </>}
           {source.kind==='usb-uvc'&&<Text>USB UVCカメラを接続し、実行タブで撮像します（撮像のみ）。外部カメラが見つからない場合はその旨表示されます。</Text>}
-          <Button title="削除" onPress={()=>setSystem({...system,sources:system.sources.filter(x=>x.id!==source.id)})}/></>}
+          <Button title="削除" onPress={()=>deleteDefinition('source',source.id)}/></>}
         </View>)}
         <Text style={styles.section}>撮像条件</Text>
         <Button title="撮像条件追加" onPress={()=>{let n=1;while(system.captureUnits.some(c=>c.name===`撮像条件${String(n).padStart(3,'0')}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像条件${String(n).padStart(3,'0')}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center'}]})}}/>
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>{header(cap.id,cap.name)}{openIds.has(cap.id)&&<>
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
-          <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,name}:c),rois:system.rois.map(r=>r.captureConditionName===cap.name?{...r,captureConditionName:name}:r),masterImages:(system.masterImages??[]).map(m=>m.captureConditionName===cap.name?{...m,captureConditionName:name}:m)});setJobs(prev=>{const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,captureUnitName:u.captureUnitName===cap.name?name:u.captureUnitName,body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));return prev.map(j=>({...j,units:fix(j.units)}))})}}/>
+          <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;const r=renameCaptureUnit(system,jobs,cap.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
           <Text>撮像ソース</Text>
           {(()=>{const resolved=resolveImageSource(system.sources,cap);return <>{!resolved.ok&&<Text style={{color:'red'}}>{resolved.reason}</Text>}<View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,resolved.ok&&resolved.value.id===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</View></>})()}
           <Text>フォーカス: {focusModeLabel(cap.focusMode)}</Text>
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{FOCUS_MODE_LABELS[mode]}</Text></Pressable>)}</View>
-          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${cap.name}"`));if(used){Alert.alert('撮像条件','ジョブで参照中のため削除できません');return}setSystem({...system,captureUnits:system.captureUnits.filter(c=>c.id!==cap.id)})}}/></>}
+          <Button title="削除" onPress={()=>deleteDefinition('captureCondition',cap.id)}/></>}
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
         <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
         {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>{header(m.id,m.name)}{openIds.has(m.id)&&<>
           {(system.masterImages??[]).filter(x=>x.name===m.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
-          <TextInput style={styles.input} value={m.name} onChangeText={name=>setSystem({...system,masterImages:(system.masterImages??[]).map(x=>x.id===m.id?{...x,name}:x)})}/>
+          <TextInput style={styles.input} value={m.name} onChangeText={name=>{const r=renameMasterImage(system,jobs,m.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
-          <Button title="削除" onPress={()=>setSystem({...system,masterImages:(system.masterImages??[]).filter(x=>x.id!==m.id)})}/></>}
+          <Button title="削除" onPress={()=>deleteDefinition('master',m.id)}/></>}
         </View>)}
       </>}
       {tab==='roi'&&<>
@@ -888,7 +921,7 @@ function AppInner(){
         {system.rois.filter(r=>!focusRoiId||r.id===focusRoiId).map((r,idx)=><View key={r.id} style={styles.card}>{header(r.id,r.name)}{openIds.has(r.id)&&<>
           {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
-          <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,name}:x)});setJobs(prev=>{const fixExpr=(expr?:string)=>expr?expr.split(`.${r.name}.`).join(`.${name}.`):expr;const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,roiRefs:(u.roiRefs??[]).map(n=>n===r.name?name:n),maskInput1:u.maskInput1===r.name?name:u.maskInput1,maskInput2:u.maskInput2===r.name?name:u.maskInput2,judgementExpression:u.judgementExpression?.startsWith(`${r.name}.`)?`${name}.${u.judgementExpression.slice(r.name.length+1)}`:fixExpr(u.judgementExpression),body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,condition:fixExpr(c.condition),units:fix(c.units)}))}));return prev.map(j=>({...j,finalJudgementExpression:fixExpr(j.finalJudgementExpression)??j.finalJudgementExpression,units:fix(j.units)}))})}}/>
+          <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;const res=renameRoi(system,jobs,r.id,name);setSystem(res.system);setJobs(res.jobs)}}/>
           <Text>撮像条件</Text>
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>
             <Pressable style={[styles.chip,!r.captureConditionName&&styles.chipActive]} onPress={()=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,captureConditionName:undefined,anchor:x.anchor??'full'}:x)})}><Text>選択しない</Text></Pressable>
@@ -903,8 +936,8 @@ function AppInner(){
             </View>}
             {r.anchor==='arbitrary'&&<RoiEditor rois={[r]} imageWidth={640} imageHeight={480} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,anchor:'arbitrary'}:x)})}}/>}
           </>}
-          {r.captureConditionName&&(()=>{const m=(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName)??(system.masterImages??[]).find(x=>x.name===r.masterImageName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>マスター画像がありません</Text>})()}
-          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"${r.name}"`));if(used){Alert.alert('ROI','ジョブで参照中のため削除できません');return}setSystem({...system,rois:system.rois.filter(x=>x.id!==r.id)})}}/></>}
+          {r.captureConditionName&&(()=>{const resolved=(r.masterImageName||r.masterImageId)?resolveByNameOrId(system.masterImages??[],r.masterImageName,r.masterImageId,'マスター画像'):null;const m=resolved?(resolved.ok?resolved.value:undefined):(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>{resolved&&!resolved.ok?resolved.reason:'マスター画像がありません'}</Text>})()}
+          <Button title="削除" onPress={()=>deleteDefinition('roi',r.id)}/></>}
         </View>)}
         {focusRoiId&&<Button title="ジョブに戻る" onPress={()=>{setFocusRoiId(null);setTab('jobs')}}/>}
       </>}
@@ -913,10 +946,10 @@ function AppInner(){
         {!focusPreprocessId&&<Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>}
         {(system.preprocessDefs??[]).filter(d=>!focusPreprocessId||d.id===focusPreprocessId).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
-          <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,name}:x)});setJobs(prev=>{const fix=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,preprocessRefName:u.preprocessRefName===d.name?name:u.preprocessRefName,body:u.body?fix(u.body):u.body,cases:u.cases?.map(c=>({...c,units:fix(c.units)}))}));return prev.map(j=>({...j,units:fix(j.units)}))})}}/>
+          <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;const res=renamePreprocessDef(system,jobs,d.id,name);setSystem(res.system);setJobs(res.jobs)}}/>
           <PreprocessStepsEditor steps={d.steps} onChange={steps=>setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,steps}:x)})}/>
           <Button title="処理後画像を確認" onPress={async()=>{if(focusPreprocessId){const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{setPreviewUri(await preprocessPreview(uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}return}const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>({label:m.name,value:m.name,deletable:deletableNames.master.has(m.name)})),deleteNoun:'マスター画像',onDelete:(name)=>deleteDefinition('master',name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
-          <Button title="削除" onPress={()=>{const used=jobs.some(j=>JSON.stringify(j).includes(`"preprocessRefName":"${d.name}"`));if(used){Alert.alert('前処理','ジョブで参照中のため削除できません');return}setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).filter(x=>x.id!==d.id)})}}/></>}
+          <Button title="削除" onPress={()=>deleteDefinition('preprocess',d.id)}/></>}
         </View>)}
         {focusPreprocessId&&<Button title="ジョブに戻る" onPress={()=>{setFocusPreprocessId(null);setTab('jobs')}}/>}
       </>}
@@ -932,7 +965,7 @@ function AppInner(){
           {model.templateSource&&<Text style={styles.meta}>元画像 {model.templateSource.width}×{model.templateSource.height}（{model.templateSource.origin==='capture'?`撮像${model.templateSource.captureConditionName?`: ${model.templateSource.captureConditionName}`:''}`:'ファイル'}）／ 範囲 x={model.templateSource.rect.x} y={model.templateSource.rect.y} {model.templateSource.rect.width}×{model.templateSource.rect.height}px</Text>}
           {isTemplateKind(model.kind)&&model.file?<Image source={{uri:model.file}} style={{width:'100%',height:96,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
           {open&&<>
-            <TextInput style={styles.input} value={model.name} onChangeText={name=>{const old=model.name;setSystem(prev=>({...prev,models:(prev.models??[]).map(m=>m.id===model.id?{...m,name}:m)}));if(name&&name!==old){const rename=(units:FlowUnit[]):FlowUnit[]=>units.map(u=>({...u,modelName:u.modelName===old?name:u.modelName,body:u.body?rename(u.body):u.body,cases:u.cases?.map(c=>({...c,units:rename(c.units)}))}));setJobs(prev=>prev.map(job=>({...job,units:rename(job.units)})))}}} placeholder="モデル名（ブロックのmodelNameで参照）"/>
+            <TextInput style={styles.input} value={model.name} onChangeText={name=>{const r=renameModel(system,jobs,model.id,name);setSystem(r.system);setJobs(r.jobs)}} placeholder="モデル名（ブロックのmodelNameで参照）"/>
             <View style={{flexDirection:'row',flexWrap:'wrap',gap:8}}>
               {isTemplateKind(model.kind)&&<Button title="画像からテンプレート作成" onPress={()=>setTemplateFlow({modelId:model.id,step:'method'})}/>}
               {isTemplateKind(model.kind)&&model.templateSource&&<Button title="範囲を編集" onPress={()=>templateReEdit(model)}/>}
@@ -1101,7 +1134,7 @@ function AppInner(){
       </>}
     </View></Modal>
     <Modal visible={previewUri!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:landscape?Math.round(windowHeight*0.62):480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
-    <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>{if(jobs.length<=1)return;const rest=jobs.filter(j=>j.id!==id);void clearRuns(id);setJobs(rest);if(jobId===id)setJobId(rest[0].id)}} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
+    <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>deleteDefinition('job',id)} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertAt!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const t=unitTemplates.find(x=>x.label===label);if(!t)return;const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}} onCancel={()=>setInsertAt(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>

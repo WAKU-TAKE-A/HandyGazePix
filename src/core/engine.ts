@@ -10,6 +10,8 @@ import { requiredModelKind, resolveModel, withResolvedModel } from './models';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
 import { formatLocalIso } from './debugLog';
 import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './overlay';
+import { resolveByNameOrId } from './captureRefs';
+import { findUnitType } from './unitCatalog';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<'pressed'|'timeout'|'cancelled'>;
@@ -70,15 +72,15 @@ export class ExecutionEngine{
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
-  let endedByJobEnd=false;
+  let endedByJobEnd=false;const judgementReasons:string[]=[];
   try{await this.execUnits(job.units,ctx,results)}catch(e){if(e instanceof EndSignal){judgement=e.judgement;endedByJobEnd=true}else throw e}finally{ctx.chainUnitNames.pop();ctx.job=previousJob}
   // job-end's judgement IS the whole-job judgement (OK and NG alike):
   // the final judgement expression is not applied on top of it. Without
   // job-end, a blank final expression means always NG (decided spec).
-  if(!endedByJobEnd){if(!job.finalJudgementExpression?.trim())judgement='NG';else try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG'}catch{judgement='NG'}}
-  return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined,domain:undefined})),simulation}}
+  if(!endedByJobEnd){if(!job.finalJudgementExpression?.trim()){judgement='NG';judgementReasons.push('終了判定式が未設定のためNGです')}else try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG';if(judgement==='NG')judgementReasons.push(`終了判定式が成立しません: ${job.finalJudgementExpression}`)}catch(e){judgement='NG';judgementReasons.push(`終了判定式エラー: ${e instanceof Error?e.message:String(e)}`)}}
+  return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,judgementReasons:judgementReasons.length?judgementReasons:undefined,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined,domain:undefined})),simulation}}
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
- private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;
+ private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;let blockError:string|undefined;
   ctx.regionsByBlock.delete(unit.name);ctx.lastRoisByBlock.delete(unit.name);
   try{
    if(unit.kind==='capture'){const frame=await this.hooks.capture(unit.captureUnitId??'',unit,{simulation:ctx.simulation});ctx.currentFrame=frame;ctx.frameByBlock.set(unit.name,frame);ctx.frames.push(frame);outputs={frameId:frame.id,sourceId:frame.sourceId,width:frame.width,height:frame.height,uri:frame.uri??'',...(ctx.simulation?{simulated:true}:{})}}
@@ -101,7 +103,7 @@ export class ExecutionEngine{
    else if(unit.kind==='break')throw new BreakSignal();
    else if(unit.kind==='continue')throw new ContinueSignal();
    else if(unit.kind==='wait'){const action=ctx.simulation?'simulated':this.hooks.wait?await this.hooks.wait(unit,ctx):'pressed';outputs={action,reason:String(unit.params?.message??'')};if(action==='cancelled')throw new EndSignal('NG');if(action==='timeout'){judgement='NG';if(unit.params?.timeoutAction==='abort')throw new EndSignal('NG')}}
-   else if(unit.kind==='job-call'){try{const target=this.jobs.find(j=>j.name===unit.params?.jobName||j.id===unit.params?.jobId);if(!target)throw new Error('呼び出し先ジョブがありません');if(ctx.depth>=Number(unit.params?.maxDepth??10))throw new Error('ジョブ連鎖の深さ上限');ctx.depth++;try{const r=await this.runJob(target,ctx.simulation,ctx);outputs={judgement:r.judgement};judgement=r.judgement==='OK'?'OK':'NG'}finally{ctx.depth--}}catch(e){outputs={error:String(e)};judgement='NG'}}
+   else if(unit.kind==='job-call'){try{const resolved=resolveByNameOrId(this.jobs,typeof unit.params?.jobName==='string'?unit.params.jobName:undefined,typeof unit.params?.jobId==='string'?unit.params.jobId:undefined,'ジョブ');if(!resolved.ok)throw new Error(`ジョブ呼出先が解決できません: ${resolved.reason}`);const target=resolved.value;if(ctx.depth>=Number(unit.params?.maxDepth??10))throw new Error('ジョブ連鎖の深さ上限');ctx.depth++;try{const r=await this.runJob(target,ctx.simulation,ctx);outputs={judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}finally{ctx.depth--}}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}}
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
    else if(unit.kind==='communication'||unit.kind==='plc'){
     // Simulation never sends, but reports the success outputs the real
@@ -114,6 +116,7 @@ export class ExecutionEngine{
     if(outputs.sent===false)judgement='NG';
     if(j.reasons.length)outputs.judgementReasons=[...((outputs.judgementReasons as string[])??[]),...j.reasons] as unknown as Value;
    }
+   else throw new Error(`未知のブロック種別です: ${String(unit.kind)}${unit.inspectionType?` / ${unit.inspectionType}`:''}`);
   }catch(e){if(e instanceof BreakSignal||e instanceof ContinueSignal||e instanceof EndSignal)throw e;judgement='NG';error=e instanceof Error?e.message:String(e);outputs.error=error}
   outputs.判定=judgement;
   // Overlay: drawing items in captured-image coordinates, generated
@@ -128,7 +131,7 @@ export class ExecutionEngine{
    if(built.items.length)overlay=built.items;
    if(built.truncated)overlayTruncated=built.truncated;
   }
-  const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error,startedAt,finishedAt:formatLocalIso(new Date()),overlay,overlayFrame,overlayTruncated};results.push(result);ctx.outputs.set(unit.name,outputs);
+  const result:UnitResult={unitId:unit.id,unitName:unit.name,judgement,outputs,error:error??blockError,startedAt,finishedAt:formatLocalIso(new Date()),overlay,overlayFrame,overlayTruncated};results.push(result);ctx.outputs.set(unit.name,outputs);
   if(this.hooks.onUnitLog&&(unit.saveLog||ctx.forceSaveLog)){
     ctx.stepCounter+=1;
     const frame=unit.kind==='capture'?ctx.frameByBlock.get(unit.name):unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
@@ -322,7 +325,7 @@ export class ExecutionEngine{
   if(!unit.captureBlockName)throw new Error('入力画像ブロックが未設定です');
   const frame=ctx.frameByBlock.get(unit.captureBlockName);
   if(!frame)throw new Error(`入力画像ブロック「${unit.captureBlockName}」の画像がありません`);
-  const master=(this.system.masterImages??[]).find(m=>m.name===unit.masterImageName||m.id===unit.masterImageId);
+  const master=(unit.masterImageName||unit.masterImageId)?(()=>{const r=resolveByNameOrId(this.system.masterImages??[],unit.masterImageName,unit.masterImageId,'マスター画像');if(!r.ok)throw new Error(r.reason);return r.value})():undefined;
   // Model definition (modelName) wins; a master image remains a valid
   // template source. Legacy params.templateUri migrates on load/import.
   let modelParams:Record<string,unknown>={};
@@ -384,6 +387,7 @@ export class ExecutionEngine{
   // RetRoi[0..] across input ROIs, saves each to a file (when a save
   // hook exists), writes descriptors into the outputs, and keeps the
   // runs in the context for downstream roiBlockName blocks.
+  if(!findUnitType(rawUnit.kind,rawUnit.inspectionType))throw new Error(`未知の検査種別です: ${String(rawUnit.inspectionType)}`);
   const produced:RunLengthRegion[]=[];
   const groups:PreprocessGroup[]=[...(ctx.preprocessByBlock.get(rawUnit.captureBlockName!)??[]),...(rawUnit.preprocess?.length?[{steps:rawUnit.preprocess}]:[])];
   for(const roi of list){

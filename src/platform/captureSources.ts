@@ -15,6 +15,7 @@ import { logDebug } from './logger';
 import { loadConsumed, markConsumed, resetConsumed } from './storage';
 import { copyFile, getImageDimensions, listDir } from '../../modules/hgp-vision';
 import { normalizeCapturedImage } from './normalizeImage';
+import { assertOrientationBaked } from '../core/orientation';
 
 /** ImageSource plus the network/folder fields (types.ts carries the same). */
 export type CaptureSource = ImageSource & {
@@ -53,6 +54,9 @@ function fs(): any {
  * FrameRef dimensions are the normalized ones, orientation 0. */
 async function frame(source: CaptureSource, uri: string, width: number, height: number): Promise<FrameRef> {
   const norm = await normalizeCapturedImage(uri, width, height, `${source.name}（${source.kind}）`);
+  // Never claim orientation 0 for an image whose EXIF rotation was
+  // not actually baked in (old APK / unmaterialisable URI).
+  assertOrientationBaked(norm.orientationBaked, `${source.name}（${source.kind}）`);
   return {
     id: uid('frame'),
     sourceId: source.id,

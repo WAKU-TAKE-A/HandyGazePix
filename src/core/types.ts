@@ -98,4 +98,4 @@ export type OverlayItem =
  * for redraw; the uri may be a cache file that no longer exists). */
 export interface OverlayFrame { uri?:string; width:number; height:number; }
 export interface UnitResult { unitId:string; unitName:string; judgement:Judgement; outputs:Record<string,Value>; error?:string; startedAt:string; finishedAt:string; overlay?:OverlayItem[]; overlayFrame?:OverlayFrame; overlayTruncated?:number; }
-export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }
+export interface RunResult { runId:string; jobId:string; jobName:string; judgement:Judgement; judgementReasons?:string[]; startedAt:string; finishedAt:string; units:UnitResult[]; variables:Record<string,Value>; frames:FrameRef[]; simulation:boolean; logDir?:string; }
