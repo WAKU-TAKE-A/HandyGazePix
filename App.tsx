@@ -84,7 +84,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.18';
+const JS_BUILD='2026-12-23.19';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -167,6 +167,14 @@ function AppInner(){
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
   const [lastFrameOrientation,setLastFrameOrientation]=useState(0);
   const activeLogSessionRef=useRef<RunLogSession|null>(null);
+  // Log-session creation runs in parallel with the first capture
+  // (2026-12-28); unit logs await this promise instead of the
+  // shutter waiting for the session.
+  const activeLogSessionPromiseRef=useRef<Promise<RunLogSession|null>|null>(null);
+  // Persistent variables cached in memory (loaded at startup,
+  // refreshed after each run) so pressing run never waits on SQLite
+  // before the shutter. null = not loaded yet.
+  const persistentCacheRef=useRef<Record<string,unknown>|null>(null);
   const stateRef=useRef({system,jobs,jobId});
   stateRef.current={system,jobs,jobId};
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
@@ -176,6 +184,11 @@ function AppInner(){
   // repeat / job-call included) resolves to phone/USB camera. A file /
   // folder / network job must not mount CameraPanel (2026-12-26).
   const runPreview=useMemo(()=>planRunPreview(job,system,jobs),[job,system,jobs]);
+  // Preview prefocus: when this job's camera capture for the shown
+  // position uses center AF, CameraPanel keeps the center metering
+  // point focused during preview so the press shoots immediately
+  // instead of waiting for AF (2026-12-28).
+  const prefocusCenter=runPreview.entries.some(e=>e.needsCamera&&e.captureUnit?.focusMode==='center'&&((cameraPosition==='back'&&e.source?.kind==='phone-back')||(cameraPosition==='front'&&e.source?.kind==='phone-front')||(cameraPosition==='external'&&e.source?.kind==='usb-uvc')));
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
   const editRoi=(name:string)=>{setTab('roi');const id=system.rois.find(r=>r.name===name)?.id;if(id){setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id))}};
   const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id){setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id))}};
@@ -289,7 +302,7 @@ function AppInner(){
     try{
       if(cap?.focusMode==='manual-distance')throw new Error('手動距離フォーカスは未対応です。撮像条件のフォーカスをタップAF／中央AF／常時AFにしてください');
       if(!hasPermission)await cameraRef.current?.requestPermission();
-      if(cap?.focusMode==='center')await cameraRef.current?.focusCenter();
+      if(cap?.focusMode==='center')await cameraRef.current?.focusCenterForCapture();
       const photo=await cameraRef.current?.takePhoto();
       if(!photo)throw new Error('撮像できませんでした。カメラが表示されているか確認してください');
       if(!(photo.width>0)||!(photo.height>0))throw new Error(`撮像結果の画像サイズが不正です（${photo.width}×${photo.height}）`);
@@ -409,7 +422,8 @@ function AppInner(){
         timer.mark('camera_ready');
         if(!ready)logDebug('warn','camera','camera_ready_timeout',{source:source.name,kind:source.kind,positionSwitched});
       }
-      if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
+      let focusResult:{source:string;waitedMs:number;prefocusAgeMs:number|null}|undefined;
+      if(cap.focusMode==='center')focusResult=await cameraRef.current?.focusCenterForCapture();
       timer.mark('focus');
       // tap: focus point is set by tapping the preview (CameraPanel).
       // continuous: no one-shot focus call; the device keeps autofocusing.
@@ -431,7 +445,7 @@ function AppInner(){
         const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,`${source.name}（${source.kind}）`);
         timer.mark('normalize');
         if(norm.orientationBaked&&displayRotation!==null&&norm.rotationDeg!==undefined&&norm.rotationDeg!==displayRotation)logDebug('warn','camera','orientation_exif_mismatch',{source:source.name,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,exifRotationDeg:norm.rotationDeg});
-        logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
+        logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,focusSource:focusResult?.source??null,prefocusAgeMs:focusResult?.prefocusAgeMs??null,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
         const orientation=frameOrientation(norm.orientationBaked,displayRotation,`${source.name}（${source.kind}）`);if(!norm.orientationBaked)logDebug('warn','camera','orientation_fallback_old_apk',{source:source.name,displayRotation});setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(orientation);
         return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation,mirrored:photo.isMirrored??pos==='front'};
       }
@@ -450,15 +464,18 @@ function AppInner(){
     loadRegion:loadRegionFile,
     loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
-    onUnitLog:async(info)=>{if(activeLogSessionRef.current)await saveUnitLog(activeLogSessionRef.current,info)},
+    onUnitLog:async(info)=>{const session=activeLogSessionRef.current??await activeLogSessionPromiseRef.current;if(session)await saveUnitLog(session,info)},
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize,lastFrameOrientation]);
 
   // Persistent variables (persist:true): start from the saved value,
   // write back after a real run. Simulation expands the saved value
   // but never writes back.
-  const persistentValues=async(sys:SystemDef,j:Job)=>{const saved=await loadPersistentVariables();const out:Record<string,any>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in saved)out[`${v.scope}.${v.name}`]=saved[`${v.scope}.${v.name}`];return out};
-  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];await savePersistentVariables(out)};
+  const persistentFromSaved=(sys:SystemDef,j:Job,saved:Record<string,unknown>)=>{const out:Record<string,any>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in saved)out[`${v.scope}.${v.name}`]=saved[`${v.scope}.${v.name}`];return out};
+  const persistentValues=async(sys:SystemDef,j:Job)=>{if(!persistentCacheRef.current)persistentCacheRef.current=await loadPersistentVariables();return persistentFromSaved(sys,j,persistentCacheRef.current)};
+  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];persistentCacheRef.current={...(persistentCacheRef.current??{}),...out};await savePersistentVariables(out)};
+  // Load persistent variables once at startup, off the shutter path.
+  useEffect(()=>{loadPersistentVariables().then(v=>{persistentCacheRef.current=v}).catch(()=>{})},[]);
   const hasSaveLogUnit=(units:FlowUnit[]):boolean=>units.some(u=>u.saveLog||hasSaveLogUnit(u.body??[])||(u.cases??[]).some(c=>hasSaveLogUnit(c.units)));
 
   const run=async(simulation=false,count=1)=>{
@@ -470,19 +487,24 @@ function AppInner(){
       setStatus('実行中');
       const needLog=hasSaveLogUnit(job.units)||job.imageSave!=='none';
       for(let i=0;i<count;i++){
-        // Preparation before the first capture (log session + persistent
-        // variables) runs in parallel; it used to serialize in front of
-        // the shutter. run_timing shows press-to-engine-start cost.
-        const prepTimer=new StageTimer();
-        const [session,initialVariables]=await Promise.all([
-          needLog?createRunLogSession(job.name,system.runLog,job.imageSave):Promise.resolve(null),
-          persistentValues(system,job),
-        ]);
-        prepTimer.mark('prepare');
-        logDebug('info','job','run_timing',{job:job.name,iteration:i,...prepTimer.summary()});
-        activeLogSessionRef.current=session;
+        // Press -> capture first (2026-12-28): nothing serializes in
+        // front of the shutter. Persistent variables come from the
+        // in-memory cache (loaded at startup); the log session is
+        // created in parallel with the first capture and unit logs
+        // await it. run_timing records press-to-engine-start, and
+        // run_prep_done when the parallel preparation finished.
+        const pressTimer=new StageTimer();
+        const initialVariables=persistentCacheRef.current
+          ? persistentFromSaved(system,job,persistentCacheRef.current)
+          : await persistentValues(system,job);
+        const sessionPromise=needLog?createRunLogSession(job.name,system.runLog,job.imageSave):Promise.resolve(null);
+        activeLogSessionPromiseRef.current=sessionPromise;
+        void sessionPromise.then(session=>{activeLogSessionRef.current=session;logDebug('info','job','run_prep_done',{job:job.name,iteration:i,ms:pressTimer.elapsedMs()})}).catch(e=>logDebug('warn','job','run_prep_failed',{error:e}));
+        pressTimer.mark('press_to_engine');
+        logDebug('info','job','run_timing',{job:job.name,iteration:i,...pressTimer.summary()});
         try{
           const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables});
+          const session=await sessionPromise.catch(()=>null);
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
           setLastRun(r);completed=true;
@@ -492,6 +514,7 @@ function AppInner(){
           if(r.judgement==='BUSY')break;
         }finally{
           activeLogSessionRef.current=null;
+          activeLogSessionPromiseRef.current=null;
         }
       }
     }
@@ -1019,7 +1042,7 @@ function AppInner(){
             the result view (collapsed, session active) so returning
             to capture does not pay camera session restart on the next
             shutter press (2026-12-25). */}
-        {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>}
+        {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} prefocusCenter={prefocusCenter&&!(showResult&&lastRun&&lastRun.jobId===job.id&&!running)} onPermissionChange={setHasPermission}/></View>}
         {showResult&&lastRun&&lastRun.jobId===job.id&&!running
           ? <ResultView run={lastRun} maxHeight={resultMaxHeight} onRecapture={()=>setShowResult(false)}/>
           : <>

@@ -2470,3 +2470,20 @@ test('audit10: validator holes (imageSave, variables, ROI x/y, master uri, unkno
   assert.ok(!v3.errors.some(e=>e.message.includes('[object Object]')));
   assert.ok(v3.warnings.some(w=>/judgement\[0\]\.bogus/.test(w.path)&&w.code==='unknown-key'));
 });
+
+const {decideCenterFocus,shouldPrefocus,PREFOCUS_VALID_MS}=require('../.test-build/focusPlan.js');
+test('center prefocus: capture does not wait when preview prefocus is in effect',()=>{
+  // Prefocus completed 1s ago during preview: shoot immediately.
+  assert.deepEqual(decideCenterFocus({now:10000,lastCenterFocusAt:9000,centerFocusInFlight:false}),{action:'prefocused',ageMs:1000});
+  // Prefocus started before the press still running: wait only for it.
+  assert.deepEqual(decideCenterFocus({now:10000,lastCenterFocusAt:9000,centerFocusInFlight:true}),{action:'await-inflight',ageMs:1000});
+  // Stale (metering auto-cancelled) or never focused: fresh AF, never skipped.
+  assert.equal(decideCenterFocus({now:10000,lastCenterFocusAt:10000-PREFOCUS_VALID_MS,centerFocusInFlight:false}).action,'fresh');
+  assert.deepEqual(decideCenterFocus({now:10000,lastCenterFocusAt:null,centerFocusInFlight:false}),{action:'fresh',ageMs:null});
+  // Preview loop: focus when ready and stale, never while in flight or not ready.
+  assert.equal(shouldPrefocus({now:10000,lastCenterFocusAt:null,centerFocusInFlight:false,ready:true}),true);
+  assert.equal(shouldPrefocus({now:10000,lastCenterFocusAt:9000,centerFocusInFlight:false,ready:true}),false);
+  assert.equal(shouldPrefocus({now:14000,lastCenterFocusAt:10000,centerFocusInFlight:false,ready:true}),true);
+  assert.equal(shouldPrefocus({now:14000,lastCenterFocusAt:10000,centerFocusInFlight:true,ready:true}),false);
+  assert.equal(shouldPrefocus({now:14000,lastCenterFocusAt:null,centerFocusInFlight:false,ready:false}),false);
+});
