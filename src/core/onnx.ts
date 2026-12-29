@@ -304,6 +304,28 @@ export function buildInputTensor(
   return out;
 }
 
+export function buildInputTensorFromRgb(
+  rgb: ArrayLike<number>,
+  width: number,
+  height: number,
+  mean: [number, number, number],
+  std: [number, number, number],
+): Float32Array {
+  if (rgb.length < width * height * 3) {
+    throw new Error(
+      `ONNX入力画像データが不足しています: 期待 ${width}x${height} RGB (${width * height * 3}要素)、実際 ${rgb.length}要素`,
+    );
+  }
+  const plane = width * height;
+  const out = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) {
+    for (let c = 0; c < 3; c++) {
+      out[c * plane + i] = (rgb[i * 3 + c] / 255 - mean[c]) / std[c];
+    }
+  }
+  return out;
+}
+
 export function sigmoid(x: number): number {
   return x >= 0 ? 1 / (1 + Math.exp(-x)) : Math.exp(x) / (1 + Math.exp(x));
 }

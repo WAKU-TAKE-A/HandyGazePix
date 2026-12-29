@@ -46,13 +46,40 @@ const CV_8UC1 = 0;
 const CV_8UC3 = 16;
 const CV_64FC1 = 6; // integral image sum type (values exceed int32 on full frames)
 
-let cachedBase64: { uri: string; data: string } | null = null;
+type Base64CacheEntry = {
+  size: number;
+  mtime: number;
+  data: string;
+  meta: { cols: number; rows: number; channels: 1 | 3 } | null;
+};
+const BASE64_CACHE_MAX = 4;
+const base64Cache = new Map<string, Base64CacheEntry>();
 
 async function frameBase64(uri: string): Promise<string> {
-  if (cachedBase64?.uri === uri) return cachedBase64.data;
   const FileSystem = require('expo-file-system/legacy');
+  let size = -1;
+  let mtime = -1;
+  try {
+    const info = await FileSystem.getInfoAsync(uri);
+    if (info?.exists) {
+      size = Number(info.size ?? -1);
+      mtime = Number(info.modificationTime ?? -1);
+    }
+  } catch { /* ignore stat errors and read directly */ }
+  const hit = base64Cache.get(uri);
+  if (hit && (size < 0 || (hit.size === size && hit.mtime === mtime))) {
+    // Refresh LRU position.
+    base64Cache.delete(uri);
+    base64Cache.set(uri, hit);
+    return hit.data;
+  }
   const data = await FileSystem.readAsStringAsync(uri, { encoding: 'base64' });
-  cachedBase64 = { uri, data };
+  base64Cache.delete(uri);
+  base64Cache.set(uri, { size, mtime, data, meta: null });
+  if (base64Cache.size > BASE64_CACHE_MAX) {
+    const oldest = base64Cache.keys().next().value;
+    if (oldest !== undefined) base64Cache.delete(oldest);
+  }
   return data;
 }
 
@@ -828,37 +855,37 @@ export async function inspectWithOpenCV(
     breadcrumb('native', `${type}:runlength`);
     const binaryBuf = cv.matToBuffer(binary, 'uint8').buffer as Uint8Array;
     const whole = regionFromMask(binaryBuf, width, height, b.x0, b.y0, effectiveFrame.width, effectiveFrame.height);
-    // meanGray per component from an OpenCV integral image: each run's
-    // sum is O(1) in JS (data), no foreground-pixel loop. If integral is
-    // unavailable on device, fall back to summing the gray buffer over
-    // runs (same values, slower) rather than failing the inspection.
-    // Note: react-native-fast-opencv 0.4.8 crashes (SIGSEGV in TypedArray<Float64Array>::updateUnsafe)
-    // when calling cv.matToBuffer(sumMat, 'float64') on Pixel 6a / Android 17.
-    // Use uint8 grayBuf summing until the native buffer copy bug is fixed.
-    const integral: Float64Array | null = null;
-    const grayBuf = cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array;
-    const runSum = (y: number, x0: number, x1: number): number => {
-      const ly = y - b.y0;
-      if (integral) {
-        const stride = width + 1;
-        const top = ly * stride;
-        const bottom = (ly + 1) * stride;
-        return integral[bottom + (x1 - b.x0)] - integral[top + (x1 - b.x0)]
-          - integral[bottom + (x0 - b.x0)] + integral[top + (x0 - b.x0)];
-      }
-      let sum = 0;
-      const rowBase = ly * width - b.x0;
-      for (let x = x0; x < x1; x++) sum += grayBuf![rowBase + x];
-      return sum;
-    };
     // Label runs once (run-length labeling core); statistics come from that
     // same pass, and only kept components are materialized as regions.
     const labeled = labelRegionRuns(whole, connectivity);
-    const graySums = new Float64Array(labeled.count);
-    for (let i = 0; i < labeled.labels.length; i++) {
-      graySums[labeled.labels[i]] += runSum(whole.runs[i * 3], whole.runs[i * 3 + 1], whole.runs[i * 3 + 2]);
-    }
     const keep = labeled.stats.map((st) => st.area >= minArea && !(maxArea > 0 && st.area > maxArea));
+    const anyKept = keep.some(Boolean);
+    const graySums = new Float64Array(labeled.count);
+    // Skip full-frame grayBuf copy when there are no kept runs or when
+    // unfiltered area can use OpenCV's native masked mean directly.
+    let areaMeanDirect: number | null = null;
+    if (whole.runs.length > 0 && anyKept) {
+      if (type === 'area' && minArea <= 1 && maxArea <= 0) {
+        const m = cv.toJSValue(cv.invoke('mean', grayMat, binary));
+        areaMeanDirect = Math.min(255, Math.max(0, Number(m?.a ?? 0)));
+      } else {
+        // Note: react-native-fast-opencv 0.4.8 crashes (SIGSEGV in TypedArray<Float64Array>::updateUnsafe)
+        // when calling cv.matToBuffer(sumMat, 'float64') on Pixel 6a / Android 17.
+        // Sum uint8 grayBuf only for runs belonging to kept components.
+        const grayBuf = cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array;
+        for (let i = 0; i < labeled.labels.length; i++) {
+          const cid = labeled.labels[i];
+          if (!keep[cid]) continue;
+          const ly = whole.runs[i * 3] - b.y0;
+          const x0 = whole.runs[i * 3 + 1];
+          const x1 = whole.runs[i * 3 + 2];
+          const rowBase = ly * width - b.x0;
+          let sum = 0;
+          for (let x = x0; x < x1; x++) sum += grayBuf[rowBase + x];
+          graySums[cid] += sum;
+        }
+      }
+    }
     const keptRegions = materializeComponents(whole, labeled, keep);
     type Comp = {
       region: RunLengthRegion;
@@ -875,7 +902,7 @@ export async function inspectWithOpenCV(
       comps.push({
         region: keptRegions[ri++],
         area: st.area,
-        meanGray: st.area ? graySums[c] / st.area : 0,
+        meanGray: areaMeanDirect !== null ? areaMeanDirect : (st.area ? graySums[c] / st.area : 0),
         stats: st,
         moments: labeled.moments[c],
       });
@@ -1572,6 +1599,71 @@ export async function preprocessPreview(
 // apply, the captured file is handed over unchanged. If processing is
 // needed but OpenCV is unavailable, that is a reasoned error — never a
 // silent full-frame fallback.
+export async function prepareOnnxInputRgb(
+  unit: FlowUnit,
+  frame: FrameRef,
+  plan: MaskInputPlan,
+  targetWidth: number,
+  targetHeight: number,
+  mod: any,
+): Promise<Uint8Array | null> {
+  if (!frame.uri) return null;
+  if ((unit.preprocess ?? []).some((s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type))) {
+    return null;
+  }
+  const cv = mod?.OpenCV;
+  if (!cv) return null;
+  try {
+    const base64 = await frameBase64(frame.uri);
+    const src = cv.base64ToMat(base64);
+    const matMeta = matMetaFromBase64(cv, src, base64);
+    const rawW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
+    const rawH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
+    const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
+    const groups = groupsOf(unit);
+    const applied = applyGroups(cv, src, groups, rawW, rawH, rawChannels);
+    let mat = applied.mat;
+    const outW = applied.width;
+    const outH = applied.height;
+    const { x0, y0 } = plan.bounds;
+    const cropW = Math.min(plan.bounds.x1, outW) - x0;
+    const cropH = Math.min(plan.bounds.y1, outH) - y0;
+    if (cropW <= 0 || cropH <= 0) {
+      throw new Error(`計測ROI「${unit.rois?.[0]?.name ?? ''}」が画像範囲外です（交差が空）`);
+    }
+    if (cropW < outW || cropH < outH) {
+      mat = cropMat(cv, mat, x0, y0, cropW, cropH);
+    }
+    if (plan.restricted) {
+      const mask = normalizeMask(
+        cv,
+        maskFromRegion(cv, plan.region, cropW, cropH, x0, y0),
+        cropW,
+        cropH,
+      );
+      if (mask) {
+        const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
+        cv.invoke('copyTo', mat, darkened, mask);
+        mat = darkened;
+      }
+    }
+    let resized = mat;
+    if (cropW !== targetWidth || cropH !== targetHeight) {
+      resized = cv.createObject('mat', 0, 0, applied.channels === 1 ? CV_8UC1 : CV_8UC3);
+      const interp = targetWidth < cropW || targetHeight < cropH ? 3 : 1; // INTER_AREA / INTER_LINEAR
+      cv.invoke('resize', mat, resized, cv.createObject('size', targetWidth, targetHeight), 0, 0, interp);
+    }
+    const rgbMat = cv.createObject('mat', 0, 0, CV_8UC3);
+    // COLOR_BGR2RGB = 4, COLOR_GRAY2RGB = 8
+    cv.invoke('cvtColor', resized, rgbMat, applied.channels === 1 ? 8 : 4);
+    const view = cv.matToBuffer(rgbMat, 'uint8').buffer as Uint8Array;
+    return new Uint8Array(view);
+  } finally {
+    cv.clearBuffers?.();
+  }
+}
+
 export async function prepareMaskedInput(
   unit: FlowUnit,
   frame: FrameRef,

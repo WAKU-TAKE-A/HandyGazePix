@@ -93,7 +93,7 @@ export async function normalizeCapturedImage(
     height: outHeight,
   });
   return {
-    uri: dst,
+    uri: res.normalized ? dst : localUri,
     width: outWidth,
     height: outHeight,
     orientationBaked: true,

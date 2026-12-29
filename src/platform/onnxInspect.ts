@@ -2,6 +2,7 @@ import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { filterOnnxResult, planMaskInput } from '../core/mlkitMask';
 import {
   buildInputTensor,
+  buildInputTensorFromRgb,
   decodeClassification,
   decodeDetection,
   decodeSegmentation,
@@ -11,7 +12,7 @@ import {
   type OnnxTensor,
 } from '../core/onnx';
 import { logDebug } from './logger';
-import { preprocessPreview } from './opencvInspect';
+import { prepareOnnxInputRgb, preprocessPreview } from './opencvInspect';
 import { loadNativeModule } from './nativeAdapters';
 
 // ONNX inference (推測契約・判断待ち, 2026-12-19). Preprocessing is an
@@ -169,17 +170,6 @@ export async function inspectWithOnnx(
   // brightness. Detection/segmentation results whose centre/centroid
   // lies outside the mask are dropped after decoding.
   const plan = planMaskInput(unit, frame);
-  let inputUri = frame.uri;
-  if (plan.needsProcessing) {
-    inputUri = await preprocessPreview(
-      frame.uri,
-      activeGroups.length ? activeGroups : legacySteps,
-      loadNativeModule('opencv'),
-      { width: frame.width, height: frame.height },
-      { domain: frame.domain, mask: plan.region },
-    );
-  }
-
   const b = plan.bounds;
   const cropWidth = b.x1 - b.x0;
   const cropHeight = b.y1 - b.y0;
@@ -224,37 +214,51 @@ export async function inspectWithOnnx(
       effectiveHeight: size.height,
     });
   }
-  const actions: any[] = [];
-  if (cropWidth < frame.width || cropHeight < frame.height) {
-    actions.push({ crop: { originX: b.x0, originY: b.y0, width: cropWidth, height: cropHeight } });
+  // Fast path: let OpenCV decode once, apply preprocess + mask + crop +
+  // resize + BGR->RGB, and return the small model-size RGB buffer directly
+  // (avoids JPEG save -> manipulator resize -> base64 -> jpeg-js decode).
+  let input: Float32Array;
+  const directRgb = await prepareOnnxInputRgb(unit, frame, plan, size.width, size.height, loadNativeModule('opencv'));
+  if (directRgb !== null) {
+    input = buildInputTensorFromRgb(directRgb, size.width, size.height, params.mean, params.std);
+  } else {
+    let inputUri = frame.uri;
+    if (plan.needsProcessing) {
+      inputUri = await preprocessPreview(
+        frame.uri,
+        activeGroups.length ? activeGroups : legacySteps,
+        loadNativeModule('opencv'),
+        { width: frame.width, height: frame.height },
+        { domain: frame.domain, mask: plan.region },
+      );
+    }
+    const actions: any[] = [];
+    if (cropWidth < frame.width || cropHeight < frame.height) {
+      actions.push({ crop: { originX: b.x0, originY: b.y0, width: cropWidth, height: cropHeight } });
+    }
+    actions.push({ resize: { width: size.width, height: size.height } });
+    let manipulated: any;
+    try {
+      manipulated = await manipulator.manipulateAsync(inputUri, actions, {
+        compress: 1,
+        format: manipulator.SaveFormat.JPEG,
+        base64: true,
+      });
+    } catch (e) {
+      throw new Error(
+        `モデル入力へのリサイズに失敗しました（${cropWidth}x${cropHeight} -> ${size.width}x${size.height}）: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    if (!manipulated?.base64) throw new Error('リサイズ結果に画像データがありません');
+    const jpeg = require('jpeg-js');
+    const decoded = jpeg.decode(base64ToBytes(manipulated.base64), { useTArray: true });
+    if (decoded.width !== size.width || decoded.height !== size.height) {
+      throw new Error(
+        `リサイズ結果のサイズがモデル入力と合いません: 期待 ${size.width}x${size.height}、実際 ${decoded.width}x${decoded.height}`,
+      );
+    }
+    input = buildInputTensor(decoded.data, size.width, size.height, params.mean, params.std);
   }
-  // Explicit model-contract resize (aspect ratio is not preserved; no
-  // letterbox). Done by the library, never by a JS pixel loop over the
-  // full-resolution image.
-  actions.push({ resize: { width: size.width, height: size.height } });
-  let manipulated: any;
-  try {
-    manipulated = await manipulator.manipulateAsync(inputUri, actions, {
-      compress: 1,
-      format: manipulator.SaveFormat.JPEG,
-      base64: true,
-    });
-  } catch (e) {
-    throw new Error(
-      `モデル入力へのリサイズに失敗しました（${cropWidth}x${cropHeight} -> ${size.width}x${size.height}）: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
-  if (!manipulated?.base64) throw new Error('リサイズ結果に画像データがありません');
-  // jpeg-js is pure JS; require lazily so startup stays light (rasterize.ts
-  // does the same). The decoded image is model-input size only.
-  const jpeg = require('jpeg-js');
-  const decoded = jpeg.decode(base64ToBytes(manipulated.base64), { useTArray: true });
-  if (decoded.width !== size.width || decoded.height !== size.height) {
-    throw new Error(
-      `リサイズ結果のサイズがモデル入力と合いません: 期待 ${size.width}x${size.height}、実際 ${decoded.width}x${decoded.height}`,
-    );
-  }
-  const input = buildInputTensor(decoded.data, size.width, size.height, params.mean, params.std);
 
   const tensor = new ort.Tensor('float32', input, [1, 3, size.height, size.width]);
   let rawOutputs: Record<string, any>;

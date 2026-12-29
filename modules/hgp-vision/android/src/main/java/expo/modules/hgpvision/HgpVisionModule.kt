@@ -46,6 +46,12 @@ class HgpVisionModule : Module() {
   private val pendingResponses = ConcurrentHashMap<String, CompletableFuture<Pair<Int, String>>>()
 
   private external fun nativePing(): String
+  private external fun nativeNormalizeOrientation(
+    srcPath: String,
+    dstPath: String,
+    rotationDeg: Int,
+    flipHorizontal: Boolean,
+  ): String
   private external fun nativeOrbMatch(
     templatePath: String,
     imagePath: String,
@@ -225,13 +231,8 @@ class HgpVisionModule : Module() {
         else -> null
       }
       if (transform == null) {
-        // No readable EXIF orientation: report it, copy unchanged.
-        if (src.absolutePath != dst.absolutePath) {
-          dst.parentFile?.mkdirs()
-          src.copyTo(dst, overwrite = true)
-        }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(dst.absolutePath, opts)
+        BitmapFactory.decodeFile(src.absolutePath, opts)
         return@AsyncFunction mapOf(
           "ok" to true, "normalized" to false, "exifOrientation" to exif,
           "rotationDeg" to 0, "flipHorizontal" to false,
@@ -240,17 +241,26 @@ class HgpVisionModule : Module() {
       }
       val (rotationDeg, flipHorizontal) = transform
       if (rotationDeg == 0 && !flipHorizontal) {
-        if (src.absolutePath != dst.absolutePath) {
-          dst.parentFile?.mkdirs()
-          src.copyTo(dst, overwrite = true)
-        }
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(dst.absolutePath, opts)
+        BitmapFactory.decodeFile(src.absolutePath, opts)
         return@AsyncFunction mapOf(
           "ok" to true, "normalized" to false, "exifOrientation" to exif,
           "rotationDeg" to 0, "flipHorizontal" to false,
           "width" to opts.outWidth, "height" to opts.outHeight
         )
+      }
+      dst.parentFile?.mkdirs()
+      try {
+        val nativeRes = JSONObject(nativeNormalizeOrientation(src.absolutePath, dst.absolutePath, rotationDeg, flipHorizontal))
+        if (nativeRes.optBoolean("ok", false)) {
+          return@AsyncFunction mapOf(
+            "ok" to true, "normalized" to true, "exifOrientation" to exif,
+            "rotationDeg" to rotationDeg, "flipHorizontal" to flipHorizontal,
+            "width" to nativeRes.optInt("width"), "height" to nativeRes.optInt("height")
+          )
+        }
+      } catch (_: Throwable) {
+        // fall back to Bitmap path below
       }
       val decoded = BitmapFactory.decodeFile(src.absolutePath)
         ?: return@AsyncFunction mapOf("ok" to false, "error" to "画像をデコードできませんでした: ${src.absolutePath}")

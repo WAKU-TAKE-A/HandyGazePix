@@ -1192,9 +1192,52 @@ std::string shapeMatchImpl(const std::string& templatePath,
   }
 }
 
+static std::string normalizeOrientationImpl(
+    const std::string& srcPath, const std::string& dstPath,
+    int rotationDeg, bool flipHorizontal) {
+  cv::Mat img = cv::imread(srcPath, cv::IMREAD_UNCHANGED | cv::IMREAD_IGNORE_ORIENTATION);
+  if (img.empty()) {
+    return "{\"ok\":false,\"error\":\"cv::imread failed\"}";
+  }
+  if (rotationDeg == 90) {
+    cv::rotate(img, img, cv::ROTATE_90_CLOCKWISE);
+  } else if (rotationDeg == 180) {
+    cv::rotate(img, img, cv::ROTATE_180);
+  } else if (rotationDeg == 270) {
+    cv::rotate(img, img, cv::ROTATE_90_COUNTERCLOCKWISE);
+  }
+  if (flipHorizontal) {
+    cv::flip(img, img, 1);
+  }
+  std::vector<int> params;
+  std::string lower = dstPath;
+  std::transform(lower.begin(), lower.end(), lower.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".png") == 0) {
+    params = {cv::IMWRITE_PNG_COMPRESSION, 3};
+  } else {
+    params = {cv::IMWRITE_JPEG_QUALITY, 92};
+  }
+  if (!cv::imwrite(dstPath, img, params)) {
+    return "{\"ok\":false,\"error\":\"cv::imwrite failed\"}";
+  }
+  std::ostringstream oss;
+  oss << "{\"ok\":true,\"width\":" << img.cols << ",\"height\":" << img.rows << "}";
+  return oss.str();
+}
+
 }  // namespace
 
 extern "C" {
+
+JNIEXPORT jstring JNICALL
+Java_expo_modules_hgpvision_HgpVisionModule_nativeNormalizeOrientation(
+    JNIEnv* env, jobject, jstring srcPath, jstring dstPath,
+    jint rotationDeg, jboolean flipHorizontal) {
+  return stdToJstring(env, normalizeOrientationImpl(
+      jstringToStd(env, srcPath), jstringToStd(env, dstPath),
+      rotationDeg, flipHorizontal == JNI_TRUE));
+}
 
 JNIEXPORT jstring JNICALL
 Java_expo_modules_hgpvision_HgpVisionModule_nativePing(JNIEnv* env, jobject) {

@@ -2702,3 +2702,18 @@ test('analytic scanline roiToRegion matches brute-force pointInRoi bit-exact', (
     }
   }
 });
+
+test('buildInputTensorFromRgb matches buildInputTensor (RGBA) identically', () => {
+  const { buildInputTensor, buildInputTensorFromRgb } = require('../.test-build/onnx.js');
+  const w = 4, h = 3;
+  const rgba = new Uint8Array(w * h * 4);
+  const rgb = new Uint8Array(w * h * 3);
+  for (let i = 0; i < w * h; i++) {
+    const r = (i * 19) % 256, g = (i * 43 + 7) % 256, b = (i * 71 + 13) % 256;
+    rgba[i * 4] = r; rgba[i * 4 + 1] = g; rgba[i * 4 + 2] = b; rgba[i * 4 + 3] = 255;
+    rgb[i * 3] = r; rgb[i * 3 + 1] = g; rgb[i * 3 + 2] = b;
+  }
+  const mean = [0.485, 0.456, 0.406];
+  const std = [0.229, 0.224, 0.225];
+  assert.deepEqual(buildInputTensorFromRgb(rgb, w, h, mean, std), buildInputTensor(rgba, w, h, mean, std));
+});
