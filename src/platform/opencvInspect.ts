@@ -945,8 +945,9 @@ export async function inspectWithOpenCV(
         lapInput = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('bitwise_and', grayMat, mask, lapInput);
       }
-      const lap = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('Laplacian', lapInput, lap, CV_8UC1, 3, 1, 0, 4); // BORDER_DEFAULT=4
+      const CV_16S = 3;
+      const lap = cv.createObject('mat', 0, 0, CV_16S);
+      cv.invoke('Laplacian', lapInput, lap, CV_16S, 3, 1, 0, 4); // BORDER_DEFAULT=4
       const absLap = cv.createObject('mat', 0, 0, CV_8UC1);
       cv.invoke('convertScaleAbs', lap, absLap, 1, 0);
       field = absLap;

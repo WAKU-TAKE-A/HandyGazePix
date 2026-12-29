@@ -2647,3 +2647,34 @@ test('preprocess resize: validation (unset errors, ROI forbidden), computeResize
   assert.equal(res.units[1].outputs.height, 240);
   assert.equal(res.units[2].outputs.count, 76800);
 });
+
+test('POS07: position-correction allowFailure judges OK when correction fails', async () => {
+  const { ExecutionEngine } = require('../.test-build/engine.js');
+  const sys = {
+    version: 2,
+    sources: [{ id: 's1', name: '画像', kind: 'image-file', uri: 'file:///a.png', capabilities: [] }],
+    captureUnits: [{ id: 'c1', name: '撮像条件001', sourceId: 's1', sourceName: '画像', focusMode: 'center' }],
+    rois: [{ id: 'r1', name: 'ROI全画面', shape: 'rect', anchor: 'full', x: 0, y: 0, width: 100, height: 100, maskMode: 'inside' }],
+    preprocessDefs: [],
+    masterImages: [],
+    models: [{ id: 'm1', name: 'モデル', kind: 'orb-template', file: 'file:///t.png' }],
+    variables: [],
+  };
+  const makeJob = (allowFailure) => ({
+    id: 'j1', name: 'pos', version: 1, imageSave: 'none', finalJudgementExpression: '位置補正001.判定 = OK', variables: [],
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: '撮像条件001' },
+      { id: 'u2', name: '位置補正001', kind: 'position-correction', captureBlockName: '撮像001', modelName: 'モデル', params: { method: 'orb', allowFailure } },
+    ],
+  });
+  const hooks = {
+    capture: async () => ({ id: 'f1', sourceId: 's1', width: 100, height: 100, uri: 'file:///a.png', timestamp: '', orientation: 0, mirrored: false }),
+    inspectNative: async () => null,
+  };
+  const okRes = await new ExecutionEngine(sys, [makeJob(true)], hooks).run('j1', false);
+  assert.equal(okRes.units[1].judgement, 'OK');
+  assert.equal(okRes.judgement, 'OK');
+  const ngRes = await new ExecutionEngine(sys, [makeJob(false)], hooks).run('j1', false);
+  assert.equal(ngRes.units[1].judgement, 'NG');
+  assert.equal(ngRes.judgement, 'NG');
+});

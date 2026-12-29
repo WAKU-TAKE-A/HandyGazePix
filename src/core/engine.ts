@@ -143,7 +143,7 @@ export class ExecutionEngine{
   }
   this.hooks.onUnit?.(result,unit)}
  private judge(unit:FlowUnit,o:Record<string,Value>,ctx:RunContext):{judgement:Judgement;reasons:string[]}{const p=unit.params??{};const reasons:string[]=[];
-  if(o.positionCorrectionError&&p.allowPositionCorrectionFailure!==true)reasons.push('位置補正失敗');
+  if(o.positionCorrectionError&&p.allowPositionCorrectionFailure!==true&&!(unit.kind==='position-correction'&&p.allowFailure===true))reasons.push('位置補正失敗');
   for(const cond of unit.judgement??[]){const reason=judgeScalarCondition(o,cond);if(reason)reasons.push(reason)}
   if(unit.judgementExpression){try{const ok=new ExpressionEvaluator((name)=>{if(name in o)return o[name];return ctx.resolve(name)}).evaluate(unit.judgementExpression);if(!ok)reasons.push(`判定式が成立しません: ${unit.judgementExpression}`)}catch(e){reasons.push(`判定式エラー: ${e instanceof Error?e.message:String(e)}`)}}
   // Legacy judgement params (pre-judgement-list jobs)
