@@ -17,7 +17,7 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
   label?: string;
 }) {
   const [openSteps, setOpenSteps] = useState<Set<number>>(new Set());
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [insertAt, setInsertAt] = useState<number | null>(null);
   const [enumPicker, setEnumPicker] = useState<null | { stepIndex: number; key: string; label: string; options: string[]; current: string }>(null);
   const [customPctAxes, setCustomPctAxes] = useState<Set<string>>(new Set());
   const move = (i: number, dir: -1 | 1) => {
@@ -42,13 +42,15 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
       {steps.length ? <View style={styles.row}><Button title="全有効" onPress={() => onChange(steps.map((x) => ({ ...x, enabled: true })))} /><Button title="全無効" onPress={() => onChange(steps.map((x) => ({ ...x, enabled: false })))} /></View> : null}
+      <Pressable style={styles.plus} onPress={() => setInsertAt(0)}><Text>＋ 前処理を追加</Text></Pressable>
       {steps.map((step, i) => {
         const def = PREPROCESS_TYPES.find((t) => t.type === step.type);
         const open = openSteps.has(i);
         const isResize = step.type === 'resize';
         const resizeMode = String(step.params?.mode ?? 'percent');
         return (
-          <View key={step.id ?? i} style={styles.card}>
+          <View key={step.id ?? i} style={{ gap: 6 }}>
+          <View style={styles.card}>
             <View style={styles.row}>
               <Pressable style={{ flex: 1 }} onPress={() => setOpenSteps((prev) => { const n = new Set(prev); if (n.has(i)) n.delete(i); else n.add(i); return n; })}>
                 <Text style={[styles.label, step.enabled === false && { color: '#999' }]}>{open ? '▼' : '▶'} {i + 1}. {def?.label ?? step.type}{step.enabled === false ? '（無効）' : ''}</Text>
@@ -176,19 +178,32 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
               <Button title="このステップを削除" onPress={() => onChange(steps.filter((_, j) => j !== i))} />
             </> : null}
           </View>
+          <Pressable style={styles.plus} onPress={() => setInsertAt(i + 1)}><Text>＋</Text></Pressable>
+        </View>
         );
       })}
-      <Button title="前処理ステップを追加" onPress={() => setPickerOpen(true)} />
       <SelectionPicker
-        visible={pickerOpen}
+        visible={insertAt !== null}
         title="前処理を選択"
         items={PREPROCESS_TYPES.map((t) => t.label)}
         onPick={(label) => {
           const t = PREPROCESS_TYPES.find((x) => x.label === label);
-          if (t) onChange([...steps, { id: `pre-${Date.now()}`, type: t.type, params: Object.fromEntries(t.params.filter((pd) => pd.default !== undefined).map((pd) => [pd.key, pd.default as string | number | boolean])) }]);
-          setPickerOpen(false);
+          if (t) {
+            const idx = insertAt ?? steps.length;
+            const made: PreprocessStep = { id: `pre-${Date.now()}`, type: t.type, params: Object.fromEntries(t.params.filter((pd) => pd.default !== undefined).map((pd) => [pd.key, pd.default as string | number | boolean])) };
+            const next = [...steps];
+            next.splice(idx, 0, made);
+            onChange(next);
+            setOpenSteps((prev) => {
+              const n = new Set<number>();
+              for (const k of prev) n.add(k >= idx ? k + 1 : k);
+              n.add(idx);
+              return n;
+            });
+          }
+          setInsertAt(null);
         }}
-        onCancel={() => setPickerOpen(false)}
+        onCancel={() => setInsertAt(null)}
       />
       <SelectionPicker
         visible={enumPicker !== null}
@@ -216,4 +231,5 @@ const styles = StyleSheet.create({
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { backgroundColor: '#e3edf7', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 8 },
   chipActive: { backgroundColor: '#90caf9' },
+  plus: { alignSelf: 'center', paddingVertical: 6, paddingHorizontal: 14, borderRadius: 16, backgroundColor: '#e3edf7' },
 });

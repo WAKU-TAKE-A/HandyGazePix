@@ -745,6 +745,117 @@ export function roiToRegion(roi: Roi, width: number, height: number): RunLengthR
     const r = makeRegion(width, height, triples);
     return roi.maskMode === 'outside' ? regionComplement(r) : r;
   }
+  if (roi.shape === 'circle' || roi.shape === 'annulus') {
+    const rx = roi.width / 2;
+    const ry = roi.height / 2;
+    const cx = roi.x + rx;
+    const cy = roi.y + ry;
+    const inner = roi.shape === 'annulus' ? (roi.innerRadius ?? 0.5) : 0;
+    const triples: number[] = [];
+    if (rx > 0 && ry > 0) {
+      const yMin = Math.max(0, Math.floor(cy - ry));
+      const yMax = Math.min(height - 1, Math.ceil(cy + ry));
+      for (let y = yMin; y <= yMax; y++) {
+        const ny = (y - cy) / ry;
+        if (Math.abs(ny) > 1) continue;
+        const dx = rx * Math.sqrt(Math.max(0, 1 - ny * ny));
+        let ox0 = Math.max(0, Math.floor(cx - dx));
+        let ox1 = Math.min(width, Math.ceil(cx + dx) + 1);
+        while (ox0 < ox1 && Math.hypot((ox0 - cx) / rx, ny) > 1) ox0++;
+        while (ox1 > ox0 && Math.hypot((ox1 - 1 - cx) / rx, ny) > 1) ox1--;
+        if (ox1 <= ox0) continue;
+        if (roi.shape === 'annulus' && inner > 0 && Math.abs(ny) < inner) {
+          const idx = rx * Math.sqrt(Math.max(0, inner * inner - ny * ny));
+          let ix0 = Math.max(ox0, Math.floor(cx - idx));
+          let ix1 = Math.min(ox1, Math.ceil(cx + idx) + 1);
+          while (ix0 < ix1 && Math.hypot((ix0 - cx) / rx, ny) >= inner) ix0++;
+          while (ix1 > ix0 && Math.hypot((ix1 - 1 - cx) / rx, ny) >= inner) ix1--;
+          if (ix0 > ox0) triples.push(y, ox0, Math.min(ox1, ix0));
+          if (ix1 < ox1) triples.push(y, Math.max(ox0, ix1), ox1);
+        } else {
+          triples.push(y, ox0, ox1);
+        }
+      }
+    }
+    const r = makeRegion(width, height, triples);
+    return roi.maskMode === 'outside' ? regionComplement(r) : r;
+  }
+  if (roi.shape === 'rotated-rect') {
+    const hw = roi.width / 2;
+    const hh = roi.height / 2;
+    const cx = roi.x + hw;
+    const cy = roi.y + hh;
+    const rad = (-(roi.angle ?? 0) * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const expand = Math.hypot(hw, hh) + 1;
+    const yMin = Math.max(0, Math.floor(cy - expand));
+    const yMax = Math.min(height - 1, Math.ceil(cy + expand));
+    const insideAt = (x: number, dy: number) => {
+      const dx = x - cx;
+      const lx = dx * cos - dy * sin;
+      const ly = dx * sin + dy * cos;
+      return Math.abs(lx) <= hw && Math.abs(ly) <= hh;
+    };
+    const triples: number[] = [];
+    for (let y = yMin; y <= yMax; y++) {
+      const dy = y - cy;
+      let lo = -Infinity;
+      let hi = Infinity;
+      const apply = (a: number, b: number, limit: number) => {
+        if (Math.abs(a) < 1e-12) {
+          if (Math.abs(b) > limit + 1e-9) { lo = 1; hi = 0; }
+          return;
+        }
+        const t1 = (-limit - b) / a;
+        const t2 = (limit - b) / a;
+        lo = Math.max(lo, Math.min(t1, t2));
+        hi = Math.min(hi, Math.max(t1, t2));
+      };
+      apply(cos, -dy * sin, hw);
+      apply(sin, dy * cos, hh);
+      if (lo > hi) continue;
+      let x0 = Math.max(0, Math.floor(cx + lo));
+      let x1 = Math.min(width, Math.ceil(cx + hi) + 1);
+      while (x0 < x1 && !insideAt(x0, dy)) x0++;
+      while (x1 > x0 && !insideAt(x1 - 1, dy)) x1--;
+      if (x1 > x0) triples.push(y, x0, x1);
+    }
+    const r = makeRegion(width, height, triples);
+    return roi.maskMode === 'outside' ? regionComplement(r) : r;
+  }
+  if (roi.shape === 'polygon' || roi.shape === 'free') {
+    const pts = roi.points ?? [];
+    const triples: number[] = [];
+    if (pts.length >= 3) {
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const pt of pts) {
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      const yMin = Math.max(0, Math.floor(minY));
+      const yMax = Math.min(height - 1, Math.ceil(maxY));
+      for (let y = yMin; y <= yMax; y++) {
+        const xs: number[] = [];
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+          if ((yi > y) !== (yj > y)) {
+            xs.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
+          }
+        }
+        if (xs.length < 2) continue;
+        xs.sort((a, b) => a - b);
+        for (let k = 0; k + 1 < xs.length; k += 2) {
+          const x0 = Math.max(0, Math.ceil(xs[k]));
+          const x1 = Math.min(width, Math.ceil(xs[k + 1]));
+          if (x1 > x0) triples.push(y, x0, x1);
+        }
+      }
+    }
+    const r = makeRegion(width, height, triples);
+    return roi.maskMode === 'outside' ? regionComplement(r) : r;
+  }
   const triples: number[] = [];
   // Line / polyline scan bounds come from the points plus half the
   // line width; x/y/width/height alone would miss the band when the

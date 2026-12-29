@@ -2678,3 +2678,27 @@ test('POS07: position-correction allowFailure judges OK when correction fails', 
   assert.equal(ngRes.units[1].judgement, 'NG');
   assert.equal(ngRes.judgement, 'NG');
 });
+
+test('analytic scanline roiToRegion matches brute-force pointInRoi bit-exact', () => {
+  const { roiToRegion, regionContains } = require('../.test-build/region.js');
+  const { pointInRoi } = require('../.test-build/image.js');
+  const W = 80, H = 60;
+  const shapes = [
+    { id: 'c1', name: 'c1', shape: 'circle', x: 10, y: 8, width: 41, height: 33, maskMode: 'inside' },
+    { id: 'c2', name: 'c2', shape: 'circle', x: -5, y: 5, width: 50, height: 40, maskMode: 'outside' },
+    { id: 'a1', name: 'a1', shape: 'annulus', x: 12, y: 6, width: 44, height: 44, innerRadius: 0.45, maskMode: 'inside' },
+    { id: 'a2', name: 'a2', shape: 'annulus', x: 12, y: 6, width: 44, height: 44, innerRadius: 0.45, maskMode: 'outside' },
+    { id: 'r1', name: 'r1', shape: 'rotated-rect', x: 15, y: 12, width: 38, height: 22, angle: 31, maskMode: 'inside' },
+    { id: 'r2', name: 'r2', shape: 'rotated-rect', x: 15, y: 12, width: 38, height: 22, angle: -17, maskMode: 'outside' },
+    { id: 'p1', name: 'p1', shape: 'polygon', x: 0, y: 0, width: W, height: H, points: [{ x: 10, y: 10 }, { x: 65, y: 14 }, { x: 50, y: 52 }, { x: 25, y: 30 }, { x: 8, y: 45 }], maskMode: 'inside' },
+    { id: 'p2', name: 'p2', shape: 'free', x: 0, y: 0, width: W, height: H, points: [{ x: 5, y: 5 }, { x: 70, y: 12 }, { x: 40, y: 55 }], maskMode: 'outside' },
+  ];
+  for (const roi of shapes) {
+    const reg = roiToRegion(roi, W, H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        assert.equal(regionContains(reg, x, y), pointInRoi(x, y, roi), `${roi.name} mismatch at (${x},${y})`);
+      }
+    }
+  }
+});

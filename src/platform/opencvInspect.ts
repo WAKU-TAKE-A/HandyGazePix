@@ -3,7 +3,7 @@ import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
 import { assertColorInput, channelsFromSteps, computeResizeSize, hasResizeStep } from '../core/domain';
 import { planMaskInput, type MaskInputPlan } from '../core/mlkitMask';
 import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from '../core/profile';
-import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
+import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats, roiToRegion } from '../core/region';
 import type { RunLengthRegion } from '../core/types';
 import { breadcrumb, logDebug } from './logger';
 import { imageHeaderFromBase64 } from '../core/imageHeader';
@@ -99,13 +99,8 @@ function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: nu
     }
     return cv.bufferToMat('uint8', height, width, 1, buf);
   }
-  const buf = new Uint8Array(width * height);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (pointInRoi(x + offsetX, y + offsetY, roi)) buf[y * width + x] = 255;
-    }
-  }
-  return cv.bufferToMat('uint8', height, width, 1, buf);
+  const reg = roiToRegion(roi, offsetX + width, offsetY + height);
+  return maskFromRegion(cv, reg, width, height, offsetX, offsetY);
 }
 
 // ---------------------------------------------------------------------------
