@@ -261,7 +261,7 @@ const SUPPORTED_PREPROCESS = new Set([
   'resize',
 ]);
 
-// Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
+// Mono conversion in OpenCV. BGR channel indices: B=0, G=1, R=2.
 // Difference modes carry a 128 offset so sign survives in uint8.
 function toGray(cv: any, mat: any): any {
   const dst = cv.createObject('mat', 0, 0, CV_8UC1);
@@ -1223,12 +1223,10 @@ export async function inspectWithOpenCV(
 //   coordinates (y axis points down), so 90 deg = 6 o'clock,
 //   180 deg = 9 o'clock, 270 deg = 12 o'clock.
 //   sweepAngleDeg is signed: positive sweeps clockwise, negative
-//   counter-clockwise (VE manual: clockwise is negative there; here the
-//   sign follows the convention above, so flip the sign when porting
-//   VE settings).
+//   counter-clockwise.
 //   maxAngleDeg is the rotation from minAngleDeg to the maximum-value
-//   position (VE: "rotation angle to maximum value"), signed the same
-//   way as sweepAngleDeg; if omitted, sweepAngleDeg is used.
+//   position, signed the same way as sweepAngleDeg; if omitted,
+//   sweepAngleDeg is used.
 // Image-scale work (mono conversion, warpPolar, radial averaging) runs in
 // OpenCV; only the resulting 1-D angular profile is processed in JS.
 // ---------------------------------------------------------------------------
