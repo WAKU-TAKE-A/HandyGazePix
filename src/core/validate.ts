@@ -6,6 +6,7 @@ import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
 import { resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './captureRefs';
 import { validateCaptureSettings } from './captureSettings';
+import { hasResizeStep, validateResizeParams } from './domain';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -232,6 +233,19 @@ function checkVariables(c: Collector, path: string, variables: any, expectedScop
   });
 }
 
+function checkPreprocessStep(c: Collector, path: string, step: any) {
+  checkUnknownKeys(c, path, step, ['id', 'type', 'enabled', 'params']);
+  const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
+  if (!pre) c.error(path, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
+  else {
+    checkParams(c, `${path}.params`, step.params, pre.params, false);
+    if (step.type === 'resize' && step.enabled !== false) {
+      const resizeErr = validateResizeParams(step.params);
+      if (resizeErr) c.error(`${path}.params`, resizeErr, 'unset');
+    }
+  }
+}
+
 export function validateJob(job: any, ctx: ValidationContext = {}): ValidationResult {
   const c = new Collector();
   if (!job || typeof job !== 'object') {
@@ -297,10 +311,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         c.warn(`${p}.method`, `未知のmethodです: ${String(unit.method)}`, 'unknown-key');
       }
       for (const [j, step] of (unit.preprocess ?? []).entries()) {
-        checkUnknownKeys(c, `${p}.preprocess[${j}]`, step, ['id', 'type', 'enabled', 'params']);
-        const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
-        if (!pre) c.error(`${p}.preprocess[${j}]`, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
-        else checkParams(c, `${p}.preprocess[${j}].params`, step.params, pre.params, false);
+        checkPreprocessStep(c, `${p}.preprocess[${j}]`, step);
       }
       if (unit.rois !== undefined) c.error(p, 'ブロック内ROI（rois）は廃止されました。システムROIとして定義し、roiRefsで参照してください（編集はROIタブのみ）');
       if (unit.judgement !== undefined) {
@@ -414,7 +425,13 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       if (unit.kind === 'preprocess' && !unit.preprocessRefName) c.error(p, 'システム前処理（preprocessRefName）が未選択です。前処理タブで定義して選択してください');
       if (unit.preprocessRefName !== undefined) {
         if (unit.kind !== 'preprocess') c.error(p, 'preprocessRefNameは前処理ブロックでのみ使えます');
-        else if (ctx.system && !(ctx.system.preprocessDefs ?? []).some((d: any) => d.name === unit.preprocessRefName)) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
+        else if (ctx.system) {
+          const def = (ctx.system.preprocessDefs ?? []).find((d: any) => d.name === unit.preprocessRefName);
+          if (!def) c.reassign(p, `システム前処理「${unit.preprocessRefName}」がシステムにありません。再割り当てが必要です`);
+          else if ((unit.roiRefs?.length || unit.roiBlockName) && hasResizeStep(def.steps ?? [])) {
+            c.error(p, 'リサイズを含む前処理に前処理ROIは指定できません（画像全体に適用してください）');
+          }
+        }
       }
       // Model reference (modelName): system model definition, kind must
       // match the block. Legacy templateUri/modelUri and model-generation
@@ -678,10 +695,7 @@ export function validateSystem(system: any): ValidationResult {
     preNames.add(d.name);
     if (!Array.isArray(d.steps)) c.error(`system.preprocessDefs[${i}].steps`, 'stepsは配列でなければなりません');
     else for (const [j, step] of d.steps.entries()) {
-      checkUnknownKeys(c, `system.preprocessDefs[${i}].steps[${j}]`, step, ['id', 'type', 'enabled', 'params']);
-      const pre = PREPROCESS_TYPES.find((t) => t.type === step.type);
-      if (!pre) c.error(`system.preprocessDefs[${i}].steps[${j}]`, step.type === 'mean' ? '平均化フィルター（mean）は廃止されました。ぼかし（blur）を使ってください' : `未知の前処理です: ${String(step.type)}`);
-      else checkParams(c, `system.preprocessDefs[${i}].steps[${j}].params`, step.params, pre.params, false);
+      checkPreprocessStep(c, `system.preprocessDefs[${i}].steps[${j}]`, step);
       if (step.enabled !== undefined && typeof step.enabled !== 'boolean') c.error(`system.preprocessDefs[${i}].steps[${j}].enabled`, 'enabledは真偽値でなければなりません（省略時は有効）');
     }
   }

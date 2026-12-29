@@ -27,6 +27,151 @@ export function hasEnabledSteps(steps: PreprocessStep[]): boolean {
   return steps.some((s) => s.enabled !== false);
 }
 
+export function hasResizeStep(steps: PreprocessStep[]): boolean {
+  return steps.some((s) => s.enabled !== false && s.type === 'resize');
+}
+
+export function validateResizeParams(params: Record<string, unknown> | undefined): string | null {
+  const mode = String(params?.mode ?? 'percent');
+  if (mode === 'pixel') {
+    const hasW = params?.width !== undefined && params?.width !== null && params?.width !== '';
+    const hasH = params?.height !== undefined && params?.height !== null && params?.height !== '';
+    if (!hasW && !hasH) {
+      return 'リサイズ（ピクセル指定）は幅または高さのどちらかを指定してください（未設定）';
+    }
+    if (hasW) {
+      const w = params!.width;
+      if (typeof w !== 'number' || !Number.isInteger(w) || w < 1 || w > 16384) {
+        return `リサイズの幅（px）は1〜16384の整数でなければなりません（現在: ${String(w)}）`;
+      }
+    }
+    if (hasH) {
+      const h = params!.height;
+      if (typeof h !== 'number' || !Number.isInteger(h) || h < 1 || h > 16384) {
+        return `リサイズの高さ（px）は1〜16384の整数でなければなりません（現在: ${String(h)}）`;
+      }
+    }
+    return null;
+  }
+  if (mode === 'percent') {
+    const hasW = params?.widthPercent !== undefined && params?.widthPercent !== null && params?.widthPercent !== '';
+    const hasH = params?.heightPercent !== undefined && params?.heightPercent !== null && params?.heightPercent !== '';
+    if (!hasW && !hasH) {
+      return 'リサイズ（％指定）は幅％または高さ％のどちらかを指定してください（未設定）';
+    }
+    if (hasW) {
+      const wp = params!.widthPercent;
+      if (typeof wp !== 'number' || !Number.isFinite(wp) || wp < 1 || wp > 1000) {
+        return `リサイズの幅（%）は1〜1000の数値でなければなりません（現在: ${String(wp)}）`;
+      }
+    }
+    if (hasH) {
+      const hp = params!.heightPercent;
+      if (typeof hp !== 'number' || !Number.isFinite(hp) || hp < 1 || hp > 1000) {
+        return `リサイズの高さ（%）は1〜1000の数値でなければなりません（現在: ${String(hp)}）`;
+      }
+    }
+    return null;
+  }
+  return `リサイズの指定方式は pixel / percent のいずれかでなければなりません（現在: ${mode}）`;
+}
+
+export function computeResizeSize(
+  srcW: number,
+  srcH: number,
+  params: Record<string, unknown> | undefined,
+): { width: number; height: number } {
+  const err = validateResizeParams(params);
+  if (err) throw new Error(err);
+  if (!(srcW > 0) || !(srcH > 0)) {
+    throw new Error(`リサイズ元画像のサイズが不正です（${srcW}x${srcH}）`);
+  }
+  const mode = String(params?.mode ?? 'percent');
+  if (mode === 'pixel') {
+    const hasW = params?.width !== undefined && params?.width !== null && params?.width !== '';
+    const hasH = params?.height !== undefined && params?.height !== null && params?.height !== '';
+    const w = hasW ? Number(params!.width) : undefined;
+    const h = hasH ? Number(params!.height) : undefined;
+    if (w !== undefined && h !== undefined) {
+      return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(h)) };
+    }
+    if (w !== undefined) {
+      return { width: Math.max(1, Math.round(w)), height: Math.max(1, Math.round(srcH * (w / srcW))) };
+    }
+    return { width: Math.max(1, Math.round(srcW * (h! / srcH))), height: Math.max(1, Math.round(h!)) };
+  }
+  const hasW = params?.widthPercent !== undefined && params?.widthPercent !== null && params?.widthPercent !== '';
+  const hasH = params?.heightPercent !== undefined && params?.heightPercent !== null && params?.heightPercent !== '';
+  const wp = hasW ? Number(params!.widthPercent) : Number(params!.heightPercent);
+  const hp = hasH ? Number(params!.heightPercent) : Number(params!.widthPercent);
+  return {
+    width: Math.max(1, Math.round(srcW * (wp / 100))),
+    height: Math.max(1, Math.round(srcH * (hp / 100))),
+  };
+}
+
+export function scaleRegion(region: RunLengthRegion, newW: number, newH: number): RunLengthRegion {
+  const oldW = region.width;
+  const oldH = region.height;
+  if (oldW === newW && oldH === newH) return region;
+  if (!(oldW > 0) || !(oldH > 0) || !(newW > 0) || !(newH > 0)) {
+    return makeRegion(Math.max(0, newW), Math.max(0, newH), []);
+  }
+  const byRow = new Map<number, [number, number][]>();
+  for (let i = 0; i < region.runs.length; i += 3) {
+    const ry = region.runs[i];
+    const x0 = region.runs[i + 1];
+    const x1 = region.runs[i + 2];
+    const list = byRow.get(ry);
+    if (list) list.push([x0, x1]);
+    else byRow.set(ry, [[x0, x1]]);
+  }
+  const triples: number[] = [];
+  for (let y = 0; y < newH; y++) {
+    const sy = Math.min(oldH - 1, Math.floor(((y + 0.5) * oldH) / newH));
+    const srcRuns = byRow.get(sy);
+    if (!srcRuns?.length) continue;
+    const mapped: [number, number][] = [];
+    for (const [x0, x1] of srcRuns) {
+      const nx0 = Math.max(0, Math.min(newW, Math.floor((x0 * newW) / oldW)));
+      const nx1 = Math.max(0, Math.min(newW, Math.ceil((x1 * newW) / oldW)));
+      if (nx1 > nx0) mapped.push([nx0, nx1]);
+    }
+    if (!mapped.length) continue;
+    mapped.sort((a, b) => a[0] - b[0]);
+    let [cx0, cx1] = mapped[0];
+    for (let k = 1; k < mapped.length; k++) {
+      const [nx0, nx1] = mapped[k];
+      if (nx0 <= cx1) cx1 = Math.max(cx1, nx1);
+      else {
+        triples.push(y, cx0, cx1);
+        cx0 = nx0;
+        cx1 = nx1;
+      }
+    }
+    triples.push(y, cx0, cx1);
+  }
+  return makeRegion(newW, newH, triples);
+}
+
+export function dimensionsFromGroups(
+  groups: PreprocessGroup[],
+  initialWidth: number,
+  initialHeight: number,
+): { width: number; height: number } {
+  let width = initialWidth;
+  let height = initialHeight;
+  for (const group of groups) {
+    for (const step of group.steps ?? []) {
+      if (step.enabled === false || step.type !== 'resize') continue;
+      const next = computeResizeSize(width, height, step.params);
+      width = next.width;
+      height = next.height;
+    }
+  }
+  return { width, height };
+}
+
 /** Full-frame region (every pixel valid). */
 export function fullFrameRegion(width: number, height: number): RunLengthRegion {
   const triples: number[] = [];
@@ -49,14 +194,27 @@ export function domainFromGroups(
   initial?: RunLengthRegion,
 ): RunLengthRegion | undefined {
   let domain = initial;
+  let curW = width;
+  let curH = height;
   for (const group of groups) {
-    if (!group.rois?.length || !hasEnabledSteps(group.steps)) continue;
-    const union = regionUnionAll(
-      group.rois.map((roi) => roiToRegion(roi, width, height)),
-      width,
-      height,
-    );
-    domain = domain ? regionIntersection(domain, union) : union;
+    if (group.rois?.length && hasEnabledSteps(group.steps)) {
+      if (hasResizeStep(group.steps)) {
+        throw new Error('リサイズは前処理ROIを指定した状態では使えません（画像全体に適用してください）');
+      }
+      const union = regionUnionAll(
+        group.rois.map((roi) => roiToRegion(roi, curW, curH)),
+        curW,
+        curH,
+      );
+      domain = domain ? regionIntersection(domain, union) : union;
+    }
+    for (const step of group.steps ?? []) {
+      if (step.enabled === false || step.type !== 'resize') continue;
+      const next = computeResizeSize(curW, curH, step.params);
+      if (domain) domain = scaleRegion(domain, next.width, next.height);
+      curW = next.width;
+      curH = next.height;
+    }
   }
   return domain;
 }

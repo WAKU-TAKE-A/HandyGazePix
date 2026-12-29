@@ -1,5 +1,5 @@
 import type { PreprocessGroup, PreprocessStep, RasterImage, Roi, RunLengthRegion } from './types';
-import { assertColorInput, channelsFromSteps, hasEnabledSteps } from './domain';
+import { assertColorInput, channelsFromSteps, computeResizeSize, hasEnabledSteps, scaleRegion } from './domain';
 import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from './profile';
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionContains, regionFromSortedRuns, regionHoles, regionIntersection, regionPerimeter, regionTranslate, regionUnionAll, roiToRegion } from './region';
 export const cloneRaster=(im:RasterImage):RasterImage=>({width:im.width,height:im.height,data:new Uint8ClampedArray(im.data),domain:im.domain,channels:im.channels});
@@ -127,6 +127,27 @@ export function applyPreprocess(input:RasterImage,steps:PreprocessStep[]=[],doma
     const p=step.params;
     if(step.type==='median'){const k0=Math.max(1,Math.round(Number(p.ksize??3)));const k=k0%2===0?k0+1:k0;const r=Math.floor(k/2);const src=cloneRaster(im);const grayOnly=k>5;for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++){const vals:number[][]=[[],[],[]];for(let yy=Math.max(0,y-r);yy<=Math.min(im.height-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(im.width-1,x+r);xx++){const i=(yy*im.width+xx)*4;if(grayOnly)vals[0].push((src.data[i]+src.data[i+1]+src.data[i+2])/3);else{vals[0].push(src.data[i]);vals[1].push(src.data[i+1]);vals[2].push(src.data[i+2])}}const o=(y*im.width+x)*4;const med=(a:number[])=>{a.sort((u,v)=>u-v);return a[Math.floor(a.length/2)]};if(grayOnly){const v=med(vals[0]);im.data[o]=im.data[o+1]=im.data[o+2]=v}else{im.data[o]=med(vals[0]);im.data[o+1]=med(vals[1]);im.data[o+2]=med(vals[2])}}}
     else if(step.type==='blur')im=boxBlur(im,Math.max(0,Math.floor(Number(p.ksize_x??3)/2)),Math.max(0,Math.floor(Number(p.ksize_y??3)/2)));
+    else if(step.type==='resize'){
+      const{width:outW,height:outH}=computeResizeSize(im.width,im.height,p);
+      const outData=new Uint8ClampedArray(outW*outH*4);
+      for(let y=0;y<outH;y++){
+        const sy=Math.max(0,Math.min(im.height-1,((y+0.5)*im.height)/outH-0.5));
+        const y0=Math.floor(sy),y1=Math.min(im.height-1,y0+1),fy=sy-y0;
+        for(let x=0;x<outW;x++){
+          const sx=Math.max(0,Math.min(im.width-1,((x+0.5)*im.width)/outW-0.5));
+          const x0=Math.floor(sx),x1=Math.min(im.width-1,x0+1),fx=sx-x0;
+          const i00=(y0*im.width+x0)*4,i10=(y0*im.width+x1)*4,i01=(y1*im.width+x0)*4,i11=(y1*im.width+x1)*4;
+          const o=(y*outW+x)*4;
+          for(let c=0;c<3;c++){
+            const top=im.data[i00+c]*(1-fx)+im.data[i10+c]*fx;
+            const bot=im.data[i01+c]*(1-fx)+im.data[i11+c]*fx;
+            outData[o+c]=Math.round(top*(1-fy)+bot*fy);
+          }
+          outData[o+3]=255;
+        }
+      }
+      im={width:outW,height:outH,data:outData,domain:im.domain?scaleRegion(im.domain,outW,outH):undefined,channels:im.channels};
+    }
     else if(step.type==='smoothed-difference'){const a=boxBlur(im,Math.max(0,Math.floor(Number(p.small_ksize_x??3)/2)));const b=boxBlur(im,Math.max(0,Math.floor(Number(p.large_ksize_x??31)/2)));const off=Number(p.offset??128);for(let i=0;i<im.data.length;i+=4){const v=clamp(a.data[i]-b.data[i]+off,0,255);im.data[i]=im.data[i+1]=im.data[i+2]=v}}
     else if(step.type==='threshold'||step.type==='auto-threshold'){
       const grays:number[]=[];const histValues:number[]=[];

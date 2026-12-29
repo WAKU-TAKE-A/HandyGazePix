@@ -2522,6 +2522,56 @@
           "default": "BORDER_REFLECT"
         }
       ]
+    },
+    {
+      "type": "resize",
+      "label": "リサイズ",
+      "params": [
+        {
+          "key": "mode",
+          "label": "指定方式",
+          "type": "enum",
+          "options": [
+            "pixel",
+            "percent"
+          ],
+          "effect": "processing",
+          "default": "percent",
+          "description": "pixel=幅・高さ(px), percent=倍率(%)"
+        },
+        {
+          "key": "width",
+          "label": "幅（px）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 16384
+        },
+        {
+          "key": "height",
+          "label": "高さ（px）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 16384
+        },
+        {
+          "key": "widthPercent",
+          "label": "幅（%）",
+          "type": "number",
+          "effect": "processing",
+          "min": 1,
+          "max": 1000
+        },
+        {
+          "key": "heightPercent",
+          "label": "高さ（%）",
+          "type": "number",
+          "effect": "processing",
+          "min": 1,
+          "max": 1000
+        }
+      ]
     }
   ],
   "x-modelTypes": [
@@ -2872,7 +2922,8 @@
             "range-threshold",
             "min-filter",
             "max-filter",
-            "bilateral"
+            "bilateral",
+            "resize"
           ]
         },
         "enabled": {

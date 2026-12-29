@@ -170,6 +170,8 @@ const ENUM_OPTION_LABELS: Record<string, string> = {
   generic: '汎用（generic）',
   true: '有効',
   false: '無効',
+  pixel: 'ピクセル指定',
+  percent: '％指定',
 };
 
 export function enumOptionLabel(value: string): string {

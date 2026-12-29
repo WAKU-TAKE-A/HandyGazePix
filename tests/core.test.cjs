@@ -2564,3 +2564,86 @@ test('capture settings: backward compatible, applicability, locks, contradiction
   // Explicit Axis mode wins over the lock shorthand when pruning.
   assert.deepEqual(pruneCaptureSettings('axis-vapix',{aeLock:true,axisExposureMode:'flickerfree60',awbLock:true,axisWhiteBalanceMode:'manual'}),{axisExposureMode:'flickerfree60',axisWhiteBalanceMode:'manual'});
 });
+
+test('preprocess resize: validation (unset errors, ROI forbidden), computeResizeSize, and engine simulation', async () => {
+  const { computeResizeSize, validateResizeParams } = require('../.test-build/domain.js');
+  const { applyPreprocessGroups } = require('../.test-build/image.js');
+  const { ExecutionEngine } = require('../.test-build/engine.js');
+  const { validatePackage } = require('../.test-build/validate.js');
+
+  // Validation: unset errors in both modes.
+  assert.match(validateResizeParams({ mode: 'pixel' }) || '', /未設定/);
+  assert.match(validateResizeParams({ mode: 'percent' }) || '', /未設定/);
+  assert.equal(validateResizeParams({ mode: 'pixel', width: 320 }), null);
+  assert.equal(validateResizeParams({ mode: 'pixel', height: 240 }), null);
+  assert.equal(validateResizeParams({ mode: 'percent', widthPercent: 50 }), null);
+  assert.equal(validateResizeParams({ mode: 'percent', heightPercent: 25 }), null);
+  assert.equal(validateResizeParams({ mode: 'percent', widthPercent: 33.3 }), null);
+
+  // Dimension calculations.
+  assert.deepEqual(computeResizeSize(640, 480, { mode: 'pixel', width: 320 }), { width: 320, height: 240 });
+  assert.deepEqual(computeResizeSize(640, 480, { mode: 'pixel', height: 120 }), { width: 160, height: 120 });
+  assert.deepEqual(computeResizeSize(640, 480, { mode: 'pixel', width: 200, height: 100 }), { width: 200, height: 100 });
+  assert.deepEqual(computeResizeSize(640, 480, { mode: 'percent', widthPercent: 50 }), { width: 320, height: 240 });
+  assert.deepEqual(computeResizeSize(640, 480, { mode: 'percent', heightPercent: 25 }), { width: 160, height: 120 });
+  assert.deepEqual(computeResizeSize(640, 480, { mode: 'percent', widthPercent: 50, heightPercent: 25 }), { width: 320, height: 120 });
+
+  // Package validation catches unset resize and resize + preprocess ROI.
+  const baseSys = {
+    version: 2,
+    sources: [{ id: 'src-file', name: '画像', kind: 'image-file', uri: 'file:///a.png', capabilities: [] }],
+    captureUnits: [{ id: 'cap-1', name: '撮像条件001', sourceId: 'src-file', sourceName: '画像', focusMode: 'center' }],
+    rois: [{ id: 'roi-all', name: 'ROI全画面', shape: 'rect', anchor: 'full', x: 0, y: 0, width: 640, height: 480, maskMode: 'inside' }],
+    preprocessDefs: [
+      { id: 'pre-unset-px', name: '未設定px', steps: [{ type: 'resize', params: { mode: 'pixel' } }] },
+      { id: 'pre-unset-pct', name: '未設定pct', steps: [{ type: 'resize', params: { mode: 'percent' } }] },
+      { id: 'pre-half', name: '縮小50', steps: [{ type: 'resize', params: { mode: 'percent', widthPercent: 50 } }] },
+    ],
+    masterImages: [],
+    models: [],
+    variables: [],
+  };
+  const sv = validatePackage({ format: 'handygazepix', schemaVersion: 2, kind: 'system', payload: baseSys }, {});
+  assert.ok(sv.errors.some((e) => e.path.includes('preprocessDefs[0]') && /未設定/.test(e.message)), JSON.stringify(sv.errors));
+  assert.ok(sv.errors.some((e) => e.path.includes('preprocessDefs[1]') && /未設定/.test(e.message)), JSON.stringify(sv.errors));
+  assert.ok(!sv.errors.some((e) => e.path.includes('preprocessDefs[2]')), JSON.stringify(sv.errors));
+
+  const roiResizeJob = {
+    id: 'j-rr', name: 'ROIリサイズ', version: 1, imageSave: 'none', finalJudgementExpression: 'true', variables: [],
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: '撮像条件001' },
+      { id: 'u2', name: '前処理001', kind: 'preprocess', captureBlockName: '撮像001', preprocessRefName: '縮小50', roiRefs: ['ROI全画面'] },
+    ],
+  };
+  const jv = validatePackage({ format: 'handygazepix', schemaVersion: 2, kind: 'job', payload: roiResizeJob }, { system: baseSys });
+  assert.ok(jv.errors.some((e) => /リサイズ/.test(e.message)), JSON.stringify(jv.errors));
+
+  // JS simulation raster resize.
+  const srcRaster = { width: 640, height: 480, data: new Uint8ClampedArray(640 * 480 * 4) };
+  for (let i = 0; i < srcRaster.data.length; i += 4) {
+    srcRaster.data[i] = srcRaster.data[i + 1] = srcRaster.data[i + 2] = 128;
+    srcRaster.data[i + 3] = 255;
+  }
+  const resized = applyPreprocessGroups(srcRaster, [{ steps: [{ type: 'resize', params: { mode: 'percent', widthPercent: 50 } }] }]);
+  assert.equal(resized.width, 320);
+  assert.equal(resized.height, 240);
+
+  // Engine simulation propagates resized dimensions to downstream gray inspection.
+  const sysOk = { ...baseSys, preprocessDefs: [{ id: 'pre-half', name: '縮小50', steps: [{ type: 'resize', params: { mode: 'percent', widthPercent: 50 } }] }] };
+  const jobOk = {
+    id: 'j-ok', name: 'リサイズ検査', version: 1, imageSave: 'none', finalJudgementExpression: '濃淡検査001.判定 = OK', variables: [],
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: '撮像条件001' },
+      { id: 'u2', name: '前処理001', kind: 'preprocess', captureBlockName: '撮像001', preprocessRefName: '縮小50' },
+      { id: 'u3', name: '濃淡検査001', kind: 'inspection', inspectionType: 'gray', captureBlockName: '前処理001', roiRefs: ['ROI全画面'], params: {}, judgement: [{ output: 'count', min: 76800, max: 76800 }] },
+    ],
+  };
+  const eng = new ExecutionEngine(sysOk, [jobOk], {
+    capture: async () => ({ id: 'f1', sourceId: 'src-file', width: 640, height: 480, timestamp: '', orientation: 0, mirrored: false, raster: srcRaster }),
+  });
+  const res = await eng.run(jobOk.id, true);
+  assert.equal(res.judgement, 'OK', JSON.stringify(res.units));
+  assert.equal(res.units[1].outputs.width, 320);
+  assert.equal(res.units[1].outputs.height, 240);
+  assert.equal(res.units[2].outputs.count, 76800);
+});

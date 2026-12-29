@@ -2,7 +2,7 @@ import { uid } from './defaults';
 import { ExpressionEvaluator } from './expression';
 import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, geometrySim, measureBasic, profile } from './image';
 import { profileRoiError } from './profile';
-import { channelsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
+import { channelsFromGroups, dimensionsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
 import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
@@ -89,10 +89,11 @@ export class ExecutionEngine{
     // image's domain (outside = invalid), and grayscale etc. fix the
     // channel count at 1. Both are derived from the whole group list
     // and carried on the frame for downstream blocks / native path.
+    const dims=src.width>0&&src.height>0?dimensionsFromGroups(groups,src.width,src.height):{width:src.width,height:src.height};
     const domain=src.width>0&&src.height>0?domainFromGroups(groups,src.width,src.height,src.domain):src.domain;
     const channels=channelsFromGroups(groups,src.channels??3);
-    ctx.frameByBlock.set(unit.name,{...src,domain,channels});
-    if(ctx.correctionByBlock.has(unit.captureBlockName))ctx.correctionByBlock.set(unit.name,ctx.correctionByBlock.get(unit.captureBlockName)!);outputs={width:src.width,height:src.height,roiCount:rois.length,roiNames:rois.map(r=>r.name),domainArea:domainArea(domain,src.width,src.height),channels}}
+    ctx.frameByBlock.set(unit.name,{...src,width:dims.width,height:dims.height,domain,channels});
+    if(ctx.correctionByBlock.has(unit.captureBlockName))ctx.correctionByBlock.set(unit.name,ctx.correctionByBlock.get(unit.captureBlockName)!);outputs={width:dims.width,height:dims.height,roiCount:rois.length,roiNames:rois.map(r=>r.name),domainArea:domainArea(domain,dims.width,dims.height),channels}}
    else if(unit.kind==='position-correction'){outputs=await this.positionCorrection(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(outputs.positionCorrectionError&&unit.params?.allowFailure!==true)judgement='NG';if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='logic'){const targets=unit.targetBlockNames??[];if(!targets.length)throw new Error('AND/OR判定の対象ブロックが未設定です');let ok=0,ng=0;for(const name of targets){const out=ctx.outputs.get(name);if(!out)throw new Error(`対象ブロック「${name}」の判定がありません（先に実行してください）`);if(out.判定==='OK')ok++;else ng++}const op=String(unit.params?.operation??'and');let result=op==='or'?ok>0:op==='nand'?ng>0:op==='nor'?ok===0:op==='majority'?ok>ng:ng===0;if(unit.params?.invert===true)result=!result;outputs={okCount:ok,ngCount:ng,total:targets.length};judgement=result?'OK':'NG'}
    else if(unit.kind==='mask-op'){outputs=await this.runMaskOp(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}

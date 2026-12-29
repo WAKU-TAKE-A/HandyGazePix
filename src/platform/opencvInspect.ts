@@ -1,6 +1,6 @@
 import type { FlowUnit, FrameRef, Roi, Value } from '../core/types';
 import { geometryFromComponents, pointInRoi, roiBounds } from '../core/image';
-import { assertColorInput, channelsFromSteps } from '../core/domain';
+import { assertColorInput, channelsFromSteps, computeResizeSize, hasResizeStep } from '../core/domain';
 import { planMaskInput, type MaskInputPlan } from '../core/mlkitMask';
 import { polylineLengths, profileRoiError, summarizeProfile, type ProfilePoint } from '../core/profile';
 import { filterRegionRuns, labelRegionRuns, materializeComponents, regionFromMask, regionHoles, regionPerimeter, regionStats } from '../core/region';
@@ -263,6 +263,7 @@ const SUPPORTED_PREPROCESS = new Set([
   'max-filter',
   'grayscale',
   'channel-extract',
+  'resize',
 ]);
 
 // Mono conversion in OpenCV (VE choices). BGR channel indices: B=0, G=1, R=2.
@@ -326,9 +327,14 @@ function applySteps(
   steps: any[],
   channelsIn: 1 | 3,
   validMask: any | null,
-): { mat: any; channels: 1 | 3 } {
+  widthIn = 0,
+  heightIn = 0,
+): { mat: any; channels: 1 | 3; width: number; height: number; validMask: any | null } {
   let mat = matIn;
   let channels = channelsIn;
+  let curW = widthIn;
+  let curH = heightIn;
+  let curValidMask = validMask;
   // Outside the valid region (domain ∩ group ROI) is invalid/blank:
   // zero it before every step so neighbourhood steps (blur / median /
   // morphology / bilateral / edge / min-max filter / smoothed
@@ -338,9 +344,9 @@ function applySteps(
   // blanks the same way. Auto-threshold histograms additionally use
   // the valid mask directly (exact, see maskedHistogram).
   let invalidMask: any | null = null;
-  if (validMask) {
+  if (curValidMask) {
     invalidMask = cv.createObject('mat', 0, 0, CV_8UC1);
-    cv.invoke('bitwise_not', validMask, invalidMask);
+    cv.invoke('bitwise_not', curValidMask, invalidMask);
   }
   for (const step of steps ?? []) {
     if (step.enabled === false) continue;
@@ -422,8 +428,8 @@ function applySteps(
           auto = String(p.method ?? 'OTSU') === 'TRIANGLE' ? 16 : 8;
           fixedThresh = 0;
         }
-        if (auto && validMask) {
-          const hist = maskedHistogram(cv, gray, validMask);
+        if (auto && curValidMask) {
+          const hist = maskedHistogram(cv, gray, curValidMask);
           const t = auto === 16 ? triangleFromHist(hist) : otsuFromHist(hist);
           cv.invoke('threshold', gray, dst, t, Number(p.maxval ?? 255), base);
         } else {
@@ -560,6 +566,21 @@ function applySteps(
         catch { throw new Error(`チャンネル抽出（${ch}）にはカラー画像が必要です（グレースケール入力）`); }
         break;
       }
+      case 'resize': {
+        const { width: outW, height: outH } = computeResizeSize(curW, curH, p);
+        const interp = outW < curW || outH < curH ? 3 : 1; // INTER_AREA=3 (downscale), INTER_LINEAR=1 (upscale)
+        cv.invoke('resize', mat, dst, cv.createObject('size', outW, outH), 0, 0, interp);
+        if (curValidMask) {
+          const nextMask = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('resize', curValidMask, nextMask, cv.createObject('size', outW, outH), 0, 0, 0); // INTER_NEAREST=0
+          curValidMask = nextMask;
+          invalidMask = cv.createObject('mat', 0, 0, CV_8UC1);
+          cv.invoke('bitwise_not', curValidMask, invalidMask);
+        }
+        curW = outW;
+        curH = outH;
+        break;
+      }
       default:
         throw new Error(`未対応の前処理です: ${step.type}`);
     }
@@ -567,7 +588,7 @@ function applySteps(
     channels = channelsFromSteps([step as any], channels);
   }
 
-  return { mat, channels };
+  return { mat, channels, width: curW, height: curH, validMask: curValidMask };
 }
 
 
@@ -610,46 +631,45 @@ function applyGroups(
   width: number,
   height: number,
   initialChannels: 1 | 3 = 3,
-): { mat: any; domainMask: any | null; channels: 1 | 3 } {
+): { mat: any; domainMask: any | null; channels: 1 | 3; width: number; height: number } {
   let mat = matIn;
   let channels = initialChannels;
   let domainMask: any | null = null;
+  let curW = width;
+  let curH = height;
   for (const group of groups ?? []) {
     const steps = group.steps ?? [];
     if (!steps.some((st: any) => st.enabled !== false)) continue;
     if (!group.rois?.length) {
-      const applied = applySteps(cv, mat, steps, channels, domainMask);
+      const applied = applySteps(cv, mat, steps, channels, domainMask, curW, curH);
       mat = applied.mat;
       channels = applied.channels;
+      domainMask = applied.validMask;
+      curW = applied.width;
+      curH = applied.height;
       continue;
+    }
+    if (hasResizeStep(steps)) {
+      throw new Error('リサイズは前処理ROIを指定した状態では使えません（画像全体に適用してください）');
     }
     const rois = group.rois as Roi[];
     const groupStartChannels = channels;
-    // With several ROIs, a channel change in an early ROI converts the
-    // whole frame; later ROIs of the same group must still run their
-    // steps on the group's input image (their color is inside this
-    // group's domain), so keep a snapshot to crop from in that case.
-    // Overlapping ROIs otherwise keep the sequential semantics: a later
-    // ROI sees the earlier ROI's result.
     const snapshot = rois.length > 1 ? cv.invoke('clone', mat) : null;
     let unionMask: any | null = null;
     for (const roi of rois) {
-      const roiMaskFull = buildRoiMask(cv, width, height, roi);
+      const roiMaskFull = buildRoiMask(cv, curW, curH, roi);
       if (!unionMask) unionMask = roiMaskFull;
       else {
         const merged = cv.createObject('mat', 0, 0, CV_8UC1);
         cv.invoke('bitwise_or', unionMask, roiMaskFull, merged);
         unionMask = merged;
       }
-      const b = roiBounds({ width, height }, roi);
+      const b = roiBounds({ width: curW, height: curH }, roi);
       if (b.x1 <= b.x0 || b.y1 <= b.y0) continue;
       const cropW = b.x1 - b.x0;
       const cropH = b.y1 - b.y0;
       const fromSnapshot = snapshot !== null && channels !== groupStartChannels;
       const cropped = cropMat(cv, fromSnapshot ? snapshot : mat, b.x0, b.y0, cropW, cropH);
-      // Valid region for this ROI's steps: domain-so-far ∩ this ROI, in
-      // crop coordinates. A rect ROI fills its bounding crop, so its
-      // mask there is all-ones and needs no materialization.
       const roiMaskCrop = roi.shape === 'rect' && roi.maskMode === 'inside'
         ? null
         : buildMask(cv, cropW, cropH, roi, b.x0, b.y0);
@@ -659,12 +679,11 @@ function applyGroups(
         cv, cropped, steps,
         fromSnapshot ? groupStartChannels : channels,
         validMask,
+        cropW,
+        cropH,
       );
       if (processed.channels !== channels) {
         if (channels === 3 && processed.channels === 1) {
-          // Convert the whole frame to 1 channel (mean gray, the same
-          // conversion the steps use), then write the ROI result into
-          // it. Never the reverse: color does not come back.
           mat = meanGray(cv, mat);
           channels = 1;
         } else {
@@ -672,18 +691,13 @@ function applyGroups(
         }
       }
       const full = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('copyMakeBorder', processed.mat, full, b.y0, height - b.y1, b.x0, width - b.x1, 0, cv.createObject('scalar', 0, 0, 0));
-      // Write back only into ROI ∩ domain-before (domainMask still holds
-      // the pre-group domain here): pixels already invalid stay as they
-      // were, matching the simulation path. Their values are unspecified
-      // either way, but later neighbourhood steps must not read
-      // freshly processed values from outside the domain.
+      cv.invoke('copyMakeBorder', processed.mat, full, b.y0, curH - b.y1, b.x0, curW - b.x1, 0, cv.createObject('scalar', 0, 0, 0));
       const writeMask = andMask(cv, roiMaskFull, domainMask) as any;
       cv.invoke('copyTo', full, mat, writeMask);
     }
-    domainMask = normalizeMask(cv, andMask(cv, domainMask, unionMask), width, height);
+    domainMask = normalizeMask(cv, andMask(cv, domainMask, unionMask), curW, curH);
   }
-  return { mat, domainMask, channels };
+  return { mat, domainMask, channels, width: curW, height: curH };
 }
 
 const groupsOf = (unit: FlowUnit): any[] =>
@@ -716,10 +730,21 @@ export async function inspectWithOpenCV(
   let mat = cv.base64ToMat(base64); // BGR or grayscale, full resolution
   const decodeMs = Date.now() - decodeStarted;
   const matMeta = matMetaFromBase64(cv, mat, base64);
-  const actualW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
-  const actualH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
-  const effectiveFrame: FrameRef = actualW !== frame.width || actualH !== frame.height
-    ? { ...frame, width: actualW, height: actualH }
+  const rawW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
+  const rawH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
+  // Raw channel count from the Mat type already fetched above
+  // (CV type = depth + (channels-1) << 3). A grayscale file is 1-channel
+  // from the start; color steps on it are reasoned errors.
+  const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
+  // Preprocess first on the full frame, carrying the domain and any
+  // resized dimensions: a group without ROI is full-frame, with ROI it
+  // restricts the domain to the ROI union. Then crop to the inspection
+  // ROI in the resulting coordinate system.
+  const groups = groupsOf(unit);
+  const applied = applyGroups(cv, mat, groups, rawW, rawH, rawChannels);
+  mat = applied.mat;
+  const effectiveFrame: FrameRef = applied.width !== frame.width || applied.height !== frame.height
+    ? { ...frame, width: applied.width, height: applied.height }
     : frame;
   const b = roiBounds(effectiveFrame, roi);
   const width = b.x1 - b.x0;
@@ -727,16 +752,6 @@ export async function inspectWithOpenCV(
   if (width <= 0 || height <= 0) {
     throw new Error(`計測ROI「${roi?.name ?? ''}」が画像範囲外です（交差が空）`);
   }
-  // Raw channel count from the Mat type already fetched above
-  // (CV type = depth + (channels-1) << 3). A grayscale file is 1-channel
-  // from the start; color steps on it are reasoned errors.
-  const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
-  // Preprocess first on the full frame, carrying the domain: a group
-  // without ROI is full-frame, with ROI it restricts the domain to the
-  // ROI union. Then crop to the inspection ROI for measurement.
-  const groups = groupsOf(unit);
-  const applied = applyGroups(cv, mat, groups, effectiveFrame.width, effectiveFrame.height, rawChannels);
-  mat = applied.mat;
   let domainMask = applied.domainMask;
   if (frame.domain) {
     // The frame domain is the same restriction the groups derive (the
@@ -1259,31 +1274,29 @@ async function inspectAnalogMeter(
   const monoConversion = 'gray';
 
   const base64 = await frameBase64(frame.uri);
-  const applied = applyGroups(cv, cv.base64ToMat(base64), groupsOf(unit), frame.width, frame.height);
+  const srcMat = cv.base64ToMat(base64);
+  const matMeta = matMetaFromBase64(cv, srcMat, base64);
+  const rawW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
+  const rawH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
+  const applied = applyGroups(cv, srcMat, groupsOf(unit), rawW, rawH, matMeta?.channels ?? 3);
   const mat = applied.mat;
+  const outW = applied.width;
+  const outH = applied.height;
   let domainMask = applied.domainMask;
   if (frame.domain) {
     domainMask = normalizeMask(
       cv,
-      andMask(cv, domainMask, maskFromRegion(cv, frame.domain, frame.width, frame.height)),
-      frame.width,
-      frame.height,
+      andMask(cv, domainMask, maskFromRegion(cv, frame.domain, outW, outH)),
+      outW,
+      outH,
     );
   }
-  // Measurement mask = domain ∩ measurement ROI. The ROI also fixes
-  // the centre/radius defaults (circle/annulus), but the mask itself
-  // is what restricts reading: the angular profile below is a masked
-  // mean over mask pixels only, so a domain (or ROI) that cuts the
-  // annulus band computes from the valid part instead of erroring
-  // (the old "ROI must be inside the domain" rule is replaced).
-  // Without an ROI the mask is the domain alone; with neither, the
-  // whole band is read as before.
-  const roiMask = roi ? buildRoiMask(cv, frame.width, frame.height, roi) : null;
+  const roiMask = roi ? buildRoiMask(cv, outW, outH, roi) : null;
   const measureMask = normalizeMask(
     cv,
     andMask(cv, roiMask, domainMask),
-    frame.width,
-    frame.height,
+    outW,
+    outH,
   );
   if (measureMask && countMask(cv, measureMask) === 0) {
     throw new Error(`計測ROI「${roi?.name ?? ''}」とドメイン（前処理ROI）の交差が空です`);
@@ -1489,16 +1502,19 @@ export async function preprocessPreview(
   const flat = groups.flatMap((g: any) => g.steps);
   const base64 = await frameBase64(uri);
   const src = cv.base64ToMat(base64);
+  const matMeta = matMetaFromBase64(cv, src, base64);
   const frameSize = size?.width && size?.height
     ? size
-    : opts?.domain
-      ? { width: opts.domain.width, height: opts.domain.height }
-      : undefined;
+    : (matMeta?.cols ?? 0) > 0 && (matMeta?.rows ?? 0) > 0
+      ? { width: matMeta!.cols, height: matMeta!.rows }
+      : opts?.domain
+        ? { width: opts.domain.width, height: opts.domain.height }
+        : undefined;
   let mat: any;
   let domainMask: any | null = null;
   if (groups.some((g: any) => g.rois?.length)) {
     if (!frameSize) throw new Error('ROI付き前処理のプレビューには画像サイズが必要です');
-    const applied = applyGroups(cv, src, groups, frameSize.width, frameSize.height);
+    const applied = applyGroups(cv, src, groups, frameSize.width, frameSize.height, matMeta?.channels ?? 3);
     mat = applied.mat;
     domainMask = applied.domainMask;
   } else {
@@ -1508,7 +1524,9 @@ export async function preprocessPreview(
     const validMask = opts?.domain && frameSize
       ? normalizeMask(cv, maskFromRegion(cv, opts.domain, frameSize.width, frameSize.height), frameSize.width, frameSize.height)
       : null;
-    mat = applySteps(cv, src, flat, 3, validMask).mat;
+    const applied = applySteps(cv, src, flat, matMeta?.channels ?? 3, validMask, frameSize?.width ?? 0, frameSize?.height ?? 0);
+    mat = applied.mat;
+    domainMask = applied.validMask;
   }
   if (opts?.domain && frameSize) {
     domainMask = normalizeMask(
@@ -1591,15 +1609,17 @@ export async function prepareMaskedInput(
   // OpenCV inspection path). The mask itself comes from the plan
   // (ROI ∩ domain as a run-length region), so it is applied once, here.
   const groups = groupsOf(unit);
-  const applied = applyGroups(cv, src, groups, frame.width, frame.height, rawChannels);
+  const applied = applyGroups(cv, src, groups, actualW, actualH, rawChannels);
   let mat = applied.mat;
+  const outW = applied.width;
+  const outH = applied.height;
   const { x0, y0 } = plan.bounds;
-  const cropW = Math.min(plan.bounds.x1, actualW) - x0;
-  const cropH = Math.min(plan.bounds.y1, actualH) - y0;
+  const cropW = Math.min(plan.bounds.x1, outW) - x0;
+  const cropH = Math.min(plan.bounds.y1, outH) - y0;
   if (cropW <= 0 || cropH <= 0) {
     throw new Error(`計測ROI「${unit.rois?.[0]?.name ?? ''}」が画像範囲外です（交差が空）`);
   }
-  if (cropW < actualW || cropH < actualH) {
+  if (cropW < outW || cropH < outH) {
     mat = cropMat(cv, mat, x0, y0, cropW, cropH);
   }
   if (plan.restricted) {

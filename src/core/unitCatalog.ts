@@ -390,6 +390,7 @@ export const PREPROCESS_TYPES: { type: string; label: string; params: ParamDef[]
   { type: 'min-filter', label: '最小値フィルター（収縮）', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), int('iterations', 'iterations', { min: 1, max: 100, default: 1 })] },
   { type: 'max-filter', label: '最大値フィルター（膨張）', params: [int('ksize_x', 'ksize_x', { min: 1, max: 201, default: 3 }), int('ksize_y', 'ksize_y', { min: 1, max: 201, default: 3 }), int('iterations', 'iterations', { min: 1, max: 100, default: 1 })] },
   { type: 'bilateral', label: 'バイラテラル', params: [int('diameter', 'diameter', { min: 0, max: 50, default: 5 }), num('sigmaColor', 'sigmaColor', { min: 0, default: 15 }), num('sigmaSpace', 'sigmaSpace', { min: 0, default: 8 }), en('borderType', 'borderType', BORDER_TYPES, { default: 'BORDER_REFLECT' })] },
+  { type: 'resize', label: 'リサイズ', params: [en('mode', '指定方式', ['pixel', 'percent'], { default: 'percent', description: 'pixel=幅・高さ(px), percent=倍率(%)' }), int('width', '幅（px）', { min: 1, max: 16384 }), int('height', '高さ（px）', { min: 1, max: 16384 }), num('widthPercent', '幅（%）', { min: 1, max: 1000 }), num('heightPercent', '高さ（%）', { min: 1, max: 1000 })] },
 ];
 
 export function findUnitType(kind: string, inspectionType?: string): UnitTypeDef | null {
