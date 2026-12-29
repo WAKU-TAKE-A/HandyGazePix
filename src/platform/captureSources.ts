@@ -9,7 +9,8 @@ import md5 from 'md5';
 import { formatLocalIso } from '../core/debugLog';
 import { uid } from '../core/defaults';
 import { FolderCursor, type FolderEntry } from '../core/folder';
-import type { FrameRef, ImageSource } from '../core/types';
+import type { CaptureSettings, FrameRef, ImageSource } from '../core/types';
+import { axisParamUpdates, axisSnapshotParams } from '../core/captureSettings';
 import { loadCredential } from './credentials';
 import { logDebug } from './logger';
 import { loadConsumed, markConsumed, resetConsumed } from './storage';
@@ -39,10 +40,135 @@ export interface CaptureOptions {
    * unconsumed file without marking it consumed or moving it, and
    * network cameras are not contacted. */
   simulation?: boolean;
+  /** Capture-condition settings (CaptureUnit.settings). Applied per
+   * source kind; a kind that cannot honour them is an explicit error,
+   * never a silent ignore. */
+  settings?: CaptureSettings;
+  /** Capture-condition name, for logs only. */
+  captureConditionName?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 10000;
 const DEFAULT_EXTENSIONS = ['jpg', 'jpeg', 'png', 'bmp', 'gif', 'webp'];
+
+// ---- capture-condition settings ----
+
+/** Keys that only a phone/USB camera (CameraPanel) can honour. */
+const PHONE_SETTING_KEYS = [
+  'exposureBias', 'zoom', 'flash', 'torch', 'photoQualityBalance',
+  'aeLock', 'awbLock', 'iso', 'shutterSpeedUs',
+] as const;
+/** Keys an Axis camera can honour (aeLock / awbLock map to the
+ * Exposure / WhiteBalance hold modes via axisParamUpdates). */
+const AXIS_SETTING_KEYS = [
+  'aeLock', 'awbLock',
+  'axisExposureMode', 'axisWhiteBalanceMode', 'axisExposureValue',
+  'axisBrightness', 'axisContrast', 'axisColorLevel', 'axisSharpness',
+  'axisMaxGain', 'axisMaxExposureTimeUs', 'axisRedBalance',
+  'axisBlueBalance', 'axisResolution', 'axisCompression', 'axisCamera',
+] as const;
+
+function presentSettingKeys(settings?: CaptureSettings): string[] {
+  if (!settings) return [];
+  return Object.entries(settings as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k]) => k);
+}
+
+/** Reject settings this source kind cannot honour, with the reason.
+ * Settings are never silently dropped: a condition that locks
+ * exposure on one camera must not quietly become an unlocked shot
+ * just because the source was switched. */
+function assertSettingsSupported(source: CaptureSource, opts?: CaptureOptions): void {
+  const keys = presentSettingKeys(opts?.settings);
+  if (keys.length === 0) return;
+  const cond = opts?.captureConditionName ? `撮像条件「${opts.captureConditionName}」の` : '';
+  const list = keys.join(', ');
+  switch (source.kind) {
+    case 'axis-vapix': {
+      const phoneKeys = keys.filter(
+        (k) =>
+          (PHONE_SETTING_KEYS as readonly string[]).includes(k) &&
+          !(AXIS_SETTING_KEYS as readonly string[]).includes(k),
+      );
+      const unknownKeys = keys.filter(
+        (k) =>
+          !(AXIS_SETTING_KEYS as readonly string[]).includes(k) &&
+          !(PHONE_SETTING_KEYS as readonly string[]).includes(k),
+      );
+      if (phoneKeys.length > 0 || unknownKeys.length > 0) {
+        const manualKeys = phoneKeys.filter((k) => k === 'iso' || k === 'shutterSpeedUs');
+        const phoneOnlyKeys = phoneKeys.filter((k) => k !== 'iso' && k !== 'shutterSpeedUs');
+        const parts: string[] = [];
+        if (phoneOnlyKeys.length > 0) parts.push(`スマホカメラ用設定（${phoneOnlyKeys.join(', ')}）`);
+        if (manualKeys.length > 0) {
+          parts.push(`手動ISO／シャッター速度設定（${manualKeys.join(', ')}、Axisでも未対応）`);
+        }
+        if (unknownKeys.length > 0) parts.push(`未知の設定（${unknownKeys.join(', ')}）`);
+        throw new Error(
+          `${cond}${parts.join('と')}はAxisカメラ「${source.name}」では適用できません。Axis用の axis* 設定を使うか、この設定を外してください`,
+        );
+      }
+      return;
+    }
+    case 'onvif':
+      throw new Error(
+        `${cond}設定（${list}）はONVIFカメラ「${source.name}」では適用できません。現状はスナップショットURIの手入力のみで、Imaging serviceのエンドポイント／プロファイルトークン／WS-Security認証が未実装のため、露出・ホワイトバランス等の条件ロックができません。設定を外すか、Axis／スマホカメラを使ってください`,
+      );
+    case 'image-file':
+    case 'folder':
+      throw new Error(
+        `${cond}設定（${list}）は${source.kind === 'folder' ? 'フォルダ' : '画像ファイル'}「${source.name}」では適用できません。既に撮られた画像には露出・ホワイトバランス等のロックという概念がありません。設定を外してください`,
+      );
+    default:
+      // phone-front / phone-back / usb-uvc are rejected by the dispatch
+      // below (CameraPanel route); unknown kinds likewise.
+      return;
+  }
+}
+
+type ParamMap = Record<string, string>;
+
+/** Normalise a core/captureSettings helper result (record, entry list,
+ * Map, URLSearchParams, or query string) into a plain name->value map. */
+function toParamMap(raw: unknown, label: string): ParamMap {
+  const out: ParamMap = {};
+  const put = (k: unknown, v: unknown) => {
+    if (k === undefined || k === null || String(k) === '') return;
+    if (v === undefined || v === null) return;
+    out[String(k)] = String(v);
+  };
+  if (raw === undefined || raw === null || raw === '') return out;
+  if (typeof raw === 'string') {
+    new URLSearchParams(raw.replace(/^\?/, '')).forEach((v, k) => put(k, v));
+    return out;
+  }
+  if (raw instanceof URLSearchParams) {
+    raw.forEach((v, k) => put(k, v));
+    return out;
+  }
+  if (raw instanceof Map) {
+    raw.forEach((v, k) => put(k, v));
+    return out;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (Array.isArray(item)) put(item[0], item[1]);
+      else if (item && typeof item === 'object') {
+        const o = item as Record<string, unknown>;
+        put(o.name ?? o.key ?? o.param, o.value);
+      } else {
+        throw new Error(`${label}の形式が不正です: ${String(item)}`);
+      }
+    }
+    return out;
+  }
+  if (typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) put(k, v);
+    return out;
+  }
+  throw new Error(`${label}の形式が不正です: ${typeof raw}`);
+}
 
 function fs(): any {
   return require('expo-file-system/legacy');
@@ -268,38 +394,56 @@ function imageExtension(bytes: Uint8Array, contentType: string): string | null {
   return m ? m[1].toLowerCase().replace('jpeg', 'jpg') : null;
 }
 
-async function captureNetwork(source: CaptureSource, opts?: CaptureOptions): Promise<FrameRef> {
-  const url = snapshotUrl(source);
-  const timeoutMs = opts?.timeoutMs ?? source.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+/** Authenticated GET shared by the snapshot and Axis param.cgi calls:
+ * Basic is sent up front, Digest/Basic answer a 401 challenge. The
+ * credential is resolved once and reused across calls. */
+interface NetworkAuth {
+  fetch(url: string, accept: string): Promise<Response>;
+}
+
+function createNetworkAuth(source: CaptureSource, timeoutMs: number): NetworkAuth {
   const authMode = source.authMode ?? (source.credentialRef ? 'digest' : 'none');
-  const headers: Record<string, string> = { Accept: 'image/jpeg, image/*' };
-  let cred: Credential | null = null;
-  if (authMode === 'basic') {
-    cred = await resolveCredential(source);
-    headers.Authorization = basicHeader(cred);
-  }
-  let res = await fetchWithTimeout(url, headers, timeoutMs, source.name);
-  if (res.status === 401) {
-    if (authMode === 'none') {
-      throw new Error(`「${source.name}」が認証を要求しました（HTTP 401）。認証方式と認証情報を設定してください`);
-    }
-    const challenge = res.headers.get('www-authenticate') ?? '';
-    const { scheme, params } = parseAuthChallenge(challenge);
-    cred = cred ?? (await resolveCredential(source));
-    const u = new URL(url);
-    const requestUri = `${u.pathname}${u.search}`;
-    if (scheme === 'digest') headers.Authorization = digestHeader(cred, params, 'GET', requestUri);
-    else if (scheme === 'basic') headers.Authorization = basicHeader(cred);
-    else {
-      throw new Error(
-        `「${source.name}」の認証方式に対応していません: ${scheme || challenge || '(WWW-Authenticateなし)'}（Basic/Digestのみ対応）`,
-      );
-    }
-    res = await fetchWithTimeout(url, headers, timeoutMs, source.name);
-    if (res.status === 401) {
-      throw new Error(`「${source.name}」の認証に失敗しました（HTTP 401）。ユーザー名とパスワードを確認してください`);
-    }
-  }
+  let credPromise: Promise<Credential> | null = null;
+  const credential = () => (credPromise ??= resolveCredential(source));
+  return {
+    async fetch(url: string, accept: string): Promise<Response> {
+      const headers: Record<string, string> = { Accept: accept };
+      if (authMode === 'basic') headers.Authorization = basicHeader(await credential());
+      let res = await fetchWithTimeout(url, headers, timeoutMs, source.name);
+      if (res.status !== 401) return res;
+      if (authMode === 'none') {
+        throw new Error(`「${source.name}」が認証を要求しました（HTTP 401）。認証方式と認証情報を設定してください`);
+      }
+      const challenge = res.headers.get('www-authenticate') ?? '';
+      const { scheme, params } = parseAuthChallenge(challenge);
+      const cred = await credential();
+      const u = new URL(url);
+      const requestUri = `${u.pathname}${u.search}`;
+      if (scheme === 'digest') headers.Authorization = digestHeader(cred, params, 'GET', requestUri);
+      else if (scheme === 'basic') headers.Authorization = basicHeader(cred);
+      else {
+        throw new Error(
+          `「${source.name}」の認証方式に対応していません: ${scheme || challenge || '(WWW-Authenticateなし)'}（Basic/Digestのみ対応）`,
+        );
+      }
+      res = await fetchWithTimeout(url, headers, timeoutMs, source.name);
+      if (res.status === 401) {
+        throw new Error(`「${source.name}」の認証に失敗しました（HTTP 401）。ユーザー名とパスワードを確認してください`);
+      }
+      return res;
+    },
+  };
+}
+
+/** Download one snapshot image to a cache file. Dimension reading and
+ * orientation normalisation happen after any Axis parameter restore,
+ * so the device-wide settings are held for the shortest time. */
+async function downloadSnapshot(
+  source: CaptureSource,
+  url: string,
+  auth: NetworkAuth,
+): Promise<{ dest: string; bytes: number }> {
+  const res = await auth.fetch(url, 'image/jpeg, image/*');
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     const snippet = body.replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -319,15 +463,201 @@ async function captureNetwork(source: CaptureSource, opts?: CaptureOptions): Pro
   await fs().makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
   const dest = `${dir}${uid('frame')}.${ext}`;
   await fs().writeAsStringAsync(dest, bytesToBase64(bytes), { encoding: fs().EncodingType.Base64 });
-  const { width, height } = await imageSize(dest);
+  return { dest, bytes: bytes.length };
+}
+
+// ---- Axis param.cgi (device-wide settings, applied then restored) ----
+
+function axisParamUrl(snapshot: string): string {
+  let origin: string;
+  try {
+    origin = new URL(snapshot).origin;
+  } catch {
+    throw new Error(`AxisスナップショットURLが不正なためparam.cgiのURLを組み立てられません: ${snapshot}`);
+  }
+  return `${origin}/axis-cgi/param.cgi`;
+}
+
+/** param.cgi answers HTTP 200 with an "Error ..." body on failure, so
+ * the body is always checked; an error is never silently continued. */
+async function axisParamCall(
+  auth: NetworkAuth,
+  url: string,
+  label: string,
+): Promise<string> {
+  const res = await auth.fetch(url, 'text/plain, */*');
+  const body = await res.text().catch(() => '');
+  const snippet = body.replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!res.ok) {
+    throw new Error(`Axis ${label}に失敗しました（HTTP ${res.status}）: ${url}${snippet ? ` - ${snippet}` : ''}`);
+  }
+  if (/\bError\b/.test(body)) {
+    throw new Error(`Axis ${label}がエラーを返しました: ${snippet || body.trim().slice(0, 300)}`);
+  }
+  return body;
+}
+
+function parseAxisParamList(body: string): ParamMap {
+  const out: ParamMap = {};
+  for (const line of body.split(/\r?\n/)) {
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim().replace(/^#\s*/, '').replace(/^root\./, '');
+    if (key) out[key] = line.slice(eq + 1).trim();
+  }
+  return out;
+}
+
+/** Current values for every parameter we are about to change. If any
+ * cannot be read back, we refuse to update: without the original we
+ * could not restore the device afterwards. */
+async function axisParamCurrentValues(
+  auth: NetworkAuth,
+  paramUrl: string,
+  names: string[],
+): Promise<ParamMap> {
+  // list groups are named without the root. prefix that update uses.
+  const group = names.map((n) => encodeURIComponent(n.replace(/^root\./, ''))).join(',');
+  const body = await axisParamCall(auth, `${paramUrl}?action=list&group=${group}`, 'param.cgi list（現在値取得）');
+  const listed = parseAxisParamList(body);
+  const originals: ParamMap = {};
+  const missing: string[] = [];
+  for (const name of names) {
+    const norm = name.replace(/^root\./, '');
+    const hit =
+      listed[norm] ??
+      Object.entries(listed).find(([k]) => k.endsWith(`.${norm}`) || norm.endsWith(`.${k}`))?.[1];
+    if (hit === undefined) missing.push(name);
+    else originals[name] = hit;
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Axisパラメータの現在値を取得できませんでした（${missing.join(', ')}）。復元できないため設定変更を行いません。パラメータ名がこの機種・ファームウェアで有効か確認してください。応答: ${body.replace(/\s+/g, ' ').trim().slice(0, 300)}`,
+    );
+  }
+  return originals;
+}
+
+async function axisParamUpdate(
+  auth: NetworkAuth,
+  paramUrl: string,
+  values: ParamMap,
+  label: string,
+): Promise<void> {
+  const query = Object.entries(values)
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  await axisParamCall(auth, `${paramUrl}?action=update&${query}`, label);
+}
+
+async function captureNetwork(source: CaptureSource, opts?: CaptureOptions): Promise<FrameRef> {
+  assertSettingsSupported(source, opts);
+  const timeoutMs = opts?.timeoutMs ?? source.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const auth = createNetworkAuth(source, timeoutMs);
+  const settings = opts?.settings;
+  const settingKeys = presentSettingKeys(settings);
+
+  let url = snapshotUrl(source);
+  let snapshotParams: ParamMap = {};
+  let paramUpdates: ParamMap = {};
+  if (source.kind === 'axis-vapix' && settingKeys.length > 0 && settings) {
+    snapshotParams = toParamMap(axisSnapshotParams(settings), 'axisSnapshotParams');
+    paramUpdates = toParamMap(axisParamUpdates(settings), 'axisParamUpdates');
+    if (Object.keys(snapshotParams).length === 0 && Object.keys(paramUpdates).length === 0) {
+      throw new Error(
+        `撮像条件の設定（${settingKeys.join(', ')}）がAxisのスナップショットパラメータにもparam.cgi更新にも変換されませんでした。黙って無視せず撮像を中止します`,
+      );
+    }
+    if (Object.keys(snapshotParams).length > 0) {
+      const u = new URL(url);
+      for (const [k, v] of Object.entries(snapshotParams)) u.searchParams.set(k, v);
+      url = u.toString();
+    }
+  }
+
+  let downloaded: { dest: string; bytes: number };
+  if (Object.keys(paramUpdates).length === 0) {
+    downloaded = await downloadSnapshot(source, url, auth);
+    if (settingKeys.length > 0) {
+      logDebug('info', 'capture', 'settings_applied', {
+        source: source.name,
+        kind: source.kind,
+        captureConditionName: opts?.captureConditionName,
+        settings,
+        snapshotParams,
+        paramUpdates,
+      });
+    }
+  } else {
+    // param.cgi settings are device-wide: they affect every client and
+    // stream of this camera, not just this snapshot. So read the
+    // current values first, update, shoot immediately, then restore
+    // the originals -- also when the update or the shot fails.
+    // "hold" exposure / white-balance modes freeze the exposure / WB
+    // the camera has at the moment of the update, which is why the
+    // snapshot is taken right after updating, with no settling wait:
+    // waiting would not change a held value, and the auto modes
+    // converge on their own before the next condition is applied.
+    const paramUrl = axisParamUrl(url);
+    const names = Object.keys(paramUpdates);
+    const originals = await axisParamCurrentValues(auth, paramUrl, names);
+    let primaryError: unknown = null;
+    let result: { dest: string; bytes: number } | null = null;
+    try {
+      await axisParamUpdate(auth, paramUrl, paramUpdates, 'param.cgi update（撮像条件の適用）');
+      result = await downloadSnapshot(source, url, auth);
+    } catch (e) {
+      primaryError = e;
+    }
+    // Restore in all cases (finally-equivalent, with the restore
+    // outcome folded into the error instead of swallowed).
+    try {
+      await axisParamUpdate(auth, paramUrl, originals, 'param.cgi update（元の設定への復元）');
+      logDebug('info', 'capture', 'settings_applied', {
+        source: source.name,
+        kind: source.kind,
+        captureConditionName: opts?.captureConditionName,
+        settings,
+        snapshotParams,
+        paramUpdates,
+        restoredParams: originals,
+        restored: true,
+        captureError: primaryError
+          ? String((primaryError as Error)?.message ?? primaryError)
+          : undefined,
+      });
+    } catch (restoreError) {
+      const restoreMsg = String((restoreError as Error)?.message ?? restoreError);
+      logDebug('warn', 'capture', 'settings_restore_failed', {
+        source: source.name,
+        captureConditionName: opts?.captureConditionName,
+        params: names,
+        originals,
+        error: restoreError,
+      });
+      if (primaryError) {
+        throw new Error(
+          `${String((primaryError as Error)?.message ?? primaryError)}／さらにAxis設定の復元にも失敗しました: ${restoreMsg}。カメラ全体の設定（${names.join(', ')}）が変更されたままの可能性があります。カメラの設定を確認してください`,
+        );
+      }
+      throw new Error(
+        `Axis画像は取得できましたが、カメラ設定の復元に失敗しました: ${restoreMsg}。カメラ全体の設定（${names.join(', ')}）が変更されたままの可能性があります。カメラの設定を確認してください`,
+      );
+    }
+    if (primaryError) throw primaryError;
+    downloaded = result as { dest: string; bytes: number };
+  }
+
+  const { width, height } = await imageSize(downloaded.dest);
   logDebug('info', 'capture', 'network_capture_ok', {
     source: source.name,
     kind: source.kind,
+    captureConditionName: opts?.captureConditionName,
     width,
     height,
-    bytes: bytes.length,
+    bytes: downloaded.bytes,
   });
-  return await frame(source, dest, width, height);
+  return await frame(source, downloaded.dest, width, height);
 }
 
 // ---- image file / folder ----
@@ -510,6 +840,9 @@ export async function captureFromSource(
   opts?: CaptureOptions,
 ): Promise<FrameRef> {
   try {
+    // ONVIF / file / folder settings and phone-only keys on Axis are
+    // rejected here, before any device or file is touched.
+    assertSettingsSupported(source, opts);
     switch (source.kind) {
       case 'axis-vapix':
       case 'onvif':
@@ -523,7 +856,7 @@ export async function captureFromSource(
       case 'phone-back':
       case 'usb-uvc':
         throw new Error(
-          `「${source.name}」（${source.kind}）はカメラパネル経由で撮像してください。captureFromSourceでは扱いません`,
+          `「${source.name}」（${source.kind}）はカメラパネル経由で撮像してください。captureFromSourceでは扱いません${presentSettingKeys(opts?.settings).length > 0 ? '（撮像条件の設定もカメラパネル側で適用します）' : ''}`,
         );
       default:
         throw new Error(`未対応の画像ソース種別です: ${String((source as ImageSource).kind)}`);
@@ -532,6 +865,8 @@ export async function captureFromSource(
     logDebug('warn', 'capture', 'capture_failed', {
       source: source.name,
       kind: source.kind,
+      captureConditionName: opts?.captureConditionName,
+      settings: opts?.settings,
       error: e,
     });
     throw e;

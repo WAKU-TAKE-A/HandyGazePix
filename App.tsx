@@ -13,7 +13,7 @@ import { planRunPreview, resolveByNameOrId, resolveCaptureUnit, resolveImageSour
 import { resolveOnnxInputSize } from './src/core/onnx';
 import { invalidateOnnxSessions, probeOnnxInput } from './src/platform/onnxInspect';
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
-import { AUTH_MODE_LABELS, FOCUS_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, focusModeLabel, sourceKindLabel, unitKindLabel } from './src/core/labels';
+import { AUTH_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, sourceKindLabel, unitKindLabel } from './src/core/labels';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -29,8 +29,10 @@ import { RoiEditor } from './src/ui/RoiEditor';
 import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
 import { TabIcon } from './src/ui/TabIcon';
 import { SelectionPicker, type SelectionItem } from './src/ui/SelectionPicker';
+import { CaptureConditionEditor } from './src/ui/CaptureConditionEditor';
+import { pruneCaptureSettings } from './src/core/captureSettings';
 import { ResultView } from './src/ui/ResultView';
-import type { FlowUnit, FrameRef, Job, ModelDef, ModelKind, Roi, RunResult, SourceKind, SystemDef } from './src/core/types';
+import type { CaptureSettings, FlowUnit, FrameRef, Job, ModelDef, ModelKind, Roi, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
 import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, copyToModelStorage, modelStorageUri, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
@@ -84,7 +86,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.18';
+const JS_BUILD='2026-12-23.20';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -137,6 +139,15 @@ function AppInner(){
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
   const [jobPicker,setJobPicker]=useState(false);
+  // Capture-condition card: which condition's image-source picker is open.
+  const [capSourcePickerId,setCapSourcePickerId]=useState<string|null>(null);
+  // Camera settings currently applied to CameraPanel. null = follow the
+  // run preview plan (first camera condition for the shown position);
+  // an object = the condition being captured right now (its settings,
+  // possibly undefined for master registration, which has no condition).
+  // capture() switches this per capture block, so a job whose blocks use
+  // conditions with different settings shoots each with its own.
+  const [cameraSettingsOverride,setCameraSettingsOverride]=useState<{settings:CaptureSettings|undefined}|null>(null);
   const [unitMenu,setUnitMenu]=useState<number|null>(null);
   const [running,setRunning]=useState(false);
   const [lastRun,setLastRun]=useState<RunResult|null>(null);
@@ -167,6 +178,14 @@ function AppInner(){
   const [lastFrameSize,setLastFrameSize]=useState({width:320,height:240});
   const [lastFrameOrientation,setLastFrameOrientation]=useState(0);
   const activeLogSessionRef=useRef<RunLogSession|null>(null);
+  // Log-session creation runs in parallel with the first capture
+  // (2026-12-28); unit logs await this promise instead of the
+  // shutter waiting for the session.
+  const activeLogSessionPromiseRef=useRef<Promise<RunLogSession|null>|null>(null);
+  // Persistent variables cached in memory (loaded at startup,
+  // refreshed after each run) so pressing run never waits on SQLite
+  // before the shutter. null = not loaded yet.
+  const persistentCacheRef=useRef<Record<string,unknown>|null>(null);
   const stateRef=useRef({system,jobs,jobId});
   stateRef.current={system,jobs,jobId};
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
@@ -176,6 +195,39 @@ function AppInner(){
   // repeat / job-call included) resolves to phone/USB camera. A file /
   // folder / network job must not mount CameraPanel (2026-12-26).
   const runPreview=useMemo(()=>planRunPreview(job,system,jobs),[job,system,jobs]);
+  // Preview prefocus: when this job's camera capture for the shown
+  // position uses center AF, CameraPanel keeps the center metering
+  // point focused during preview so the press shoots immediately
+  // instead of waiting for AF (2026-12-28).
+  const prefocusCenter=runPreview.entries.some(e=>e.needsCamera&&e.captureUnit?.focusMode==='center'&&((cameraPosition==='back'&&e.source?.kind==='phone-back')||(cameraPosition==='front'&&e.source?.kind==='phone-front')||(cameraPosition==='external'&&e.source?.kind==='usb-uvc')));
+  // Preview settings: the first camera condition for the shown position
+  // (falling back to the first camera condition), unless a capture has
+  // switched the override to its own condition's settings.
+  const previewCameraSettings=(runPreview.entries.find(e=>e.needsCamera&&((cameraPosition==='back'&&e.source?.kind==='phone-back')||(cameraPosition==='front'&&e.source?.kind==='phone-front')||(cameraPosition==='external'&&e.source?.kind==='usb-uvc')))??runPreview.entries.find(e=>e.needsCamera))?.captureUnit?.settings;
+  const effectiveCameraSettings=cameraSettingsOverride?cameraSettingsOverride.settings:previewCameraSettings;
+  const effectiveCameraSettingsRef=useRef<CaptureSettings|undefined>(undefined);
+  effectiveCameraSettingsRef.current=effectiveCameraSettings;
+  // Apply one condition's settings to CameraPanel before shooting.
+  // When they already match what the panel has (the common single-
+  // condition job, where the preview already carries them) this is a
+  // no-op and the press-to-shutter path stays instant; when they differ
+  // (another condition in the same job, template / master capture),
+  // wait two frames so the new props reach the native camera before
+  // focus / takePhoto. Native-side application latency beyond the prop
+  // dispatch is not observable from here (device-unverified).
+  const applyCameraSettings=async(settings:CaptureSettings|undefined)=>{
+    if(JSON.stringify(settings??null)===JSON.stringify(effectiveCameraSettingsRef.current??null))return;
+    setCameraSettingsOverride({settings});
+    effectiveCameraSettingsRef.current=settings;
+    await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+  };
+  // Editing capture conditions (sources tab) drops any capture-time
+  // override so the preview follows the edited definitions again; a run
+  // never edits definitions, so this cannot clear an in-flight switch.
+  useEffect(()=>{setCameraSettingsOverride(null)},[system.captureUnits]);
+  // Master / template flows set the override for their own capture;
+  // when both flows are closed the run preview takes over again.
+  useEffect(()=>{if(!masterFlow&&!templateFlow)setCameraSettingsOverride(null)},[masterFlow,templateFlow]);
   const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
   const editRoi=(name:string)=>{setTab('roi');const id=system.rois.find(r=>r.name===name)?.id;if(id){setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id))}};
   const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id){setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id))}};
@@ -271,11 +323,13 @@ function AppInner(){
     const source=resolvedSource.value;
     if(source.kind==='phone-back'||source.kind==='phone-front'||source.kind==='usb-uvc'){
       setCameraPosition(source.kind==='phone-front'?'front':source.kind==='usb-uvc'?'external':'back');
+      // Preview and shutter both use this condition's settings.
+      setCameraSettingsOverride({settings:cap.settings});
       setTemplateFlow({modelId,step:'capture',captureConditionName:conditionName});
       return;
     }
     try{
-      const frame=await captureFromSource(source);
+      const frame=await captureFromSource(source,{settings:cap.settings,captureConditionName:cap.name});
       if(!frame.uri)throw new Error('撮像結果に画像がありません');
       if(!(frame.width>0)||!(frame.height>0))throw new Error(`撮像結果の画像サイズが不正です（${frame.width}×${frame.height}）`);
       openTemplateRange(modelId,{uri:frame.uri,width:frame.width,height:frame.height,origin:'capture',sourceName:source.name,captureConditionName:conditionName});
@@ -289,7 +343,8 @@ function AppInner(){
     try{
       if(cap?.focusMode==='manual-distance')throw new Error('手動距離フォーカスは未対応です。撮像条件のフォーカスをタップAF／中央AF／常時AFにしてください');
       if(!hasPermission)await cameraRef.current?.requestPermission();
-      if(cap?.focusMode==='center')await cameraRef.current?.focusCenter();
+      await applyCameraSettings(cap?.settings);
+      if(cap?.focusMode==='center')await cameraRef.current?.focusCenterForCapture();
       const photo=await cameraRef.current?.takePhoto();
       if(!photo)throw new Error('撮像できませんでした。カメラが表示されているか確認してください');
       if(!(photo.width>0)||!(photo.height>0))throw new Error(`撮像結果の画像サイズが不正です（${photo.width}×${photo.height}）`);
@@ -381,7 +436,7 @@ function AppInner(){
     // take_photo, or source_capture for file/network sources).
     const timer=new StageTimer();
     if(source.kind==='axis-vapix'||source.kind==='onvif'||source.kind==='image-file'||source.kind==='folder'){
-      const frame=await captureFromSource(source,{simulation:options?.simulation});
+      const frame=await captureFromSource(source,{simulation:options?.simulation,settings:cap.settings,captureConditionName:cap.name});
       timer.mark('source_capture');
       logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,...timer.summary()});
       if(frame.uri){setLastFrameUri(frame.uri);setLastFrameSize({width:frame.width,height:frame.height})}
@@ -409,7 +464,12 @@ function AppInner(){
         timer.mark('camera_ready');
         if(!ready)logDebug('warn','camera','camera_ready_timeout',{source:source.name,kind:source.kind,positionSwitched});
       }
-      if(cap.focusMode==='center')await cameraRef.current?.focusCenter();
+      // This block's condition settings, even when an earlier block in
+      // the same job shot with different ones (no-op when unchanged).
+      await applyCameraSettings(cap.settings);
+      timer.mark('settings');
+      let focusResult:{source:string;waitedMs:number;prefocusAgeMs:number|null}|undefined;
+      if(cap.focusMode==='center')focusResult=await cameraRef.current?.focusCenterForCapture();
       timer.mark('focus');
       // tap: focus point is set by tapping the preview (CameraPanel).
       // continuous: no one-shot focus call; the device keeps autofocusing.
@@ -431,7 +491,7 @@ function AppInner(){
         const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,`${source.name}（${source.kind}）`);
         timer.mark('normalize');
         if(norm.orientationBaked&&displayRotation!==null&&norm.rotationDeg!==undefined&&norm.rotationDeg!==displayRotation)logDebug('warn','camera','orientation_exif_mismatch',{source:source.name,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,exifRotationDeg:norm.rotationDeg});
-        logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
+        logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,focusSource:focusResult?.source??null,prefocusAgeMs:focusResult?.prefocusAgeMs??null,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
         const orientation=frameOrientation(norm.orientationBaked,displayRotation,`${source.name}（${source.kind}）`);if(!norm.orientationBaked)logDebug('warn','camera','orientation_fallback_old_apk',{source:source.name,displayRotation});setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(orientation);
         return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation,mirrored:photo.isMirrored??pos==='front'};
       }
@@ -450,15 +510,18 @@ function AppInner(){
     loadRegion:loadRegionFile,
     loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
-    onUnitLog:async(info)=>{if(activeLogSessionRef.current)await saveUnitLog(activeLogSessionRef.current,info)},
+    onUnitLog:async(info)=>{const session=activeLogSessionRef.current??await activeLogSessionPromiseRef.current;if(session)await saveUnitLog(session,info)},
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize,lastFrameOrientation]);
 
   // Persistent variables (persist:true): start from the saved value,
   // write back after a real run. Simulation expands the saved value
   // but never writes back.
-  const persistentValues=async(sys:SystemDef,j:Job)=>{const saved=await loadPersistentVariables();const out:Record<string,any>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in saved)out[`${v.scope}.${v.name}`]=saved[`${v.scope}.${v.name}`];return out};
-  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];await savePersistentVariables(out)};
+  const persistentFromSaved=(sys:SystemDef,j:Job,saved:Record<string,unknown>)=>{const out:Record<string,any>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in saved)out[`${v.scope}.${v.name}`]=saved[`${v.scope}.${v.name}`];return out};
+  const persistentValues=async(sys:SystemDef,j:Job)=>{if(!persistentCacheRef.current)persistentCacheRef.current=await loadPersistentVariables();return persistentFromSaved(sys,j,persistentCacheRef.current)};
+  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];persistentCacheRef.current={...(persistentCacheRef.current??{}),...out};await savePersistentVariables(out)};
+  // Load persistent variables once at startup, off the shutter path.
+  useEffect(()=>{loadPersistentVariables().then(v=>{persistentCacheRef.current=v}).catch(()=>{})},[]);
   const hasSaveLogUnit=(units:FlowUnit[]):boolean=>units.some(u=>u.saveLog||hasSaveLogUnit(u.body??[])||(u.cases??[]).some(c=>hasSaveLogUnit(c.units)));
 
   const run=async(simulation=false,count=1)=>{
@@ -470,19 +533,24 @@ function AppInner(){
       setStatus('実行中');
       const needLog=hasSaveLogUnit(job.units)||job.imageSave!=='none';
       for(let i=0;i<count;i++){
-        // Preparation before the first capture (log session + persistent
-        // variables) runs in parallel; it used to serialize in front of
-        // the shutter. run_timing shows press-to-engine-start cost.
-        const prepTimer=new StageTimer();
-        const [session,initialVariables]=await Promise.all([
-          needLog?createRunLogSession(job.name,system.runLog,job.imageSave):Promise.resolve(null),
-          persistentValues(system,job),
-        ]);
-        prepTimer.mark('prepare');
-        logDebug('info','job','run_timing',{job:job.name,iteration:i,...prepTimer.summary()});
-        activeLogSessionRef.current=session;
+        // Press -> capture first (2026-12-28): nothing serializes in
+        // front of the shutter. Persistent variables come from the
+        // in-memory cache (loaded at startup); the log session is
+        // created in parallel with the first capture and unit logs
+        // await it. run_timing records press-to-engine-start, and
+        // run_prep_done when the parallel preparation finished.
+        const pressTimer=new StageTimer();
+        const initialVariables=persistentCacheRef.current
+          ? persistentFromSaved(system,job,persistentCacheRef.current)
+          : await persistentValues(system,job);
+        const sessionPromise=needLog?createRunLogSession(job.name,system.runLog,job.imageSave):Promise.resolve(null);
+        activeLogSessionPromiseRef.current=sessionPromise;
+        void sessionPromise.then(session=>{activeLogSessionRef.current=session;logDebug('info','job','run_prep_done',{job:job.name,iteration:i,ms:pressTimer.elapsedMs()})}).catch(e=>logDebug('warn','job','run_prep_failed',{error:e}));
+        pressTimer.mark('press_to_engine');
+        logDebug('info','job','run_timing',{job:job.name,iteration:i,...pressTimer.summary()});
         try{
           const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables});
+          const session=await sessionPromise.catch(()=>null);
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
           setLastRun(r);completed=true;
@@ -492,6 +560,7 @@ function AppInner(){
           if(r.judgement==='BUSY')break;
         }finally{
           activeLogSessionRef.current=null;
+          activeLogSessionPromiseRef.current=null;
         }
       }
     }
@@ -714,6 +783,10 @@ function AppInner(){
   };
   const addMasterFromCapture=async()=>{ setMasterFlow({step:'source'}); };
   const masterCapture=async()=>{
+    // Master registration picks a source, not a capture condition, so
+    // there are no condition settings to apply; clear any settings a
+    // previous job/template capture left on the panel.
+    await applyCameraSettings(undefined);
     const photo=await cameraRef.current?.takePhoto();
     if(!photo){Alert.alert('マスター画像','撮像できませんでした');return}
     // Normalization happens in addMaster; orientation logged here.
@@ -900,10 +973,7 @@ function AppInner(){
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>{header(cap.id,cap.name)}{openIds.has(cap.id)&&<>
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;const r=renameCaptureUnit(system,jobs,cap.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
-          <Text>撮像ソース</Text>
-          {(()=>{const resolved=resolveImageSource(system.sources,cap);return <>{!resolved.ok&&<Text style={{color:'red'}}>{resolved.reason}</Text>}<View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{system.sources.map(src=><Pressable key={src.id} style={[styles.chip,resolved.ok&&resolved.value.id===src.id&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,sourceId:src.id,sourceName:src.name}:c)})}><Text>{src.name}</Text></Pressable>)}</View></>})()}
-          <Text>フォーカス: {focusModeLabel(cap.focusMode)}</Text>
-          <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{(['tap','center','continuous','manual-distance'] as const).map(mode=><Pressable key={mode} style={[styles.chip,cap.focusMode===mode&&styles.chipActive]} onPress={()=>setSystem({...system,captureUnits:system.captureUnits.map(c=>c.id===cap.id?{...c,focusMode:mode}:c)})}><Text>{FOCUS_MODE_LABELS[mode]}</Text></Pressable>)}</View>
+          {(()=>{const resolved=resolveImageSource(system.sources,cap);return <CaptureConditionEditor cap={cap} source={resolved.ok?resolved.value:undefined} sourceError={resolved.ok?undefined:resolved.reason} onPickSource={()=>setCapSourcePickerId(cap.id)} onChange={patch=>setSystem(prev=>({...prev,captureUnits:prev.captureUnits.map(c=>c.id===cap.id?{...c,...patch}:c)}))}/>})()}
           <Button title="削除" onPress={()=>deleteDefinition('captureCondition',cap.id)}/></>}
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
@@ -1019,7 +1089,7 @@ function AppInner(){
             the result view (collapsed, session active) so returning
             to capture does not pay camera session restart on the next
             shutter press (2026-12-25). */}
-        {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>}
+        {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} settings={effectiveCameraSettings} prefocusCenter={prefocusCenter&&!(showResult&&lastRun&&lastRun.jobId===job.id&&!running)} onPermissionChange={setHasPermission}/></View>}
         {showResult&&lastRun&&lastRun.jobId===job.id&&!running
           ? <ResultView run={lastRun} maxHeight={resultMaxHeight} onRecapture={()=>setShowResult(false)}/>
           : <>
@@ -1097,12 +1167,13 @@ function AppInner(){
         <Text>preview APK＋OTA運用。JS/TS変更はOTA、ネイティブ変更時はAPK再ビルド。</Text>
       </>}
     </ScrollView>
-    <SelectionPicker visible={masterFlow?.step==='source'} title="画像ソースを選択" items={system.sources.map(src=>({label:`${src.name}（${sourceKindLabel(src.kind)}）`,value:src.id,deletable:!isReferenced(references,'source',src.id)&&!isReferenced(references,'source',src.name)}))} deleteNoun="画像ソース" onDelete={id=>deleteDefinition('source',id)} onPick={async(id)=>{const src=system.sources.find(x=>x.id===id);if(!src)return;if(src.kind!=='phone-front'&&src.kind!=='phone-back'){try{const frame=await captureFromSource(src);if(frame.uri)await addMaster(frame.uri,frame.width,frame.height,'capture',src.name);setMasterFlow(null)}catch(e){Alert.alert('マスター画像',String(e))}return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setMasterFlow({step:'capture',sourceId:src.id})}} onCancel={()=>setMasterFlow(null)}/>
+    <SelectionPicker visible={capSourcePickerId!==null} title="画像ソースを選択" items={system.sources.map(src=>({label:`${src.name}（${sourceKindLabel(src.kind)}）`,value:src.id,deletable:!isReferenced(references,'source',src.id)&&!isReferenced(references,'source',src.name)}))} selectedValue={(()=>{const cap=system.captureUnits.find(c=>c.id===capSourcePickerId);const resolved=cap?resolveImageSource(system.sources,cap):undefined;return resolved?.ok?resolved.value.id:undefined})()} deleteNoun="画像ソース" onDelete={id=>deleteDefinition('source',id)} onPick={id=>{const src=system.sources.find(x=>x.id===id);const capId=capSourcePickerId;setCapSourcePickerId(null);if(!src||!capId)return;setSystem(prev=>({...prev,captureUnits:prev.captureUnits.map(c=>c.id===capId?{...c,sourceId:src.id,sourceName:src.name,settings:pruneCaptureSettings(src.kind,c.settings)}:c)}))}} onCancel={()=>setCapSourcePickerId(null)}/>
+    <SelectionPicker visible={masterFlow?.step==='source'} title="画像ソースを選択" items={system.sources.map(src=>({label:`${src.name}（${sourceKindLabel(src.kind)}）`,value:src.id,deletable:!isReferenced(references,'source',src.id)&&!isReferenced(references,'source',src.name)}))} deleteNoun="画像ソース" onDelete={id=>deleteDefinition('source',id)} onPick={async(id)=>{const src=system.sources.find(x=>x.id===id);if(!src)return;if(src.kind!=='phone-front'&&src.kind!=='phone-back'){try{const frame=await captureFromSource(src);if(frame.uri)await addMaster(frame.uri,frame.width,frame.height,'capture',src.name);setMasterFlow(null)}catch(e){Alert.alert('マスター画像',String(e))}return}if(src.kind==='phone-front')setCameraPosition('front');else if(src.kind==='phone-back')setCameraPosition('back');setCameraSettingsOverride({settings:undefined});setMasterFlow({step:'capture',sourceId:src.id})}} onCancel={()=>setMasterFlow(null)}/>
     <Modal visible={masterFlow!==null&&masterFlow.step!=='source'} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12,backgroundColor:'#f4f6f8'}}>
       <Text style={styles.section}>マスター画像登録</Text>
       {masterFlow?.step==='capture'&&<>
         <Text>2. 撮像（{system.sources.find(x=>x.id===masterFlow.sourceId)?.name}）</Text>
-        <View style={[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>
+        <View style={[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} settings={effectiveCameraSettings} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像" onPress={()=>void masterCapture()}/></View>
         <Button title="戻る" onPress={()=>setMasterFlow({step:'source'})}/>
       </>}
@@ -1119,7 +1190,7 @@ function AppInner(){
       <Text style={styles.section}>テンプレート作成（{templateModel()?.name}）</Text>
       {templateFlow?.step==='capture'&&<>
         <Text>撮像（{templateFlow.captureConditionName}）</Text>
-        <View style={[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} onPermissionChange={setHasPermission}/></View>
+        <View style={[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} settings={effectiveCameraSettings} onPermissionChange={setHasPermission}/></View>
         <View style={styles.row}><Button title="中央AF" onPress={()=>void cameraRef.current?.focusCenter()}/><Button title="撮像" onPress={()=>void templateCapturePhoto()}/></View>
         <Button title="戻る" onPress={()=>setTemplateFlow(f=>f?{modelId:f.modelId,step:'captureCondition'}:f)}/>
       </>}

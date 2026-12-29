@@ -31,6 +31,70 @@ export function focusModeLabel(mode: string): string {
   return FOCUS_MODE_LABELS[mode] ?? mode;
 }
 
+// Capture-condition settings (CaptureUnit.settings). Field labels for
+// the GUI plus the enum values; JSON keys/values never change.
+export const CAPTURE_SETTING_LABELS: Record<string, string> = {
+  exposureBias: '露出補正',
+  zoom: 'ズーム',
+  flash: 'フラッシュ',
+  torch: 'トーチ（常時点灯）',
+  photoQualityBalance: '画質／速度バランス',
+  aeLock: 'AEロック',
+  awbLock: 'AWBロック',
+  iso: 'ISO感度（未対応）',
+  shutterSpeedUs: 'シャッター速度μs（未対応）',
+  axisExposureMode: '露出モード',
+  axisWhiteBalanceMode: 'ホワイトバランスモード',
+  axisExposureValue: '露出値',
+  axisBrightness: '明るさ',
+  axisContrast: 'コントラスト',
+  axisColorLevel: '色の濃さ',
+  axisSharpness: 'シャープネス',
+  axisMaxGain: '最大ゲイン',
+  axisMaxExposureTimeUs: '最大露出時間（μs）',
+  axisRedBalance: '赤バランス',
+  axisBlueBalance: '青バランス',
+  axisResolution: '解像度',
+  axisCompression: '圧縮率',
+  axisCamera: 'カメラ番号',
+};
+
+export function captureSettingLabel(key: string): string {
+  return CAPTURE_SETTING_LABELS[key] ?? key;
+}
+
+export const FLASH_LABELS: Record<string, string> = {
+  off: 'オフ',
+  on: 'オン',
+  auto: '自動',
+};
+
+export const PHOTO_QUALITY_BALANCE_LABELS: Record<string, string> = {
+  speed: '速度優先',
+  balanced: 'バランス',
+  quality: '画質優先',
+};
+
+export const AXIS_EXPOSURE_MODE_LABELS: Record<string, string> = {
+  auto: '自動',
+  hold: 'ホールド（固定）',
+  flickerfree50: 'フリッカーフリー50Hz',
+  flickerfree60: 'フリッカーフリー60Hz',
+};
+
+export const AXIS_WHITE_BALANCE_MODE_LABELS: Record<string, string> = {
+  auto: '自動',
+  auto_indoor: '自動（屋内）',
+  auto_outdoor: '自動（屋外）',
+  hold: 'ホールド（固定）',
+  manual: '手動',
+  fixed_outdoor1: '固定（屋外1）',
+  fixed_outdoor2: '固定（屋外2）',
+  fixed_indoor: '固定（屋内）',
+  fixed_fluor1: '固定（蛍光灯1）',
+  fixed_fluor2: '固定（蛍光灯2）',
+};
+
 export const AUTH_MODE_LABELS: Record<string, string> = {
   none: 'なし',
   basic: 'Basic認証',
@@ -44,6 +108,23 @@ export const AUTH_MODE_LABELS: Record<string, string> = {
 const ENUM_OPTION_LABELS: Record<string, string> = {
   auto: '自動',
   fixed: '固定',
+  // capture settings enum values (flash / photoQualityBalance / Axis modes)
+  off: 'オフ',
+  on: 'オン',
+  speed: '速度優先',
+  balanced: 'バランス',
+  quality: '画質優先',
+  hold: 'ホールド（固定）',
+  manual: '手動',
+  flickerfree50: 'フリッカーフリー50Hz',
+  flickerfree60: 'フリッカーフリー60Hz',
+  auto_indoor: '自動（屋内）',
+  auto_outdoor: '自動（屋外）',
+  fixed_outdoor1: '固定（屋外1）',
+  fixed_outdoor2: '固定（屋外2）',
+  fixed_indoor: '固定（屋内）',
+  fixed_fluor1: '固定（蛍光灯1）',
+  fixed_fluor2: '固定（蛍光灯2）',
   dark: '暗い側',
   light: '明るい側',
   none: 'なし',

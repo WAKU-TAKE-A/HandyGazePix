@@ -1,10 +1,11 @@
 import { ExpressionEvaluator } from './expression';
-import type { FlowUnit, Job, SystemDef } from './types';
+import type { FlowUnit, Job, SourceKind, SystemDef } from './types';
 import { LEGACY_JUDGEMENT_PARAMS, MODEL_PARAM_DEFS, PREPROCESS_TYPES, findUnitType, type ParamDef } from './unitCatalog';
 import { MODEL_KINDS, modelParamKeys, requiredModelKind, templateSourceErrors } from './models';
 import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
 import { resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './captureRefs';
+import { validateCaptureSettings } from './captureSettings';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -599,7 +600,7 @@ export function validateSystem(system: any): ValidationResult {
   }
   const capNames = new Set<string>();
   for (const [i, cu] of (system.captureUnits ?? []).entries()) {
-    checkUnknownKeys(c, `system.captureUnits[${i}]`, cu, ['id', 'name', 'sourceId', 'sourceName', 'focusMode', 'manualFocusDistanceCm']);
+    checkUnknownKeys(c, `system.captureUnits[${i}]`, cu, ['id', 'name', 'sourceId', 'sourceName', 'focusMode', 'manualFocusDistanceCm', 'settings']);
     checkStringField(c, `system.captureUnits[${i}].sourceId`, cu.sourceId, 'sourceId');
     checkStringField(c, `system.captureUnits[${i}].sourceName`, cu.sourceName, 'sourceName');
     if (!isValidName(cu.name)) c.error(`system.captureUnits[${i}].name`, '撮像ユニット名は半角英数・日本語・アンダースコアのみ使えます');
@@ -607,6 +608,16 @@ export function validateSystem(system: any): ValidationResult {
     capNames.add(cu.name);
     const resolvedSource = resolveImageSource(system.sources ?? [], cu);
     if (!resolvedSource.ok) c.error(`system.captureUnits[${i}]`, `参照先の画像ソースが解決できません: ${resolvedSource.reason}`, 'broken-reference');
+    // Capture settings are judged against the resolved source kind
+    // (a key for another kind would silently do nothing). When the
+    // source does not resolve -- or its kind is unknown, already an
+    // error above -- only the value types can be checked.
+    const settingsKind = resolvedSource.ok && sourceKinds.includes(resolvedSource.value.kind)
+      ? (resolvedSource.value.kind as SourceKind)
+      : undefined;
+    for (const issue of validateCaptureSettings(settingsKind, cu.settings, `system.captureUnits[${i}].settings`)) {
+      c.error(issue.path, issue.message);
+    }
     if (!['tap', 'center', 'continuous', 'manual-distance'].includes(cu.focusMode)) {
       c.error(`system.captureUnits[${i}].focusMode`, `未知のフォーカス方式です: ${String(cu.focusMode)}`);
     }

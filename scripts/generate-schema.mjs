@@ -1,15 +1,22 @@
-// Generates schema/hgp.schema.json from src/core/unitCatalog.ts, the single
+// Generates schema/hgp.schema.json from src/core/unitCatalog.ts (and
+// captureSettings.ts for the capture-condition settings), the single
 // source of truth. Run: npm run generate:schema
 import { execSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 execSync(
-  'npx tsc src/core/unitCatalog.ts --module commonjs --target es2022 --moduleResolution node --outDir .test-build --skipLibCheck',
+  'npx tsc src/core/unitCatalog.ts src/core/captureSettings.ts --module commonjs --target es2022 --moduleResolution node --outDir .test-build --skipLibCheck',
   { stdio: 'inherit' },
 );
 const require = createRequire(import.meta.url);
 const { INSPECTION_TYPES, UNIT_KINDS, PREPROCESS_TYPES, MODEL_PARAM_DEFS, MODEL_KIND_LABELS } = require('../.test-build/unitCatalog.js');
+const {
+  applicableSettingKeys, FLASH_VALUES, PHOTO_QUALITY_BALANCE_VALUES,
+  AXIS_EXPOSURE_MODE_VALUES, AXIS_WHITE_BALANCE_MODE_VALUES,
+} = require('../.test-build/captureSettings.js');
+
+const SOURCE_KINDS = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
 
 const NAME_PATTERN = '^[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$';
 
@@ -37,6 +44,10 @@ const schema = {
   'x-unitTypes': [...UNIT_KINDS, ...INSPECTION_TYPES].map(unitTypeExtension),
   'x-preprocessTypes': PREPROCESS_TYPES,
   'x-modelTypes': Object.entries(MODEL_KIND_LABELS).map(([kind, label]) => ({ kind, label, params: MODEL_PARAM_DEFS[kind] ?? [] })),
+  'x-captureSettings': {
+    description: '撮像条件settingsで画像ソース種別ごとに使えるキー。適用外キー・未対応キー（iso/shutterSpeedUsは全種別、aeLock/awbLockはAxis以外）・aeLockとaxisExposureMode等の同時指定は検証器がエラーにする。',
+    applicableByKind: Object.fromEntries(SOURCE_KINDS.map((kind) => [kind, applicableSettingKeys(kind)])),
+  },
   $defs: {
     name: { type: 'string', pattern: NAME_PATTERN, description: '半角英数・日本語・アンダースコアのみ。全角英数・半角カタカナ禁止。' },
     roi: {
@@ -120,6 +131,36 @@ const schema = {
       },
       additionalProperties: true,
     },
+    captureSettings: {
+      type: 'object',
+      description: '撮像条件ごとのカメラ設定。全キー任意で、省略時はデバイス現状のまま（設定なしの旧JSONはそのまま有効）。使えるキーは参照先画像ソースの種別で決まる（x-captureSettings.applicableByKind）。スマホ/USB（VisionCamera）はexposureBias/zoom/flash/torch/photoQualityBalanceのみで、AE/AWBロック・ISO・シャッター手動は未対応（書くと検証エラー）。AxisはaeLock/awbLock（Exposure/WhiteBalanceのhold、falseはauto）とaxis*キー。ONVIF/ファイル/フォルダは設定不可。aeLockとaxisExposureMode、awbLockとaxisWhiteBalanceModeの同時指定は矛盾としてエラー。',
+      properties: {
+        exposureBias: { type: 'number', description: '露出補正（スマホ/USB）。有限の数値' },
+        zoom: { type: 'number', exclusiveMinimum: 0, description: 'ズーム倍率（スマホ/USB）' },
+        flash: { enum: [...FLASH_VALUES], description: 'フラッシュ（スマホ/USB）' },
+        torch: { type: 'boolean', description: 'トーチ常時点灯（スマホ/USB）' },
+        photoQualityBalance: { enum: [...PHOTO_QUALITY_BALANCE_VALUES], description: '画質／速度バランス（スマホ/USB）' },
+        aeLock: { type: 'boolean', description: 'AEロック（Axisのみ。Exposure=hold、falseはauto）。axisExposureModeと同時指定不可' },
+        awbLock: { type: 'boolean', description: 'AWBロック（Axisのみ。WhiteBalance=hold、falseはauto）。axisWhiteBalanceModeと同時指定不可' },
+        iso: { type: 'number', exclusiveMinimum: 0, description: 'ISO感度。現在は全種別で未対応（書くと検証エラー）' },
+        shutterSpeedUs: { type: 'number', exclusiveMinimum: 0, description: 'シャッター速度μs。現在は全種別で未対応（書くと検証エラー）' },
+        axisExposureMode: { enum: [...AXIS_EXPOSURE_MODE_VALUES], description: 'Axis露出モード（param.cgi ImageSource.I0.Sensor.Exposure）' },
+        axisWhiteBalanceMode: { enum: [...AXIS_WHITE_BALANCE_MODE_VALUES], description: 'Axisホワイトバランスモード（param.cgi ImageSource.I0.Sensor.WhiteBalance）' },
+        axisExposureValue: { type: 'integer', minimum: 0, maximum: 100 },
+        axisBrightness: { type: 'integer', minimum: 0, maximum: 100 },
+        axisContrast: { type: 'integer', minimum: 0, maximum: 100 },
+        axisColorLevel: { type: 'integer', minimum: 0, maximum: 100 },
+        axisSharpness: { type: 'integer', minimum: 0, maximum: 100 },
+        axisMaxGain: { type: 'integer', minimum: 0, maximum: 100 },
+        axisMaxExposureTimeUs: { type: 'integer', minimum: 1, description: '最大露出時間μs（param.cgi MaxExposureTime）' },
+        axisRedBalance: { type: 'integer', minimum: 0, maximum: 100 },
+        axisBlueBalance: { type: 'integer', minimum: 0, maximum: 100 },
+        axisResolution: { type: 'string', pattern: '^\\d+x\\d+$', description: 'スナップショット解像度（例: 1920x1080）' },
+        axisCompression: { type: 'integer', minimum: 0, maximum: 100, description: 'スナップショット圧縮率' },
+        axisCamera: { type: 'integer', minimum: 1, description: 'スナップショットのカメラ番号' },
+      },
+      additionalProperties: false,
+    },
     captureUnit: {
       type: 'object',
       required: ['id', 'name', 'sourceId', 'focusMode'],
@@ -130,6 +171,7 @@ const schema = {
         sourceName: { $ref: '#/$defs/name' },
         focusMode: { enum: ['tap', 'center', 'continuous', 'manual-distance'] },
         manualFocusDistanceCm: { type: 'number', minimum: 0 },
+        settings: { $ref: '#/$defs/captureSettings' },
       },
       additionalProperties: true,
     },
