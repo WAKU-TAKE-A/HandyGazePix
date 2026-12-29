@@ -4,7 +4,29 @@ export type Value = Scalar | Scalar[] | Record<string, unknown> | unknown[];
 export type SourceKind = 'phone-front' | 'phone-back' | 'usb-uvc' | 'axis-vapix' | 'onvif' | 'image-file' | 'folder';
 export type FocusMode = 'tap' | 'center' | 'continuous' | 'manual-distance';
 export interface ImageSource { id:string; name:string; kind:SourceKind; uri?:string; deviceId?:string; usernameRef?:string; capabilities:string[]; snapshotUrl?:string; authMode?:'none'|'basic'|'digest'; username?:string; credentialRef?:string; timeoutMs?:number; folderOrder?:'name'|'modified'; fileExtensions?:string[]; moveAfterReadUri?:string; }
-export interface CaptureUnit { id:string; name:string; sourceId:string; sourceName?:string; focusMode:FocusMode; manualFocusDistanceCm?:number; }
+/** Per-capture-condition camera settings. Every field is optional;
+ * absent = leave the device as-is (backward compatible: a capture
+ * condition without `settings` behaves exactly as before). Which
+ * keys apply depends on the resolved source kind and is enforced by
+ * core/captureSettings.ts (validateCaptureSettings): a key that does
+ * not apply to the source kind is a validation error, never a
+ * silently ignored setting. */
+export interface CaptureSettings {
+  // phone-front / phone-back / usb-uvc (VisionCamera)
+  exposureBias?:number; zoom?:number; flash?:'off'|'on'|'auto'; torch?:boolean; photoQualityBalance?:'speed'|'balanced'|'quality';
+  // Lock / manual: unsupported on phone / UVC (VisionCamera has no
+  // AE/AWB lock, ISO, or shutter-speed manual API). On Axis, aeLock /
+  // awbLock map to Exposure=hold / WhiteBalance=hold (false = auto).
+  // Unsupported on ONVIF / image-file / folder; iso / shutterSpeedUs
+  // are currently unsupported on every kind.
+  aeLock?:boolean; awbLock?:boolean; iso?:number; shutterSpeedUs?:number;
+  // Axis only (VAPIX param.cgi ImageSource.I0.Sensor.* + snapshot params)
+  axisExposureMode?:'auto'|'hold'|'flickerfree50'|'flickerfree60';
+  axisWhiteBalanceMode?:'auto'|'auto_indoor'|'auto_outdoor'|'hold'|'manual'|'fixed_outdoor1'|'fixed_outdoor2'|'fixed_indoor'|'fixed_fluor1'|'fixed_fluor2';
+  axisExposureValue?:number; axisBrightness?:number; axisContrast?:number; axisColorLevel?:number; axisSharpness?:number; axisMaxGain?:number; axisMaxExposureTimeUs?:number; axisRedBalance?:number; axisBlueBalance?:number;
+  axisResolution?:string; axisCompression?:number; axisCamera?:number;
+}
+export interface CaptureUnit { id:string; name:string; sourceId:string; sourceName?:string; focusMode:FocusMode; manualFocusDistanceCm?:number; settings?:CaptureSettings; }
 /** System ROI (JSON-managed shapes) or a produced region ROI
  * (shape 'region': regionFile references the saved run-length file;
  * `region` is the in-memory runtime form, never written to JSON). */

@@ -2487,3 +2487,80 @@ test('center prefocus: capture does not wait when preview prefocus is in effect'
   assert.equal(shouldPrefocus({now:14000,lastCenterFocusAt:10000,centerFocusInFlight:true,ready:true}),false);
   assert.equal(shouldPrefocus({now:14000,lastCenterFocusAt:null,centerFocusInFlight:false,ready:false}),false);
 });
+
+const {applicableSettingKeys,validateCaptureSettings,pruneCaptureSettings,axisSnapshotParams,axisParamUpdates}=require('../.test-build/captureSettings.js');
+test('capture settings: backward compatible, applicability, locks, contradictions, prune, Axis params',()=>{
+  const {validateSystem:validateSysSettings}=require('../.test-build/validate.js');
+  const systemWith=(kind,settings)=>{
+    const system=defSys();
+    system.sources=[{id:'src-x',name:'ソース001',kind,uri:'http://192.168.0.10',capabilities:[]}];
+    system.captureUnits=[{id:'cap-x',name:'撮像条件001',sourceId:'src-x',sourceName:'ソース001',focusMode:'center',...(settings===undefined?{}:{settings})}];
+    return system;
+  };
+  const settingErrors=(kind,settings)=>validateSysSettings(systemWith(kind,settings)).errors.filter(e=>e.path.includes('.settings'));
+  // Backward compatible: no settings at all validates clean on every kind.
+  for(const kind of ['phone-back','phone-front','usb-uvc','axis-vapix','onvif','image-file','folder']){
+    assert.deepEqual(settingErrors(kind,undefined),[],kind);
+    assert.deepEqual(validateCaptureSettings(kind,undefined),[],kind);
+  }
+  // Phone settings OK; AE lock / ISO / shutter are unsupported errors, not ignored.
+  assert.deepEqual(settingErrors('phone-back',{exposureBias:-0.5,zoom:2,flash:'auto',torch:true,photoQualityBalance:'quality'}),[]);
+  assert.ok(settingErrors('phone-back',{aeLock:true}).some(e=>e.path.endsWith('.settings.aeLock')&&/未対応/.test(e.message)));
+  assert.ok(settingErrors('usb-uvc',{awbLock:true}).some(e=>/未対応/.test(e.message)));
+  assert.ok(settingErrors('phone-front',{iso:400}).some(e=>/未対応/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{shutterSpeedUs:10000}).some(e=>/未対応/.test(e.message)));
+  // Axis lock OK and converts to param.cgi hold/auto; explicit modes and numerics too.
+  assert.deepEqual(settingErrors('axis-vapix',{aeLock:true,awbLock:false,axisBrightness:50,axisMaxExposureTimeUs:33333,axisResolution:'1920x1080',axisCompression:30,axisCamera:1}),[]);
+  assert.deepEqual(axisParamUpdates({aeLock:true,awbLock:false}),{
+    'root.ImageSource.I0.Sensor.Exposure':'hold',
+    'root.ImageSource.I0.Sensor.WhiteBalance':'auto',
+  });
+  assert.deepEqual(axisParamUpdates({axisExposureMode:'flickerfree50',axisWhiteBalanceMode:'fixed_fluor1',axisExposureValue:50,axisBrightness:60,axisContrast:40,axisColorLevel:70,axisSharpness:20,axisMaxGain:80,axisMaxExposureTimeUs:33333,axisRedBalance:55,axisBlueBalance:45}),{
+    'root.ImageSource.I0.Sensor.Exposure':'flickerfree50',
+    'root.ImageSource.I0.Sensor.WhiteBalance':'fixed_fluor1',
+    'root.ImageSource.I0.Sensor.ExposureValue':'50',
+    'root.ImageSource.I0.Sensor.Brightness':'60',
+    'root.ImageSource.I0.Sensor.Contrast':'40',
+    'root.ImageSource.I0.Sensor.ColorLevel':'70',
+    'root.ImageSource.I0.Sensor.Sharpness':'20',
+    'root.ImageSource.I0.Sensor.MaxGain':'80',
+    'root.ImageSource.I0.Sensor.MaxExposureTime':'33333',
+    'root.ImageSource.I0.Sensor.RedBalance':'55',
+    'root.ImageSource.I0.Sensor.BlueBalance':'45',
+  });
+  assert.deepEqual(axisSnapshotParams({axisResolution:'1280x720',axisCompression:25,axisCamera:2}),{resolution:'1280x720',compression:'25',camera:'2'});
+  assert.deepEqual(axisParamUpdates(undefined),{});
+  assert.deepEqual(axisSnapshotParams(undefined),{});
+  // Keys for another kind / unknown keys / type and range violations error.
+  assert.ok(settingErrors('phone-back',{axisBrightness:50}).some(e=>/適用できません/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{flash:'on'}).some(e=>/適用できません/.test(e.message)));
+  assert.ok(settingErrors('image-file',{zoom:2}).some(e=>/適用できません/.test(e.message)));
+  assert.ok(settingErrors('onvif',{aeLock:true}).some(e=>/未対応/.test(e.message)));
+  assert.ok(settingErrors('phone-back',{noSuchSetting:1}).some(e=>/未知の撮像設定キー/.test(e.message)));
+  assert.ok(settingErrors('phone-back',{zoom:0}).some(e=>/zoomは正の数/.test(e.message)));
+  assert.ok(settingErrors('phone-back',{flash:'sometimes'}).some(e=>/flashは/.test(e.message)));
+  assert.ok(settingErrors('phone-back',{torch:'yes'}).some(e=>/真偽値/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{axisBrightness:101}).some(e=>/0〜100の整数/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{axisBrightness:50.5}).some(e=>/0〜100の整数/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{axisResolution:'1920*1080'}).some(e=>/axisResolution/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{axisCamera:0}).some(e=>/axisCameraは1以上/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{axisCompression:-1}).some(e=>/axisCompression/.test(e.message)));
+  // Contradictions: lock shorthand + explicit mode.
+  assert.ok(settingErrors('axis-vapix',{aeLock:true,axisExposureMode:'hold'}).some(e=>/同時指定できません/.test(e.message)));
+  assert.ok(settingErrors('axis-vapix',{awbLock:false,axisWhiteBalanceMode:'auto'}).some(e=>/同時指定できません/.test(e.message)));
+  // Unresolved source: type-only check (applicability/range not judged).
+  const broken=systemWith('phone-back',{aeLock:'yes',zoom:0});
+  broken.captureUnits[0].sourceId='missing';broken.captureUnits[0].sourceName='無いソース';
+  const brokenErrors=validateSysSettings(broken).errors.filter(e=>e.path.includes('.settings'));
+  assert.ok(brokenErrors.some(e=>e.path.endsWith('.settings.aeLock')&&/真偽値/.test(e.message)));
+  assert.ok(!brokenErrors.some(e=>e.path.endsWith('.settings.zoom')));
+  // Prune for GUI source switching.
+  assert.deepEqual(applicableSettingKeys('phone-back'),['exposureBias','zoom','flash','torch','photoQualityBalance']);
+  assert.deepEqual(applicableSettingKeys('folder'),[]);
+  assert.deepEqual(pruneCaptureSettings('axis-vapix',{zoom:2,flash:'on',aeLock:true,axisBrightness:50,iso:400}),{aeLock:true,axisBrightness:50});
+  assert.deepEqual(pruneCaptureSettings('phone-back',{zoom:2,axisBrightness:50,aeLock:true}),{zoom:2});
+  assert.equal(pruneCaptureSettings('image-file',{zoom:2}),undefined);
+  assert.equal(pruneCaptureSettings('phone-back',undefined),undefined);
+  // Explicit Axis mode wins over the lock shorthand when pruning.
+  assert.deepEqual(pruneCaptureSettings('axis-vapix',{aeLock:true,axisExposureMode:'flickerfree60',awbLock:true,axisWhiteBalanceMode:'manual'}),{axisExposureMode:'flickerfree60',axisWhiteBalanceMode:'manual'});
+});

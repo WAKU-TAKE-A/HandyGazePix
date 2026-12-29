@@ -2677,6 +2677,53 @@
       ]
     }
   ],
+  "x-captureSettings": {
+    "description": "撮像条件settingsで画像ソース種別ごとに使えるキー。適用外キー・未対応キー（iso/shutterSpeedUsは全種別、aeLock/awbLockはAxis以外）・aeLockとaxisExposureMode等の同時指定は検証器がエラーにする。",
+    "applicableByKind": {
+      "phone-front": [
+        "exposureBias",
+        "zoom",
+        "flash",
+        "torch",
+        "photoQualityBalance"
+      ],
+      "phone-back": [
+        "exposureBias",
+        "zoom",
+        "flash",
+        "torch",
+        "photoQualityBalance"
+      ],
+      "usb-uvc": [
+        "exposureBias",
+        "zoom",
+        "flash",
+        "torch",
+        "photoQualityBalance"
+      ],
+      "axis-vapix": [
+        "aeLock",
+        "awbLock",
+        "axisExposureMode",
+        "axisWhiteBalanceMode",
+        "axisExposureValue",
+        "axisBrightness",
+        "axisContrast",
+        "axisColorLevel",
+        "axisSharpness",
+        "axisMaxGain",
+        "axisMaxExposureTimeUs",
+        "axisRedBalance",
+        "axisBlueBalance",
+        "axisResolution",
+        "axisCompression",
+        "axisCamera"
+      ],
+      "onvif": [],
+      "image-file": [],
+      "folder": []
+    }
+  },
   "$defs": {
     "name": {
       "type": "string",
@@ -2992,6 +3039,145 @@
       },
       "additionalProperties": true
     },
+    "captureSettings": {
+      "type": "object",
+      "description": "撮像条件ごとのカメラ設定。全キー任意で、省略時はデバイス現状のまま（設定なしの旧JSONはそのまま有効）。使えるキーは参照先画像ソースの種別で決まる（x-captureSettings.applicableByKind）。スマホ/USB（VisionCamera）はexposureBias/zoom/flash/torch/photoQualityBalanceのみで、AE/AWBロック・ISO・シャッター手動は未対応（書くと検証エラー）。AxisはaeLock/awbLock（Exposure/WhiteBalanceのhold、falseはauto）とaxis*キー。ONVIF/ファイル/フォルダは設定不可。aeLockとaxisExposureMode、awbLockとaxisWhiteBalanceModeの同時指定は矛盾としてエラー。",
+      "properties": {
+        "exposureBias": {
+          "type": "number",
+          "description": "露出補正（スマホ/USB）。有限の数値"
+        },
+        "zoom": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "ズーム倍率（スマホ/USB）"
+        },
+        "flash": {
+          "enum": [
+            "off",
+            "on",
+            "auto"
+          ],
+          "description": "フラッシュ（スマホ/USB）"
+        },
+        "torch": {
+          "type": "boolean",
+          "description": "トーチ常時点灯（スマホ/USB）"
+        },
+        "photoQualityBalance": {
+          "enum": [
+            "speed",
+            "balanced",
+            "quality"
+          ],
+          "description": "画質／速度バランス（スマホ/USB）"
+        },
+        "aeLock": {
+          "type": "boolean",
+          "description": "AEロック（Axisのみ。Exposure=hold、falseはauto）。axisExposureModeと同時指定不可"
+        },
+        "awbLock": {
+          "type": "boolean",
+          "description": "AWBロック（Axisのみ。WhiteBalance=hold、falseはauto）。axisWhiteBalanceModeと同時指定不可"
+        },
+        "iso": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "ISO感度。現在は全種別で未対応（書くと検証エラー）"
+        },
+        "shutterSpeedUs": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "シャッター速度μs。現在は全種別で未対応（書くと検証エラー）"
+        },
+        "axisExposureMode": {
+          "enum": [
+            "auto",
+            "hold",
+            "flickerfree50",
+            "flickerfree60"
+          ],
+          "description": "Axis露出モード（param.cgi ImageSource.I0.Sensor.Exposure）"
+        },
+        "axisWhiteBalanceMode": {
+          "enum": [
+            "auto",
+            "auto_indoor",
+            "auto_outdoor",
+            "hold",
+            "manual",
+            "fixed_outdoor1",
+            "fixed_outdoor2",
+            "fixed_indoor",
+            "fixed_fluor1",
+            "fixed_fluor2"
+          ],
+          "description": "Axisホワイトバランスモード（param.cgi ImageSource.I0.Sensor.WhiteBalance）"
+        },
+        "axisExposureValue": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisBrightness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisContrast": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisColorLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisSharpness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisMaxGain": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisMaxExposureTimeUs": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "最大露出時間μs（param.cgi MaxExposureTime）"
+        },
+        "axisRedBalance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisBlueBalance": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "axisResolution": {
+          "type": "string",
+          "pattern": "^\\d+x\\d+$",
+          "description": "スナップショット解像度（例: 1920x1080）"
+        },
+        "axisCompression": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "スナップショット圧縮率"
+        },
+        "axisCamera": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "スナップショットのカメラ番号"
+        }
+      },
+      "additionalProperties": false
+    },
     "captureUnit": {
       "type": "object",
       "required": [
@@ -3024,6 +3210,9 @@
         "manualFocusDistanceCm": {
           "type": "number",
           "minimum": 0
+        },
+        "settings": {
+          "$ref": "#/$defs/captureSettings"
         }
       },
       "additionalProperties": true
