@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet, Text, type ViewStyle } from 'react-native';
 
 // The one button used on every screen. Colour meaning (user decision,
 // 2026-12-20, "B案"):
@@ -25,11 +25,13 @@ const COLORS: Record<AppButtonVariant, { bg: string; fg: string; border?: string
   danger: { bg: '#d32f2f', fg: '#ffffff', disabledBg: '#ef9a9a', disabledFg: '#ffebee' },
 };
 
-export function AppButton({ title, onPress, disabled, variant }: {
+export function AppButton({ title, onPress, disabled, variant, style }: {
   title: string;
   onPress?: () => void;
   disabled?: boolean;
   variant?: AppButtonVariant;
+  // Layout override for the caller (e.g. flex:1 for equal-width rows).
+  style?: ViewStyle;
 }) {
   const colors = COLORS[variant ?? buttonVariantForTitle(title)];
   return (
@@ -41,6 +43,7 @@ export function AppButton({ title, onPress, disabled, variant }: {
       style={({ pressed }) => [
         styles.button,
         { backgroundColor: disabled ? colors.disabledBg : colors.bg, borderWidth: colors.border ? 1.5 : 0, borderColor: disabled ? colors.disabledBorder : colors.border, opacity: pressed && !disabled ? 0.75 : 1 },
+        style,
       ]}
     >
       <Text style={[styles.text, { color: disabled ? colors.disabledFg : colors.fg }]}>{title}</Text>

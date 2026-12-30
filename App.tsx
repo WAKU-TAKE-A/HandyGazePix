@@ -90,7 +90,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.27';
+const JS_BUILD='2026-12-23.28';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -1266,8 +1266,11 @@ function AppInner(){
       {tab==='models'&&<>
         <Text style={styles.section}>モデル（{MODEL_KIND_LABELS['shape-template']}／NCC／ORB／ONNX、ブロックから名前で参照）</Text>
         <Text style={styles.meta}>モデル生成に関わるパラメータ（勾配しきい値・最大特徴点数・ONNX入力サイズ/契約/ラベル等）はここ、探索・判定パラメータはブロック側にあります。参照中のモデルは削除できません（選択画面に✕が出ません）。テンプレート（形状/NCC/ORB）はファイルまたは撮像から画像を取り込み、範囲を設定して作成します（範囲設定はROIと同じ描画操作ですが、システムROI・マスター画像には登録されません）。ONNXはファイル選択のみです。</Text>
-        <View style={styles.row}>
-          {(Object.keys(MODEL_KIND_LABELS) as ModelKind[]).map(kind=><Button key={kind} title={`${MODEL_KIND_LABELS[kind]}追加`} onPress={()=>{const name=addModel(kind);setTab('models')}}/>)}
+        {/* Equal quarters: flex:1 on every button, stretch for equal
+            height, so the shorter ONNX label does not shrink its
+            button. Works in both orientations. */}
+        <View style={{flexDirection:'row',alignItems:'stretch',gap:8}}>
+          {(Object.keys(MODEL_KIND_LABELS) as ModelKind[]).map(kind=><Button key={kind} style={{flex:1}} title={`${MODEL_KIND_LABELS[kind]}追加`} onPress={()=>{const name=addModel(kind);setTab('models')}}/>)}
         </View>
         {(system.models??[]).map(model=>{const open=openIds.has(model.id)||model.id===focusModelId;const refs=references.get(`model:${model.name}`)??[];return <View key={model.id} style={styles.card}>
           <Pressable onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable>
