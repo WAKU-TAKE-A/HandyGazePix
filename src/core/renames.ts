@@ -185,6 +185,20 @@ export function renameBlockInJob(job: Job, unitId: string, newName: string): Job
   };
 }
 
+/** Decide what leaving the (uncontrolled) job-name field means.
+ * An empty / whitespace-only edit is not a rename: the field must
+ * show the current name again (`restore`), because an uncontrolled
+ * TextInput otherwise keeps displaying the blank the user typed
+ * even though the job was never renamed. */
+export function decideJobNameEdit(
+  currentName: string,
+  editedText: string,
+): { kind: 'rename'; name: string } | { kind: 'restore' | 'unchanged'; name: string } {
+  if (!editedText.trim()) return { kind: 'restore', name: currentName };
+  if (editedText === currentName) return { kind: 'unchanged', name: currentName };
+  return { kind: 'rename', name: editedText };
+}
+
 /** Rename a job; references by name follow (job-call and repeat
  * params.jobName, switch cases[].jobName). Name-first, like
  * resolution: when a reference carries a jobName, only a name match

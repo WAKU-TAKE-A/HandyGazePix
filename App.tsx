@@ -6,7 +6,7 @@ import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, 
 import { createRunnableJob, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, migrateModelUris, uid } from './src/core/defaults';
 import { isTemplateKind, normalizeTemplateRect, requiredModelKind, roiFromTemplateRect, templateRectFromRoi, withDirectModelFile, withTemplateCrop } from './src/core/models';
 import { collectReferences, isReferenced, referrersOf } from './src/core/references';
-import { renameBlockInJob, renameCaptureUnit, renameImageSource, renameJob, renameMasterImage, renameModel, renamePreprocessDef, renameRoi } from './src/core/renames';
+import { decideJobNameEdit, renameBlockInJob, renameCaptureUnit, renameImageSource, renameJob, renameMasterImage, renameModel, renamePreprocessDef, renameRoi } from './src/core/renames';
 import { shouldSaveDefinitions } from './src/core/definitions';
 import { applyBlockJson } from './src/core/blockJson';
 import { planRunPreview, resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './src/core/captureRefs';
@@ -88,7 +88,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.24';
+const JS_BUILD='2026-12-23.25';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -143,6 +143,7 @@ function AppInner(){
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
   const [jobPicker,setJobPicker]=useState(false);
+  const [jobNameFieldNonce,setJobNameFieldNonce]=useState(0);
   // Capture-condition card: which condition's image-source picker is open.
   const [capSourcePickerId,setCapSourcePickerId]=useState<string|null>(null);
   // Camera settings currently applied to CameraPanel. null = follow the
@@ -1007,7 +1008,7 @@ function AppInner(){
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
         <Text style={styles.cardTitle}>{job.name}</Text>
         <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
-        <Text style={styles.label}>ジョブ名</Text><TextInput key={`job-name-${job.id}-${job.name}`} style={styles.input} defaultValue={job.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(name.trim()&&name!==job.name)setJobs(prev=>renameJob(prev,job.id,name))}}/>
+        <Text style={styles.label}>ジョブ名</Text><TextInput key={`job-name-${job.id}-${job.name}-${jobNameFieldNonce}`} style={styles.input} defaultValue={job.name} onEndEditing={e=>{const decision=decideJobNameEdit(job.name,e.nativeEvent.text);if(decision.kind==='rename')setJobs(prev=>renameJob(prev,job.id,decision.name));else if(decision.kind==='restore')setJobNameFieldNonce(n=>n+1)}}/>
         <Text style={styles.meta}>改名の確定は入力欄を離れたときです。空欄では確定しません（参照は壊れません）。</Text>
         <Text style={styles.label}>終了判定式</Text>
         <ExpressionInput

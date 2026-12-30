@@ -37,17 +37,33 @@ export function insertExpressionToken(
   const end = Math.max(start, Math.min(len, selectionEnd));
   const before = value.slice(0, start);
   const after = value.slice(end);
+  // A quote glues to the string content it opens or closes: the
+  // arithmetic quote chip after an identifier is a closing quote
+  // (`abc"` -- no space before it), and placed before existing text
+  // it is an opening quote (`"abc` -- no space after it). Likewise
+  // a token inserted right after an opening quote, or right before
+  // a closing quote, must not be padded away from the string.
+  const isQuoteToken = token === '"' || token === "'";
+  // Inside a string literal (odd quote count before the caret) the
+  // inserted text is string content, never padded.
+  const inString =
+    (before.match(/"/g)?.length ?? 0) % 2 === 1 ||
+    (before.match(/'/g)?.length ?? 0) % 2 === 1;
   const needsLeftSpace =
+    !inString &&
     before.length > 0 &&
     !/\s$/.test(before) &&
-    !/[(.\[]$/.test(before) &&
+    !/[(.\["']$/.test(before) &&
     !/^[)\],.]/.test(token) &&
+    !(isQuoteToken && IDENT_EDGE.test(before[before.length - 1])) &&
     (IDENT_EDGE.test(before[before.length - 1]) || OPERATOR_EDGE.test(before[before.length - 1]));
   const needsRightSpace =
+    !inString &&
     after.length > 0 &&
     !/^\s/.test(after) &&
-    !/^[)\],.]/.test(after) &&
+    !/^[)\],."']/.test(after) &&
     !/[(.\[]$/.test(token) &&
+    !isQuoteToken &&
     (IDENT_EDGE.test(token[token.length - 1]) || OPERATOR_EDGE.test(token[token.length - 1]));
   const inserted = `${needsLeftSpace ? ' ' : ''}${token}${needsRightSpace ? ' ' : ''}`;
   return {
