@@ -2948,3 +2948,237 @@ test('unitTree helpers: insert, update, delete, reorder, collectPrecedingUnits',
   // Original input untouched (immutable)
   assert.equal(root[1].cases[0].units.length, 0);
 });
+
+test('renameJob: empty intermediate name keeps references, name-first follow', () => {
+  const { renameJob } = require('../.test-build/renames.js');
+  const child = { id: 'j-child', name: '子ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true', units: [] };
+  const parent = {
+    id: 'j-parent', name: '親ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true',
+    units: [
+      { id: 'u-rep', name: '反復001', kind: 'repeat', params: { jobName: '子ジョブ', count: 2 }, body: [] },
+      { id: 'u-sw', name: '分岐001', kind: 'switch', cases: [{ id: 'c1', label: 'A', condition: 'true', jobName: '子ジョブ', units: [] }] },
+      { id: 'u-call', name: '呼出001', kind: 'job-call', params: { jobName: '子ジョブ', jobId: 'stale' } },
+      // Name present but different, id points at the renamed job:
+      // name-first means this reference must NOT be rewritten.
+      { id: 'u-stale', name: '呼出002', kind: 'job-call', params: { jobName: '無いジョブ', jobId: 'j-child' } },
+      // Legacy id-only job-call follows and is healed to the name.
+      { id: 'u-legacy', name: '呼出003', kind: 'job-call', params: { jobId: 'j-child' } },
+      // Repeat id-only is never read at runtime; rename must not
+      // heal it into a jobName (that would switch it to job mode).
+      { id: 'u-rep-id', name: '反復002', kind: 'repeat', params: { jobId: 'j-child', count: 2 }, body: [] },
+    ],
+  };
+  // Clearing the name field is an intermediate state: nothing moves.
+  const cleared = renameJob([parent, child], 'j-child', '');
+  assert.equal(cleared[1].name, '子ジョブ');
+  assert.equal(cleared[0].units[0].params.jobName, '子ジョブ');
+  assert.equal(cleared[0].units[1].cases[0].jobName, '子ジョブ');
+  assert.equal(renameJob([parent, child], 'j-child', '  ')[0].units[0].params.jobName, '子ジョブ');
+  const renamed = renameJob([parent, child], 'j-child', '子ジョブ改');
+  assert.equal(renamed[0].units[0].params.jobName, '子ジョブ改');
+  assert.equal(renamed[0].units[1].cases[0].jobName, '子ジョブ改');
+  assert.equal(renamed[0].units[2].params.jobName, '子ジョブ改');
+  assert.equal(renamed[0].units[2].params.jobId, 'j-child');
+  assert.equal(renamed[0].units[3].params.jobName, '無いジョブ');
+  assert.equal(renamed[0].units[3].params.jobId, 'j-child');
+  assert.equal(renamed[0].units[4].params.jobName, '子ジョブ改');
+  assert.equal(renamed[0].units[5].params.jobName, undefined);
+});
+
+test('dead children of job-specified repeat/switch do not count as references', () => {
+  const { collectReferences, isReferenced } = require('../.test-build/references.js');
+  const { findJobCallCycle, collectJobRefsInUnits } = require('../.test-build/jobRefs.js');
+  const sys = defaultSystem();
+  const child = { id: 'j-c', name: '子ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true', units: [] };
+  const parent = {
+    id: 'j-p', name: '親ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true',
+    units: [
+      {
+        id: 'u-rep', name: '反復001', kind: 'repeat', params: { jobName: '子ジョブ', count: 2 },
+        body: [
+          // Would be a self-cycle and an ROI reference if it ran.
+          { id: 'u-dead-call', name: '死呼出', kind: 'job-call', params: { jobName: '親ジョブ' } },
+          { id: 'u-dead-gray', name: '死検査', kind: 'inspection', inspectionType: 'gray', captureBlockName: '死撮像', roiRefs: ['ROI001'], params: {}, judgement: [] },
+        ],
+      },
+      {
+        id: 'u-sw', name: '分岐001', kind: 'switch',
+        cases: [{
+          id: 'c1', label: 'A', condition: 'true', jobName: '子ジョブ',
+          units: [{ id: 'u-dead-call2', name: '死呼出2', kind: 'job-call', params: { jobName: '無いジョブ' } }],
+        }],
+      },
+    ],
+  };
+  assert.equal(findJobCallCycle(parent, [parent, child]), null);
+  assert.deepEqual(collectJobRefsInUnits(parent.units).map((r) => r.jobName), ['子ジョブ', '子ジョブ']);
+  const refs = collectReferences(sys, [parent, child]);
+  assert.equal(isReferenced(refs, 'job', '子ジョブ'), true);
+  assert.equal(isReferenced(refs, 'job', '親ジョブ'), false);
+  assert.equal(isReferenced(refs, 'roi', 'ROI001'), false);
+  const v = validateJob(parent, { system: sys, jobs: [parent, child] });
+  assert.equal(v.errors.some((e) => e.code === 'job-recursion'), false);
+  assert.equal(v.needsReassign.some((e) => /無いジョブ/.test(e.message)), false);
+  assert.equal(v.warnings.some((w) => w.code === 'ignored-body'), true);
+  assert.equal(v.warnings.some((w) => w.code === 'ignored-units'), true);
+  // The same reference in an executed position still counts.
+  const live = { ...parent, units: [{ id: 'u-live', name: '生呼出', kind: 'job-call', params: { jobName: '親ジョブ' } }] };
+  assert.deepEqual(findJobCallCycle(live, [live, child]), ['親ジョブ', '親ジョブ']);
+});
+
+test('block JSON edit finds nested switch-case and repeat-body blocks', () => {
+  const { applyBlockJson } = require('../.test-build/blockJson.js');
+  const sys = defaultSystem();
+  const job = {
+    id: 'j-nest', name: 'ネストジョブ', version: 1, imageSave: 'none',
+    variables: [{ id: 'v1', name: 'count', scope: 'job', type: 'number', initial: [0] }],
+    finalJudgementExpression: '本体計算001.判定 = OK',
+    units: [
+      {
+        id: 'u-sw', name: '分岐001', kind: 'switch',
+        cases: [{ id: 'c1', label: 'A', condition: 'true', units: [{ id: 'u-case-wait', name: 'ケース待機001', kind: 'wait', params: { message: '旧', timeoutSeconds: 0 } }] }],
+      },
+      {
+        id: 'u-rep', name: '反復001', kind: 'repeat', params: { count: 2, until: '本体計算001.ok' },
+        body: [{ id: 'u-body-calc', name: '本体計算001', kind: 'arithmetic', params: { expression: 'job.count = job.count + 1' } }],
+      },
+    ],
+  };
+  const caseWait = job.units[0].cases[0].units[0];
+  const okCase = applyBlockJson(sys, [job], job.id, caseWait.id, { ...caseWait, params: { message: '新', timeoutSeconds: 0 } });
+  assert.equal(okCase.ok, true, okCase.ok ? '' : okCase.error);
+  assert.equal(okCase.jobs[0].units[0].cases[0].units[0].params.message, '新');
+  // Rename of a body block follows into until + final expression.
+  const bodyCalc = job.units[1].body[0];
+  const okBody = applyBlockJson(sys, [job], job.id, bodyCalc.id, { ...bodyCalc, name: '本体計算改' });
+  assert.equal(okBody.ok, true, okBody.ok ? '' : okBody.error);
+  assert.equal(okBody.jobs[0].units[1].body[0].name, '本体計算改');
+  assert.equal(okBody.jobs[0].units[1].params.until, '本体計算改.ok');
+  assert.equal(okBody.jobs[0].finalJudgementExpression, '本体計算改.判定 = OK');
+  // A broken nested edit is rejected with the nested path.
+  const bad = applyBlockJson(sys, [job], job.id, caseWait.id, { ...caseWait, params: { message: '新', noSuchKey: 1 } });
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /job\.units\[0\]\.cases\[0\]\.units\[0\]\.params\.noSuchKey/);
+  const missing = applyBlockJson(sys, [job], job.id, 'no-such-unit', caseWait);
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /対象ブロックがありません/);
+});
+
+test('repeat until candidates include body blocks, exclude the repeat itself', () => {
+  const { repeatUntilBlocks, collectExecutedUnits } = require('../.test-build/unitTree.js');
+  const prior = [{ id: 'u-cap', name: '撮像001', kind: 'capture' }];
+  const repeat = {
+    id: 'u-rep', name: '反復001', kind: 'repeat', params: { count: 3 },
+    body: [
+      { id: 'u-gray', name: '本体検査001', kind: 'inspection', inspectionType: 'gray' },
+      {
+        id: 'u-sw', name: '本体分岐001', kind: 'switch',
+        cases: [
+          { id: 'c1', label: 'A', condition: 'true', units: [{ id: 'u-case', name: 'ケース検査001', kind: 'inspection', inspectionType: 'gray' }] },
+          { id: 'c2', label: 'B', condition: 'false', jobName: '子ジョブ', units: [{ id: 'u-dead', name: '死検査001', kind: 'inspection', inspectionType: 'gray' }] },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(
+    repeatUntilBlocks(prior, repeat).map((b) => b.name),
+    ['撮像001', '本体検査001', '本体分岐001', 'ケース検査001'],
+  );
+  // Job mode: the body does not run, so its blocks are not candidates.
+  const jobRepeat = { ...repeat, params: { count: 3, jobName: '子ジョブ' } };
+  assert.deepEqual(repeatUntilBlocks(prior, jobRepeat).map((b) => b.name), ['撮像001']);
+  assert.deepEqual(collectExecutedUnits([repeat]).map((u) => u.name),
+    ['反復001', '本体検査001', '本体分岐001', 'ケース検査001']);
+  // Validation: until may reference a body block, not the repeat itself.
+  const sys = defaultSystem();
+  const mkJob = (until) => ({
+    id: 'j-until', name: '終了条件ジョブ', version: 1, imageSave: 'none',
+    variables: [{ id: 'v1', name: 'count', scope: 'job', type: 'number', initial: [0] }],
+    finalJudgementExpression: 'true',
+    units: [{
+      id: 'u-rep', name: '反復001', kind: 'repeat', params: { count: 3, until },
+      body: [{ id: 'u-calc', name: '本体計算001', kind: 'arithmetic', params: { expression: 'job.count = job.count + 1' } }],
+    }],
+  });
+  assert.equal(validateJob(mkJob('本体計算001.ok'), { system: sys, jobs: [] }).errors.length, 0);
+  const selfRef = validateJob(mkJob('反復001.iterations >= 2'), { system: sys, jobs: [] });
+  assert.equal(selfRef.errors.some((e) => /自身/.test(e.message)), true);
+});
+
+test('duplicate job name is a validation error', () => {
+  const sys = defaultSystem();
+  const a = { id: 'j-a', name: '同名ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true', units: [] };
+  const b = { id: 'j-b', name: '同名ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true', units: [] };
+  const v = validateJob(a, { system: sys, jobs: [a, b] });
+  assert.equal(v.errors.some((e) => e.code === 'duplicate-name' && e.path === 'job.name'), true);
+  assert.equal(validateJob(a, { system: sys, jobs: [a] }).errors.length, 0);
+});
+
+test('expression input: token insertion padding and syntax-check false positives', () => {
+  const { insertExpressionToken, checkExpressionSyntax } = require('../.test-build/expressionInput.js');
+  // Operator chip then picked output must not glue into one name.
+  let step = insertExpressionToken('検査001.ok', '検査001.ok'.length, '検査001.ok'.length, 'and');
+  assert.equal(step.value, '検査001.ok and');
+  step = insertExpressionToken(step.value, step.caret, step.caret, '検査002.ok');
+  assert.equal(step.value, '検査001.ok and 検査002.ok');
+  // Output picked right after a symbolic operator / before a keyword.
+  assert.equal(insertExpressionToken('検査001.count >', '検査001.count >'.length, '検査001.count >'.length, '検査002.count').value, '検査001.count > 検査002.count');
+  assert.equal(insertExpressionToken('and 検査002.ok', 0, 0, '検査001.ok').value, '検査001.ok and 検査002.ok');
+  // No padding inside parentheses / subscripts / function calls.
+  assert.equal(insertExpressionToken('abs()', 4, 4, '検査001.count').value, 'abs(検査001.count)');
+  assert.equal(insertExpressionToken('検査001.ok', '検査001.ok'.length, '検査001.ok'.length, ')').value, '検査001.ok)');
+  assert.equal(insertExpressionToken('検査001.count', '検査001.count'.length, '検査001.count'.length, '>=').value, '検査001.count >=');
+
+  const blocks = [
+    { name: '検査001', kind: 'inspection', inspectionType: 'gray', roiRefs: ['ROI001'] },
+    { name: 'ブロブ001', kind: 'inspection', inspectionType: 'blob', roiRefs: ['ROI001'] },
+  ];
+  // Empty final expression is allowed (always NG), not an input error.
+  assert.equal(checkExpressionSyntax('', 'final', blocks, undefined, [], true), null);
+  assert.equal(checkExpressionSyntax('', 'arithmetic', blocks, undefined, ['job.count'], false).ok, false);
+  // Division whose mock denominator evaluates to 0 is not a syntax error.
+  assert.equal(checkExpressionSyntax('検査001.count / (検査001.mean - 1) > 0', 'final', blocks, undefined, [], true).ok, true);
+  assert.equal(checkExpressionSyntax('検査001.count / 0 > 0', 'final', blocks, undefined, [], true).ok, true);
+  // Array subscripts on mock scalars are not syntax errors.
+  assert.equal(checkExpressionSyntax('ブロブ001.RetRoi[0].area > 0', 'final', blocks, undefined, [], true).ok, true);
+  assert.equal(checkExpressionSyntax('job.values[1] > 0', 'final', blocks, undefined, ['job.values'], true).ok, true);
+  assert.equal(checkExpressionSyntax('len(ブロブ001.areas) >= 1 and ブロブ001.areas[*] > 0', 'final', blocks, undefined, [], true).ok, true);
+  // Real syntax / reference errors are still reported.
+  assert.equal(checkExpressionSyntax('検査001.ok and', 'final', blocks, undefined, [], true).ok, false);
+  assert.equal(checkExpressionSyntax('無い検査.ok', 'final', blocks, undefined, [], true).ok, false);
+});
+
+test('ineffective settings warn: stopOn without job, id-only job references', () => {
+  const sys = defaultSystem();
+  const child = { id: 'j-c', name: '子ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true', units: [] };
+  const job = {
+    id: 'j-warn', name: '警告ジョブ', version: 1, imageSave: 'none', variables: [], finalJudgementExpression: 'true',
+    units: [
+      { id: 'u-rep', name: '反復001', kind: 'repeat', params: { count: 2, stopOn: 'ok' }, body: [] },
+      { id: 'u-rep-id', name: '反復002', kind: 'repeat', params: { count: 2, jobId: 'j-c' }, body: [] },
+      {
+        id: 'u-sw', name: '分岐001', kind: 'switch',
+        cases: [{ id: 'c1', label: 'default', jobId: 'j-c', units: [] }],
+      },
+      { id: 'u-call-id', name: '呼出001', kind: 'job-call', params: { jobId: 'j-c' } },
+      { id: 'u-call-both', name: '呼出002', kind: 'job-call', params: { jobName: '子ジョブ', jobId: 'stale' } },
+    ],
+  };
+  const v = validateJob(job, { system: sys, jobs: [job, child] });
+  assert.equal(v.errors.length, 0, JSON.stringify(v.errors));
+  const byPath = (path) => v.warnings.filter((w) => w.path === path);
+  assert.equal(byPath('job.units[0].params.stopOn').some((w) => w.code === 'ineffective-setting'), true);
+  assert.equal(byPath('job.units[1].params.jobId').some((w) => w.code === 'ineffective-setting' && /本体ブロックが実行/.test(w.message)), true);
+  assert.equal(byPath('job.units[2].cases[0].jobId').some((w) => w.code === 'ineffective-setting'), true);
+  assert.equal(byPath('job.units[3].params.jobId').some((w) => w.code === 'id-only-reference'), true);
+  assert.equal(byPath('job.units[4].params.jobId').some((w) => w.code === 'ineffective-setting'), true);
+  // No duplicate generic legacy warning for the same jobId keys.
+  assert.equal(v.warnings.some((w) => w.code === 'legacy-param'), false);
+  // stopOn with an execution job is effective: no warning.
+  const okJob = {
+    ...job, id: 'j-ok', name: '正常ジョブ',
+    units: [{ id: 'u-rep', name: '反復001', kind: 'repeat', params: { count: 2, stopOn: 'ok', jobName: '子ジョブ' }, body: [] }],
+  };
+  const vOk = validateJob(okJob, { system: sys, jobs: [okJob, child] });
+  assert.equal(vOk.warnings.some((w) => w.code === 'ineffective-setting'), false);
+});

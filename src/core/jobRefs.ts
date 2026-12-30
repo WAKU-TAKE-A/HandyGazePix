@@ -1,5 +1,6 @@
 import { resolveByNameOrId } from './captureRefs';
 import type { FlowUnit, Job } from './types';
+import { collectExecutedUnits } from './unitTree';
 
 export interface JobRefTarget {
   jobName?: string;
@@ -27,21 +28,13 @@ export function jobRefsOfUnit(unit: FlowUnit): JobRefTarget[] {
   return out;
 }
 
-/** Recursively collect every job reference inside a unit tree (including
- * nested switch cases and repeat bodies so hidden cycles are also caught). */
+/** Collect the job references that can actually execute inside a unit
+ * tree. Children of a job-specified repeat / switch case never run,
+ * so a job reference buried in them must not create a cycle error
+ * (the ignored-body / ignored-units warning already flags the dead
+ * children themselves). */
 export function collectJobRefsInUnits(units: FlowUnit[]): JobRefTarget[] {
-  const out: JobRefTarget[] = [];
-  const walk = (list: FlowUnit[]) => {
-    for (const u of list) {
-      out.push(...jobRefsOfUnit(u));
-      if (u.body?.length) walk(u.body);
-      for (const kase of u.cases ?? []) {
-        if (kase.units?.length) walk(kase.units);
-      }
-    }
-  };
-  walk(units);
-  return out;
+  return collectExecutedUnits(units).flatMap((u) => jobRefsOfUnit(u));
 }
 
 /** Detect direct or indirect job call recursion starting from `startJob`.

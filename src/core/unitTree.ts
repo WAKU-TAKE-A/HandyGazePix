@@ -121,6 +121,65 @@ export function collectPrecedingUnits(units: FlowUnit[], target: InsertTarget): 
   return search(units, []) ?? units;
 }
 
+function hasJobName(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/** Immediate child units that can actually execute. A repeat with an
+ * execution job (params.jobName) never runs its body, and a switch
+ * case with a jobName never runs its units; the engine has exactly
+ * this behaviour, so reference counting (job cycles, definition
+ * deletion, preview planning, expression candidates) must use the
+ * same rule instead of walking every child unconditionally. */
+export function executedChildUnits(unit: FlowUnit): FlowUnit[] {
+  if (unit.kind === 'repeat') {
+    return hasJobName(unit.params?.jobName) ? [] : [...(unit.body ?? [])];
+  }
+  if (unit.kind === 'switch') {
+    return (unit.cases ?? []).flatMap((kase) =>
+      hasJobName(kase.jobName) ? [] : [...(kase.units ?? [])],
+    );
+  }
+  return [];
+}
+
+/** Every unit that can execute, depth-first, parents before children.
+ * Dead children of a job-specified repeat / switch case are excluded
+ * (including anything nested inside them). */
+export function collectExecutedUnits(units: FlowUnit[] | undefined): FlowUnit[] {
+  const out: FlowUnit[] = [];
+  const walk = (list: FlowUnit[] | undefined) => {
+    for (const unit of list ?? []) {
+      out.push(unit);
+      walk(executedChildUnits(unit));
+    }
+  };
+  walk(units);
+  return out;
+}
+
+/** Blocks whose outputs a repeat's until expression may reference:
+ * the blocks before the repeat plus the executed blocks inside its
+ * body (until is evaluated after each body iteration). The repeat
+ * block itself is excluded: its own outputs are only set after the
+ * whole repeat finishes, so it can never be read from until. When an
+ * execution job is specified the body does not run, so its blocks
+ * are excluded too. */
+export function repeatUntilBlocks<T extends { name: string }>(
+  priorBlocks: T[],
+  unit: FlowUnit,
+): (T | FlowUnit)[] {
+  if (unit.kind !== 'repeat') return [...priorBlocks];
+  const seen = new Set(priorBlocks.map((b) => b.name));
+  const out: (T | FlowUnit)[] = [...priorBlocks];
+  for (const bodyUnit of collectExecutedUnits(executedChildUnits(unit))) {
+    if (bodyUnit.id === unit.id || seen.has(bodyUnit.name)) continue;
+    seen.add(bodyUnit.name);
+    out.push(bodyUnit);
+  }
+  return out;
+}
+
 export function moveUnitInList(list: FlowUnit[], index: number, dir: -1 | 1): FlowUnit[] {
   const j = index + dir;
   if (j < 0 || j >= list.length) return list;

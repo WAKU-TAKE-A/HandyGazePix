@@ -1,22 +1,22 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ExpressionEvaluator } from '../core/expression';
-import { findUnitType } from '../core/unitCatalog';
+import {
+  checkExpressionSyntax,
+  insertExpressionToken,
+  outputsForBlock,
+  type ExpressionBlockSource,
+  type ExpressionInputMode,
+} from '../core/expressionInput';
 import { SelectionPicker, type SelectionItem } from './SelectionPicker';
 
-export interface ExpressionBlockSource {
-  name: string;
-  kind: string;
-  inspectionType?: string;
-  roiRefs?: string[];
-}
+export type { ExpressionBlockSource };
 
 export interface ExpressionInputProps {
   value: string;
   onChange: (next: string) => void;
   placeholder?: string;
   multiline?: boolean;
-  mode: 'final' | 'unit-judgement' | 'condition' | 'arithmetic';
+  mode: ExpressionInputMode;
   blocks?: ExpressionBlockSource[];
   selfBlock?: ExpressionBlockSource;
   variableNames?: string[];
@@ -42,80 +42,6 @@ const FUNCTIONS: { label: string; insert: string }[] = [
 const BOOL_OPS = ['and', 'or', '=', '!=', '>=', '<=', '>', '<', '(', ')', 'OK', 'NG', 'true', 'false', '+', '-', '*', '/'];
 const ARITH_OPS = ['=', '+', '-', '*', '/', '%', '(', ')', '"'];
 
-function outputsForBlock(b: ExpressionBlockSource, includeJudgement: boolean): { key: string; label: string }[] {
-  const def = findUnitType(b.kind, b.inspectionType);
-  const out: { key: string; label: string }[] = [];
-  if (includeJudgement) {
-    out.push({ key: 'ok', label: 'ok（OK判定）' });
-    out.push({ key: 'ng', label: 'ng（NG判定）' });
-    out.push({ key: '判定', label: '判定（"OK" / "NG"）' });
-  }
-  for (const o of def?.outputs ?? []) {
-    out.push({ key: o.key, label: `${o.key}（${o.label}）` });
-  }
-  if (!includeJudgement && (b.roiRefs?.length ?? 0) > 1) {
-    for (const r of b.roiRefs ?? []) {
-      for (const o of def?.outputs ?? []) {
-        out.push({ key: `${r}.${o.key}`, label: `${r}.${o.key}（${o.label}）` });
-      }
-    }
-  }
-  return out;
-}
-
-function checkSyntax(
-  text: string,
-  mode: ExpressionInputProps['mode'],
-  blocks: ExpressionBlockSource[],
-  selfBlock: ExpressionBlockSource | undefined,
-  variableNames: string[],
-  allowEmpty: boolean,
-): { ok: boolean; message: string } | null {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    if (allowEmpty) return null;
-    return { ok: false, message: '式が未入力です' };
-  }
-  const varSet = new Set(variableNames);
-  const blockNames = blocks.map((b) => b.name);
-  const selfOutputs = new Set(
-    (selfBlock ? outputsForBlock(selfBlock, true) : []).map((o) => o.key),
-  );
-  const resolveMock = (name: string): number => {
-    if (varSet.has(name)) return 1;
-    if (mode === 'unit-judgement') {
-      if (selfOutputs.has(name) || selfOutputs.has(name.split('.')[0])) return 1;
-      // Allow ROI-qualified output keys inside a block expression.
-      if (selfBlock?.roiRefs?.some((r) => name.startsWith(`${r}.`))) return 1;
-      throw new Error(`未知の出力: ${name}`);
-    }
-    for (const b of blockNames) {
-      if (name.startsWith(`${b}.`)) return 1;
-    }
-    throw new Error(`参照できません: ${name}`);
-  };
-  const evaluator = new ExpressionEvaluator(resolveMock, true);
-  try {
-    if (mode === 'arithmetic') {
-      const lines = trimmed.split('\n').filter((l) => l.trim());
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const m = line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);
-        if (!m) return { ok: false, message: `${i + 1}行目: 代入式「変数 = 式」にしてください` };
-        if (varSet.size > 0 && !varSet.has(m[1])) {
-          return { ok: false, message: `${i + 1}行目: 代入先「${m[1]}」が未宣言です` };
-        }
-        evaluator.evaluate(m[2]);
-      }
-      return { ok: true, message: '構文OK' };
-    }
-    evaluator.evaluate(trimmed);
-    return { ok: true, message: '構文OK' };
-  } catch (e) {
-    return { ok: false, message: e instanceof Error ? e.message : String(e) };
-  }
-}
-
 export function ExpressionInput({
   value,
   onChange,
@@ -131,23 +57,14 @@ export function ExpressionInput({
   const [picker, setPicker] = useState<null | 'block' | 'output' | 'var' | 'fn' | 'preset'>(null);
   const [pickedBlock, setPickedBlock] = useState<ExpressionBlockSource | null>(null);
 
-  const insertAtCursor = (token: string, pad = false) => {
-    const len = value.length;
-    const start = Math.max(0, Math.min(len, selRef.current.start));
-    const end = Math.max(start, Math.min(len, selRef.current.end));
-    const before = value.slice(0, start);
-    const after = value.slice(end);
-    const needsLeftSpace = pad && before.length > 0 && !/[\s(\n]$/.test(before);
-    const needsRightSpace = pad && after.length > 0 && !/^[\s)\n]/.test(after);
-    const inserted = `${needsLeftSpace ? ' ' : ''}${token}${needsRightSpace ? ' ' : ''}`;
-    const next = `${before}${inserted}${after}`;
-    const caret = before.length + inserted.length;
-    selRef.current = { start: caret, end: caret };
-    onChange(next);
+  const insertAtCursor = (token: string) => {
+    const next = insertExpressionToken(value, selRef.current.start, selRef.current.end, token);
+    selRef.current = { start: next.caret, end: next.caret };
+    onChange(next.value);
   };
 
   const check = useMemo(
-    () => checkSyntax(value, mode, blocks, selfBlock, variableNames, allowEmpty),
+    () => checkExpressionSyntax(value, mode, blocks, selfBlock, variableNames, allowEmpty),
     [value, mode, blocks, selfBlock, variableNames, allowEmpty],
   );
 
@@ -243,7 +160,7 @@ export function ExpressionInput({
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.opRow}>
         {ops.map((op) => (
-          <Pressable key={op} style={styles.opChip} onPress={() => insertAtCursor(op, !['(', ')', '"'].includes(op))}>
+          <Pressable key={op} style={styles.opChip} onPress={() => insertAtCursor(op)}>
             <Text style={styles.opChipText}>{op}</Text>
           </Pressable>
         ))}
@@ -265,9 +182,9 @@ export function ExpressionInput({
             return;
           }
           if (picker === 'output') {
-            insertAtCursor(pickedBlock ? `${pickedBlock.name}.${val}` : val, false);
+            insertAtCursor(pickedBlock ? `${pickedBlock.name}.${val}` : val);
           } else if (picker === 'var' || picker === 'fn') {
-            insertAtCursor(val, false);
+            insertAtCursor(val);
           } else if (picker === 'preset') {
             onChange(val);
             selRef.current = { start: val.length, end: val.length };

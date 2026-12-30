@@ -1,5 +1,5 @@
 import type { FlowUnit, Job, SystemDef } from './types';
-import { collectUnits } from './validate';
+import { collectExecutedUnits } from './unitTree';
 import { jobRefsOfUnit } from './jobRefs';
 
 // Reference analysis for definition deletion (2026-12-24 user
@@ -68,7 +68,10 @@ export function collectReferences(system: SystemDef, jobs: Job[]): ReferenceMap 
 
   // Job references.
   for (const job of jobs) {
-    const units = collectUnits(job.units);
+    // Only references that can execute block deletion: a reference
+    // inside the dead body/units of a job-specified repeat or switch
+    // case never runs, so it must not keep a definition undeletable.
+    const units = collectExecutedUnits(job.units);
     const blockNames = new Set(units.map((u) => u.name));
     const referrer = (unit: FlowUnit) => `ジョブ「${job.name}」ブロック「${unit.name}」`;
     for (const unit of units) {

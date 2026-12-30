@@ -15,7 +15,7 @@ import { invalidateOnnxSessions, probeOnnxInput } from './src/platform/onnxInspe
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
 import { AUTH_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, sourceKindLabel, stopOnLabel, unitKindLabel } from './src/core/labels';
 import { ExecutionEngine } from './src/core/engine';
-import { collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById, type InsertTarget, type UnitParent } from './src/core/unitTree';
+import { collectExecutedUnits, collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById, type InsertTarget, type UnitParent } from './src/core/unitTree';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
 import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
@@ -88,7 +88,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.23';
+const JS_BUILD='2026-12-23.24';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -1007,13 +1007,15 @@ function AppInner(){
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
         <Text style={styles.cardTitle}>{job.name}</Text>
         <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
-        <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>setJobs(prev=>renameJob(prev,job.id,name))}/>
+        <Text style={styles.label}>ジョブ名</Text><TextInput key={`job-name-${job.id}-${job.name}`} style={styles.input} defaultValue={job.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(name.trim()&&name!==job.name)setJobs(prev=>renameJob(prev,job.id,name))}}/>
+        <Text style={styles.meta}>改名の確定は入力欄を離れたときです。空欄では確定しません（参照は壊れません）。</Text>
         <Text style={styles.label}>終了判定式</Text>
         <ExpressionInput
           mode="final"
+          allowEmpty
           value={job.finalJudgementExpression}
-          placeholder="例: 濃淡検査001.ok and ブロブ検査001.ok"
-          blocks={collectUnits(job.units)}
+          placeholder="例: 濃淡検査001.ok and ブロブ検査001.ok（空欄=常にNG）"
+          blocks={collectExecutedUnits(job.units)}
           variableNames={[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`)}
           onChange={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}
         />

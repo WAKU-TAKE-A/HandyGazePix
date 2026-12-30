@@ -7,6 +7,7 @@ import {
 } from './defaults';
 import { renameBlockInJob } from './renames';
 import type { FlowUnit, Job, SystemDef } from './types';
+import { updateUnitById } from './unitTree';
 import { validateJob } from './validate';
 
 // Block JSON mode apply: the edited block goes through the same
@@ -22,6 +23,29 @@ export type ApplyBlockJsonResult =
   | { ok: true; system: SystemDef; jobs: Job[] }
   | { ok: false; error: string };
 
+/** Locate a unit anywhere in the tree (top level, switch case units,
+ * repeat body, and deeper nesting), returning the validation path
+ * prefix for it (e.g. job.units[1].cases[0].units[2]). */
+function findUnitPath(
+  units: FlowUnit[],
+  unitId: string,
+  prefix: string,
+): { unit: FlowUnit; path: string } | null {
+  for (const [i, unit] of units.entries()) {
+    const path = `${prefix}[${i}]`;
+    if (unit.id === unitId) return { unit, path };
+    for (const [j, kase] of (unit.cases ?? []).entries()) {
+      const found = findUnitPath(kase.units ?? [], unitId, `${path}.cases[${j}].units`);
+      if (found) return found;
+    }
+    if (unit.body) {
+      const found = findUnitPath(unit.body, unitId, `${path}.body`);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 export function applyBlockJson(
   system: SystemDef,
   jobs: Job[],
@@ -31,13 +55,13 @@ export function applyBlockJson(
 ): ApplyBlockJsonResult {
   const job = jobs.find((j) => j.id === jobId);
   if (!job) return { ok: false, error: '対象ジョブがありません' };
-  const index = job.units.findIndex((u) => u.id === unitId);
-  if (index < 0) return { ok: false, error: '対象ブロックがありません' };
+  const found = findUnitPath(job.units, unitId, 'job.units');
+  if (!found) return { ok: false, error: '対象ブロックがありません' };
   let candidateJob: Job = {
     ...job,
-    units: job.units.map((u) => (u.id === unitId ? { ...next, id: unitId, name: u.name } : u)),
+    units: updateUnitById(job.units, unitId, (u) => ({ ...next, id: unitId, name: u.name })),
   };
-  if (next.name !== job.units[index].name) {
+  if (next.name !== found.unit.name) {
     candidateJob = renameBlockInJob(candidateJob, unitId, next.name);
   }
   let migrated = migrateInlinePreprocess(system, jobs.map((j) => (j.id === jobId ? candidateJob : j)));
@@ -53,7 +77,7 @@ export function applyBlockJson(
   }
   const migratedJob = migrated.jobs.find((j) => j.id === jobId) ?? candidateJob;
   const result = validateJob(migratedJob, { system: migrated.system, jobs: migrated.jobs });
-  const prefix = `job.units[${index}]`;
+  const prefix = found.path;
   const relevant = [
     ...result.errors,
     ...result.needsReassign,
@@ -63,7 +87,9 @@ export function applyBlockJson(
       issue.path === prefix ||
       issue.path.startsWith(`${prefix}.`) ||
       issue.path.startsWith(`${prefix}[`) ||
-      issue.code === 'duplicate-name',
+      // A duplicate unit name created by this edit blocks it; a
+      // pre-existing duplicate job name (path job.name) does not.
+      (issue.code === 'duplicate-name' && issue.path === 'job.units'),
   );
   if (relevant.length) {
     return { ok: false, error: relevant.map((issue) => `${issue.path}: ${issue.message}`).join('\n') };
