@@ -105,12 +105,32 @@ export async function orbMatch(
   return native.orbMatch(templatePath, imagePath, options);
 }
 
+export async function orbMatchBuffer(
+  templatePath: string,
+  grayBytes: Uint8Array,
+  width: number,
+  height: number,
+  options: OrbOptions = {},
+): Promise<OrbResult> {
+  return native.orbMatchBuffer(templatePath, grayBytes, width, height, options);
+}
+
 export async function shapeMatch(
   templatePath: string,
   imagePath: string,
   options: ShapeOptions = {},
 ): Promise<ShapeResult> {
   return native.shapeMatch(templatePath, imagePath, options);
+}
+
+export async function shapeMatchBuffer(
+  templatePath: string,
+  grayBytes: Uint8Array,
+  width: number,
+  height: number,
+  options: ShapeOptions = {},
+): Promise<ShapeResult> {
+  return native.shapeMatchBuffer(templatePath, grayBytes, width, height, options);
 }
 
 export interface AdbRequestEvent {

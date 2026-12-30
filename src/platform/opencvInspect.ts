@@ -101,28 +101,292 @@ function matMetaFromBase64(cv: any, mat: any, base64: string): { cols: number; r
   };
 }
 
+// Run-scoped OpenCV Mat cache: keeps decoded raw frames and preprocessed
+// result Mats alive across blocks within a single job run (including
+// run-log overlay previews) so we don't re-decode base64 or re-run
+// preprocess groups for every block.
+type DecodedMatEntry = { mat: any; width: number; height: number; channels: 1 | 3 };
+type PreprocessedMatEntry = { mat: any; domainMask: any | null; channels: 1 | 3; width: number; height: number };
+const RUN_DECODED_MAX = 2;
+const RUN_PREPROCESS_MAX = 4;
+let runScopeDepth = 0;
+let runScopeCv: any = null;
+const runDecodedCache = new Map<string, DecodedMatEntry>();
+const runPreprocessCache = new Map<string, PreprocessedMatEntry>();
+
+function isMatIdReferenced(id: string): boolean {
+  for (const e of runDecodedCache.values()) {
+    if (e.mat?.id === id) return true;
+  }
+  for (const e of runPreprocessCache.values()) {
+    if (e.mat?.id === id || e.domainMask?.id === id) return true;
+  }
+  return false;
+}
+
+function cachedMatIds(): string[] {
+  const ids = new Set<string>();
+  for (const e of runDecodedCache.values()) {
+    if (e.mat?.id) ids.add(e.mat.id);
+  }
+  for (const e of runPreprocessCache.values()) {
+    if (e.mat?.id) ids.add(e.mat.id);
+    if (e.domainMask?.id) ids.add(e.domainMask.id);
+  }
+  return [...ids];
+}
+
+export function beginOpenCVRunScope(): void {
+  runScopeDepth += 1;
+}
+
+export function endOpenCVRunScope(): void {
+  runScopeDepth = Math.max(0, runScopeDepth - 1);
+  if (runScopeDepth === 0) {
+    const cv = runScopeCv;
+    runDecodedCache.clear();
+    runPreprocessCache.clear();
+    runScopeCv = null;
+    cv?.clearBuffers?.();
+  }
+}
+
+function releaseTempBuffers(cv: any): void {
+  if (runScopeDepth > 0) {
+    const keep = cachedMatIds();
+    if (keep.length > 0 && typeof cv.clearBuffers === 'function') {
+      cv.clearBuffers(keep);
+      return;
+    }
+  }
+  cv.clearBuffers?.();
+}
+
+function preprocessCacheKey(uri: string, groups: any[]): string | null {
+  for (const g of groups ?? []) {
+    for (const r of g?.rois ?? []) {
+      if (r?.shape === 'region' && (r.region?.runs?.length ?? 0) > 512) {
+        return null;
+      }
+    }
+  }
+  return `${uri}\0${JSON.stringify(groups ?? [])}`;
+}
+
+async function getDecodedFrameMat(
+  cv: any,
+  uri: string,
+  fallbackW: number,
+  fallbackH: number,
+): Promise<{ entry: DecodedMatEntry; base64Ms: number; decodeMs: number; cacheHit: boolean }> {
+  if (runScopeDepth > 0) {
+    runScopeCv = cv;
+    const hit = runDecodedCache.get(uri);
+    if (hit) {
+      runDecodedCache.delete(uri);
+      runDecodedCache.set(uri, hit);
+      return { entry: hit, base64Ms: 0, decodeMs: 0, cacheHit: true };
+    }
+  }
+  const base64Started = Date.now();
+  const base64 = await frameBase64(uri);
+  const base64Ms = Date.now() - base64Started;
+  const decodeStarted = Date.now();
+  const mat = cv.base64ToMat(base64);
+  const decodeMs = Date.now() - decodeStarted;
+  const matMeta = matMetaFromBase64(cv, mat, base64);
+  const entry: DecodedMatEntry = {
+    mat,
+    width: (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : fallbackW,
+    height: (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : fallbackH,
+    channels: matMeta?.channels ?? 3,
+  };
+  if (runScopeDepth > 0) {
+    runDecodedCache.set(uri, entry);
+    if (runDecodedCache.size > RUN_DECODED_MAX) {
+      const oldestKey = runDecodedCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = runDecodedCache.get(oldestKey)!;
+        runDecodedCache.delete(oldestKey);
+        if (oldest.mat?.id && !isMatIdReferenced(oldest.mat.id)) {
+          cv.releaseBuffers?.([oldest.mat.id]);
+        }
+      }
+    }
+  }
+  return { entry, base64Ms, decodeMs, cacheHit: false };
+}
+
+async function getPreprocessedMat(
+  cv: any,
+  uri: string,
+  groups: any[],
+  fallbackW: number,
+  fallbackH: number,
+): Promise<{ applied: PreprocessedMatEntry; base64Ms: number; decodeMs: number; cacheHit: boolean }> {
+  const hasEnabled = (groups ?? []).some((g: any) => (g?.steps ?? []).some((st: any) => st?.enabled !== false));
+  const key = runScopeDepth > 0 && hasEnabled ? preprocessCacheKey(uri, groups) : null;
+  if (key) {
+    runScopeCv = cv;
+    const hit = runPreprocessCache.get(key);
+    if (hit) {
+      runPreprocessCache.delete(key);
+      runPreprocessCache.set(key, hit);
+      return { applied: hit, base64Ms: 0, decodeMs: 0, cacheHit: true };
+    }
+  }
+  const decoded = await getDecodedFrameMat(cv, uri, fallbackW, fallbackH);
+  if (!hasEnabled) {
+    return {
+      applied: {
+        mat: decoded.entry.mat,
+        domainMask: null,
+        channels: decoded.entry.channels,
+        width: decoded.entry.width,
+        height: decoded.entry.height,
+      },
+      base64Ms: decoded.base64Ms,
+      decodeMs: decoded.decodeMs,
+      cacheHit: decoded.cacheHit,
+    };
+  }
+  const applied = applyGroups(
+    cv,
+    decoded.entry.mat,
+    groups,
+    decoded.entry.width,
+    decoded.entry.height,
+    decoded.entry.channels,
+  );
+  if (key) {
+    runPreprocessCache.set(key, applied);
+    if (runPreprocessCache.size > RUN_PREPROCESS_MAX) {
+      const oldestKey = runPreprocessCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldest = runPreprocessCache.get(oldestKey)!;
+        runPreprocessCache.delete(oldestKey);
+        const toRelease: string[] = [];
+        if (oldest.mat?.id && !isMatIdReferenced(oldest.mat.id)) toRelease.push(oldest.mat.id);
+        if (oldest.domainMask?.id && !isMatIdReferenced(oldest.domainMask.id)) toRelease.push(oldest.domainMask.id);
+        if (toRelease.length > 0) cv.releaseBuffers?.(toRelease);
+      }
+    }
+  }
+  return { applied, base64Ms: decoded.base64Ms, decodeMs: decoded.decodeMs, cacheHit: false };
+}
+
+function createZeroMask(cv: any, width: number, height: number): any {
+  const mat = cv.createObject('mat', height, width, CV_8UC1);
+  if (width > 0 && height > 0) {
+    cv.invoke(
+      'rectangle',
+      mat,
+      cv.createObject('point', 0, 0),
+      cv.createObject('point', width - 1, height - 1),
+      cv.createObject('scalar', 0),
+      -1,
+      8,
+    );
+  }
+  return mat;
+}
+
 function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: number, offsetY: number): any {
+  if (roi.shape === 'rect') {
+    const mat = createZeroMask(cv, width, height);
+    const x0 = Math.max(0, Math.floor(roi.x - offsetX));
+    const y0 = Math.max(0, Math.floor(roi.y - offsetY));
+    const x1 = Math.min(width, Math.ceil(roi.x + roi.width - offsetX));
+    const y1 = Math.min(height, Math.ceil(roi.y + roi.height - offsetY));
+    if (x1 > x0 && y1 > y0) {
+      cv.invoke(
+        'rectangle',
+        mat,
+        cv.createObject('point', x0, y0),
+        cv.createObject('point', x1 - 1, y1 - 1),
+        cv.createObject('scalar', 255),
+        -1,
+        8,
+      );
+    }
+    if (roi.maskMode === 'outside') cv.invoke('bitwise_not', mat, mat);
+    return mat;
+  }
+  if (roi.shape === 'circle') {
+    const mat = createZeroMask(cv, width, height);
+    const rx = Math.max(0, Math.round(roi.width / 2));
+    const ry = Math.max(0, Math.round(roi.height / 2));
+    if (rx > 0 && ry > 0) {
+      const cx = Math.round(roi.x + roi.width / 2 - offsetX);
+      const cy = Math.round(roi.y + roi.height / 2 - offsetY);
+      cv.invoke(
+        'ellipse',
+        mat,
+        cv.createObject('point', cx, cy),
+        cv.createObject('size', rx, ry),
+        0,
+        0,
+        360,
+        cv.createObject('scalar', 255),
+        -1,
+        8,
+      );
+    }
+    if (roi.maskMode === 'outside') cv.invoke('bitwise_not', mat, mat);
+    return mat;
+  }
+  if (roi.shape === 'annulus') {
+    const mat = createZeroMask(cv, width, height);
+    const rx = Math.max(0, Math.round(roi.width / 2));
+    const ry = Math.max(0, Math.round(roi.height / 2));
+    if (rx > 0 && ry > 0) {
+      const cx = Math.round(roi.x + roi.width / 2 - offsetX);
+      const cy = Math.round(roi.y + roi.height / 2 - offsetY);
+      cv.invoke(
+        'ellipse',
+        mat,
+        cv.createObject('point', cx, cy),
+        cv.createObject('size', rx, ry),
+        0,
+        0,
+        360,
+        cv.createObject('scalar', 255),
+        -1,
+        8,
+      );
+      const ratio = Math.max(0, Math.min(1, Number(roi.innerRadius ?? 0)));
+      const irx = Math.round(rx * ratio);
+      const iry = Math.round(ry * ratio);
+      if (irx > 0 && iry > 0) {
+        cv.invoke(
+          'ellipse',
+          mat,
+          cv.createObject('point', cx, cy),
+          cv.createObject('size', irx, iry),
+          0,
+          0,
+          360,
+          cv.createObject('scalar', 0),
+          -1,
+          8,
+        );
+      }
+    }
+    if (roi.maskMode === 'outside') cv.invoke('bitwise_not', mat, mat);
+    return mat;
+  }
   if (roi.shape === 'region' && roi.region) {
     // Produced region ROI: fill its runs directly (data, not pixel tests).
     const buf = new Uint8Array(width * height);
     const runs = roi.region.runs;
+    if (roi.maskMode === 'outside') buf.fill(255);
+    const fillVal = roi.maskMode === 'outside' ? 0 : 255;
     for (let i = 0; i < runs.length; i += 3) {
       const y = runs[i] - offsetY;
       if (y < 0 || y >= height) continue;
       const x0 = Math.max(0, runs[i + 1] - offsetX);
       const x1 = Math.min(width, runs[i + 2] - offsetX);
-      if (x1 > x0) buf.fill(roi.maskMode === 'outside' ? 0 : 255, y * width + x0, y * width + x1);
-    }
-    if (roi.maskMode === 'outside') {
-      // Start from all-255: redo as complement.
-      buf.fill(255);
-      for (let i = 0; i < runs.length; i += 3) {
-        const y = runs[i] - offsetY;
-        if (y < 0 || y >= height) continue;
-        const x0 = Math.max(0, runs[i + 1] - offsetX);
-        const x1 = Math.min(width, runs[i + 2] - offsetX);
-        if (x1 > x0) buf.fill(0, y * width + x0, y * width + x1);
-      }
+      if (x1 > x0) buf.fill(fillVal, y * width + x0, y * width + x1);
     }
     return cv.bufferToMat('uint8', height, width, 1, buf);
   }
@@ -615,13 +879,6 @@ function applySteps(
 
 
 function buildRoiMask(cv: any, width: number, height: number, roi: Roi): any {
-  if (roi.shape === 'rect' && roi.maskMode === 'inside') {
-    const buf = new Uint8Array(width * height);
-    const x0 = Math.max(0, Math.floor(roi.x)), x1 = Math.min(width, Math.ceil(roi.x + roi.width));
-    const y0 = Math.max(0, Math.floor(roi.y)), y1 = Math.min(height, Math.ceil(roi.y + roi.height));
-    for (let y = y0; y < y1; y++) buf.fill(255, y * width + x0, y * width + x1);
-    return cv.bufferToMat('uint8', height, width, 1, buf);
-  }
   return buildMask(cv, width, height, roi, 0, 0);
 }
 
@@ -674,6 +931,8 @@ function applyGroups(
     if (hasResizeStep(steps)) {
       throw new Error('リサイズは前処理ROIを指定した状態では使えません（画像全体に適用してください）');
     }
+    // Never mutate the caller's cached raw frame Mat in place.
+    if (mat === matIn) mat = cv.invoke('clone', mat);
     const rois = group.rois as Roi[];
     const groupStartChannels = channels;
     const snapshot = rois.length > 1 ? cv.invoke('clone', mat) : null;
@@ -739,32 +998,19 @@ export async function inspectWithOpenCV(
 
   const started = Date.now();
   if (type === 'analog-meter') {
-    const result = await inspectAnalogMeter(cv, unit, frame);
-    logDebug('info', 'native', 'opencv_inspect:analog-meter', { ms: Date.now() - started });
-    cv.clearBuffers?.();
-    return result;
+    try {
+      const result = await inspectAnalogMeter(cv, unit, frame);
+      logDebug('info', 'native', 'opencv_inspect:analog-meter', { ms: Date.now() - started });
+      return result;
+    } finally {
+      releaseTempBuffers(cv);
+    }
   }
+  try {
   const roi = unit.rois?.[0];
-  const base64Started = Date.now();
-  const base64 = await frameBase64(frame.uri);
-  const base64Ms = Date.now() - base64Started;
-  const decodeStarted = Date.now();
-  let mat = cv.base64ToMat(base64); // BGR or grayscale, full resolution
-  const decodeMs = Date.now() - decodeStarted;
-  const matMeta = matMetaFromBase64(cv, mat, base64);
-  const rawW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
-  const rawH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
-  // Raw channel count from the Mat type already fetched above
-  // (CV type = depth + (channels-1) << 3). A grayscale file is 1-channel
-  // from the start; color steps on it are reasoned errors.
-  const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
-  // Preprocess first on the full frame, carrying the domain and any
-  // resized dimensions: a group without ROI is full-frame, with ROI it
-  // restricts the domain to the ROI union. Then crop to the inspection
-  // ROI in the resulting coordinate system.
   const groups = groupsOf(unit);
-  const applied = applyGroups(cv, mat, groups, rawW, rawH, rawChannels);
-  mat = applied.mat;
+  const { applied, base64Ms, decodeMs } = await getPreprocessedMat(cv, frame.uri, groups, frame.width, frame.height);
+  let mat = applied.mat;
   const effectiveFrame: FrameRef = applied.width !== frame.width || applied.height !== frame.height
     ? { ...frame, width: applied.width, height: applied.height }
     : frame;
@@ -1002,20 +1248,29 @@ export async function inspectWithOpenCV(
     const hierBuf = cv.matToBuffer(hierarchy, 'int32').buffer as Int32Array;
     const outer = contourPoints.filter((_, ci) => hierBuf[ci * 4 + 3] === -1);
     const minArea = Math.max(1, Math.round(Number(unit.params?.minArea ?? 10)));
-    type Comp = { points: { x: number; y: number }[]; area: number; dist?: any };
+    type Comp = {
+      points: { x: number; y: number }[];
+      area: number;
+      inscribedCircle?: { centerX: number; centerY: number; radius: number; area: number };
+    };
     const components: Comp[] = [];
-    // Distance transform once for inscribed circle (OpenCV), values are data.
-    let distBuf: Float32Array | null = null;
+    // Distance transform stays inside OpenCV Mat for inscribed-circle;
+    // per-component crop + inRange + minMaxLoc avoids transferring full
+    // Float32/Int32 buffers back to JS.
+    let distMat: any = null;
     if (shape === 'inscribed-circle') {
-      const dist = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('distanceTransform', binary, dist, 2, 5); // DIST_L2=2, mask 5
-      distBuf = cv.matToBuffer(dist, 'float32').buffer as Float32Array;
+      distMat = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('distanceTransform', binary, distMat, 2, 5); // DIST_L2=2, mask 5
     }
     for (let i = 1; i < n; i++) {
+      const bx = statsBuf.buffer[i * 5];
+      const by = statsBuf.buffer[i * 5 + 1];
+      const bw = statsBuf.buffer[i * 5 + 2];
+      const bh = statsBuf.buffer[i * 5 + 3];
       const area = statsBuf.buffer[i * 5 + 4];
       if (area < minArea) continue;
-      const cx = statsBuf.buffer[i * 5] + statsBuf.buffer[i * 5 + 2] / 2;
-      const cy = statsBuf.buffer[i * 5 + 1] + statsBuf.buffer[i * 5 + 3] / 2;
+      const cx = bx + bw / 2;
+      const cy = by + bh / 2;
       // Nearest outer contour by centroid of its points.
       let bestPts: { x: number; y: number }[] | null = null;
       let bestDist = Infinity;
@@ -1028,15 +1283,22 @@ export async function inspectWithOpenCV(
       }
       if (!bestPts) continue;
       const points = bestPts.map((q) => ({ x: q.x + b.x0, y: q.y + b.y0 }));
-      let dist: any;
-      if (distBuf) {
-        // Restrict distance values to this component via label buffer.
-        const labelBuf = cv.matToBuffer(labels, 'int32').buffer as Int32Array;
-        const masked = new Float32Array(distBuf.length);
-        for (let k = 0; k < distBuf.length; k++) if (labelBuf[k] === i) masked[k] = distBuf[k];
-        dist = { data: masked, width, height, offsetX: b.x0, offsetY: b.y0 };
+      let inscribedCircle: Comp['inscribedCircle'];
+      if (distMat && bw > 0 && bh > 0) {
+        const distCrop = cropMat(cv, distMat, bx, by, bw, bh);
+        const labelCrop = cropMat(cv, labels, bx, by, bw, bh);
+        const compMask = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('inRange', labelCrop, cv.createObject('scalar', i), cv.createObject('scalar', i), compMask);
+        const mm = cv.invoke('minMaxLoc', distCrop, compMask);
+        const radius = Math.max(0, Number(mm.maxVal ?? 0));
+        inscribedCircle = {
+          centerX: Number(mm.maxX ?? 0) + bx + b.x0,
+          centerY: Number(mm.maxY ?? 0) + by + b.y0,
+          radius,
+          area: Math.PI * radius * radius,
+        };
       }
-      components.push({ points, area, dist });
+      components.push({ points, area, inscribedCircle });
     }
     components.sort((a, c) => c.area - a.area);
     const selected = String(unit.params?.target ?? 'largest') === 'all' ? components : components.slice(0, 1);
@@ -1238,8 +1500,10 @@ export async function inspectWithOpenCV(
     base64Ms,
     decodeMs,
   });
-  cv.clearBuffers?.();
   return result;
+  } finally {
+    releaseTempBuffers(cv);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1294,12 +1558,7 @@ async function inspectAnalogMeter(
   const centerCorrectionDeg = num('centerCorrectionDeg', 0);
   const monoConversion = 'gray';
 
-  const base64 = await frameBase64(frame.uri);
-  const srcMat = cv.base64ToMat(base64);
-  const matMeta = matMetaFromBase64(cv, srcMat, base64);
-  const rawW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
-  const rawH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
-  const applied = applyGroups(cv, srcMat, groupsOf(unit), rawW, rawH, matMeta?.channels ?? 3);
+  const { applied } = await getPreprocessedMat(cv, frame.uri, groupsOf(unit), frame.width, frame.height);
   const mat = applied.mat;
   const outW = applied.width;
   const outH = applied.height;
@@ -1520,69 +1779,54 @@ export async function preprocessPreview(
   }
   const groups = (stepsOrGroups ?? []).map((g: any) =>
     g && Array.isArray(g.steps) ? g : { steps: [g] });
-  const flat = groups.flatMap((g: any) => g.steps);
-  const base64 = await frameBase64(uri);
-  const src = cv.base64ToMat(base64);
-  const matMeta = matMetaFromBase64(cv, src, base64);
-  const frameSize = size?.width && size?.height
-    ? size
-    : (matMeta?.cols ?? 0) > 0 && (matMeta?.rows ?? 0) > 0
-      ? { width: matMeta!.cols, height: matMeta!.rows }
-      : opts?.domain
-        ? { width: opts.domain.width, height: opts.domain.height }
-        : undefined;
-  let mat: any;
-  let domainMask: any | null = null;
-  if (groups.some((g: any) => g.rois?.length)) {
-    if (!frameSize) throw new Error('ROI付き前処理のプレビューには画像サイズが必要です');
-    const applied = applyGroups(cv, src, groups, frameSize.width, frameSize.height, matMeta?.channels ?? 3);
-    mat = applied.mat;
-    domainMask = applied.domainMask;
-  } else {
-    // No ROI groups: the only domain restriction can come from the
-    // caller's frame domain; auto-threshold histograms still see valid
-    // pixels only.
-    const validMask = opts?.domain && frameSize
-      ? normalizeMask(cv, maskFromRegion(cv, opts.domain, frameSize.width, frameSize.height), frameSize.width, frameSize.height)
-      : null;
-    const applied = applySteps(cv, src, flat, matMeta?.channels ?? 3, validMask, frameSize?.width ?? 0, frameSize?.height ?? 0);
-    mat = applied.mat;
-    domainMask = applied.validMask;
+  try {
+    const { applied } = await getPreprocessedMat(cv, uri, groups, size?.width ?? 0, size?.height ?? 0);
+    const frameSize = size?.width && size?.height
+      ? size
+      : applied.width > 0 && applied.height > 0
+        ? { width: applied.width, height: applied.height }
+        : opts?.domain
+          ? { width: opts.domain.width, height: opts.domain.height }
+          : undefined;
+    let mat: any = applied.mat;
+    let domainMask: any | null = applied.domainMask;
+    if (opts?.domain && frameSize) {
+      domainMask = normalizeMask(
+        cv,
+        andMask(cv, domainMask, maskFromRegion(cv, opts.domain, frameSize.width, frameSize.height)),
+        frameSize.width,
+        frameSize.height,
+      );
+    }
+    if (opts?.mask && frameSize) {
+      // Caller-supplied measurement mask (ROI ∩ domain, e.g. ONNX
+      // input): darken outside it the same way, so non-processing-area
+      // pixels never enter the model at full brightness.
+      domainMask = normalizeMask(
+        cv,
+        andMask(cv, domainMask, maskFromRegion(cv, opts.mask, frameSize.width, frameSize.height)),
+        frameSize.width,
+        frameSize.height,
+      );
+    }
+    if (domainMask) {
+      // Display conversion only (see above): outside the domain at 25%
+      // brightness, inside untouched.
+      const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
+      cv.invoke('copyTo', mat, darkened, domainMask);
+      mat = darkened;
+    }
+    const FileSystem = require('expo-file-system/legacy');
+    const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+    if (!dir) throw new Error('プレビュー画像の保存先がありません');
+    // Unique name each time so the Image component does not show a cached copy.
+    const path = `${dir}preprocess-preview-${Date.now()}.jpg`;
+    cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.92);
+    return path;
+  } finally {
+    releaseTempBuffers(cv);
   }
-  if (opts?.domain && frameSize) {
-    domainMask = normalizeMask(
-      cv,
-      andMask(cv, domainMask, maskFromRegion(cv, opts.domain, frameSize.width, frameSize.height)),
-      frameSize.width,
-      frameSize.height,
-    );
-  }
-  if (opts?.mask && frameSize) {
-    // Caller-supplied measurement mask (ROI ∩ domain, e.g. ONNX
-    // input): darken outside it the same way, so non-processing-area
-    // pixels never enter the model at full brightness.
-    domainMask = normalizeMask(
-      cv,
-      andMask(cv, domainMask, maskFromRegion(cv, opts.mask, frameSize.width, frameSize.height)),
-      frameSize.width,
-      frameSize.height,
-    );
-  }
-  if (domainMask) {
-    // Display conversion only (see above): outside the domain at 25%
-    // brightness, inside untouched.
-    const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
-    cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
-    cv.invoke('copyTo', mat, darkened, domainMask);
-    mat = darkened;
-  }
-  const FileSystem = require('expo-file-system/legacy');
-  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
-  if (!dir) throw new Error('プレビュー画像の保存先がありません');
-  // Unique name each time so the Image component does not show a cached copy.
-  const path = `${dir}preprocess-preview-${Date.now()}.jpg`;
-  cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.92);
-  return path;
 }
 
 // Masked input preparation (2026-12-24 user decision): the measurement
@@ -1614,14 +1858,8 @@ export async function prepareOnnxInputRgb(
   const cv = mod?.OpenCV;
   if (!cv) return null;
   try {
-    const base64 = await frameBase64(frame.uri);
-    const src = cv.base64ToMat(base64);
-    const matMeta = matMetaFromBase64(cv, src, base64);
-    const rawW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
-    const rawH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
-    const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
     const groups = groupsOf(unit);
-    const applied = applyGroups(cv, src, groups, rawW, rawH, rawChannels);
+    const { applied } = await getPreprocessedMat(cv, frame.uri, groups, frame.width, frame.height);
     let mat = applied.mat;
     const outW = applied.width;
     const outH = applied.height;
@@ -1660,7 +1898,66 @@ export async function prepareOnnxInputRgb(
     const view = cv.matToBuffer(rgbMat, 'uint8').buffer as Uint8Array;
     return new Uint8Array(view);
   } finally {
-    cv.clearBuffers?.();
+    releaseTempBuffers(cv);
+  }
+}
+
+export async function prepareMaskedGrayBuffer(
+  unit: FlowUnit,
+  frame: FrameRef,
+  mod: any,
+): Promise<{ gray: Uint8Array; width: number; height: number; offsetX: number; offsetY: number; plan: MaskInputPlan }> {
+  const plan = planMaskInput(unit, frame);
+  const unsupported = (unit.preprocess ?? []).filter(
+    (s) => s.enabled !== false && !SUPPORTED_PREPROCESS.has(s.type),
+  );
+  if (unsupported.length) {
+    throw new Error(
+      `検査の前処理ステップ「${unsupported[0].type}」はネイティブ経路で未対応のため、入力画像に適用できません`,
+    );
+  }
+  const cv = mod?.OpenCV;
+  if (!cv) {
+    throw new Error('検査のROIマスク／前処理適用にはOpenCVが必要ですが、読み込めませんでした');
+  }
+  try {
+    const groups = groupsOf(unit);
+    const { applied } = await getPreprocessedMat(cv, frame.uri!, groups, frame.width, frame.height);
+    let mat = applied.mat;
+    const outW = applied.width;
+    const outH = applied.height;
+    const { x0, y0 } = plan.bounds;
+    const cropW = Math.min(plan.bounds.x1, outW) - x0;
+    const cropH = Math.min(plan.bounds.y1, outH) - y0;
+    if (cropW <= 0 || cropH <= 0) {
+      throw new Error(`計測ROI「${unit.rois?.[0]?.name ?? ''}」が画像範囲外です（交差が空）`);
+    }
+    if (cropW < outW || cropH < outH) {
+      mat = cropMat(cv, mat, x0, y0, cropW, cropH);
+    }
+    if (plan.restricted) {
+      const mask = normalizeMask(
+        cv,
+        maskFromRegion(cv, plan.region, cropW, cropH, x0, y0),
+        cropW,
+        cropH,
+      );
+      if (mask) {
+        const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
+        cv.invoke('copyTo', mat, darkened, mask);
+        mat = darkened;
+      }
+    }
+    let grayMat = mat;
+    if (applied.channels === 3) {
+      grayMat = cv.createObject('mat', 0, 0, CV_8UC1);
+      cv.invoke('cvtColor', mat, grayMat, COLOR_BGR2GRAY);
+    }
+    const view = cv.matToBuffer(grayMat, 'uint8').buffer as Uint8Array;
+    return { gray: new Uint8Array(view), width: cropW, height: cropH, offsetX: x0, offsetY: y0, plan };
+  } finally {
+    releaseTempBuffers(cv);
   }
 }
 
@@ -1685,52 +1982,46 @@ export async function prepareMaskedInput(
   if (!cv || typeof cv.saveMatToFile !== 'function') {
     throw new Error('検査のROIマスク／前処理適用にはOpenCVが必要ですが、読み込めませんでした');
   }
-  const base64 = await frameBase64(frame.uri!);
-  const src = cv.base64ToMat(base64);
-  const matMeta = matMetaFromBase64(cv, src, base64);
-  const actualW = (matMeta?.cols ?? 0) > 0 ? matMeta!.cols : frame.width;
-  const actualH = (matMeta?.rows ?? 0) > 0 ? matMeta!.rows : frame.height;
-  const rawChannels: 1 | 3 = matMeta?.channels ?? 3;
-  // Preprocess on the full frame, carrying the domain (same as the
-  // OpenCV inspection path). The mask itself comes from the plan
-  // (ROI ∩ domain as a run-length region), so it is applied once, here.
-  const groups = groupsOf(unit);
-  const applied = applyGroups(cv, src, groups, actualW, actualH, rawChannels);
-  let mat = applied.mat;
-  const outW = applied.width;
-  const outH = applied.height;
-  const { x0, y0 } = plan.bounds;
-  const cropW = Math.min(plan.bounds.x1, outW) - x0;
-  const cropH = Math.min(plan.bounds.y1, outH) - y0;
-  if (cropW <= 0 || cropH <= 0) {
-    throw new Error(`計測ROI「${unit.rois?.[0]?.name ?? ''}」が画像範囲外です（交差が空）`);
-  }
-  if (cropW < outW || cropH < outH) {
-    mat = cropMat(cv, mat, x0, y0, cropW, cropH);
-  }
-  if (plan.restricted) {
-    // Darken the non-processing area inside the crop: mask from the
-    // run-length region, shifted into crop coordinates.
-    const mask = normalizeMask(
-      cv,
-      maskFromRegion(cv, plan.region, cropW, cropH, x0, y0),
-      cropW,
-      cropH,
-    );
-    if (mask) {
-      const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
-      cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
-      cv.invoke('copyTo', mat, darkened, mask);
-      mat = darkened;
+  try {
+    const groups = groupsOf(unit);
+    const { applied } = await getPreprocessedMat(cv, frame.uri!, groups, frame.width, frame.height);
+    let mat = applied.mat;
+    const outW = applied.width;
+    const outH = applied.height;
+    const { x0, y0 } = plan.bounds;
+    const cropW = Math.min(plan.bounds.x1, outW) - x0;
+    const cropH = Math.min(plan.bounds.y1, outH) - y0;
+    if (cropW <= 0 || cropH <= 0) {
+      throw new Error(`計測ROI「${unit.rois?.[0]?.name ?? ''}」が画像範囲外です（交差が空）`);
     }
+    if (cropW < outW || cropH < outH) {
+      mat = cropMat(cv, mat, x0, y0, cropW, cropH);
+    }
+    if (plan.restricted) {
+      // Darken the non-processing area inside the crop: mask from the
+      // run-length region, shifted into crop coordinates.
+      const mask = normalizeMask(
+        cv,
+        maskFromRegion(cv, plan.region, cropW, cropH, x0, y0),
+        cropW,
+        cropH,
+      );
+      if (mask) {
+        const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+        cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
+        cv.invoke('copyTo', mat, darkened, mask);
+        mat = darkened;
+      }
+    }
+    const FileSystem = require('expo-file-system/legacy');
+    const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+    if (!dir) throw new Error('検査入力画像の保存先がありません');
+    const path = `${dir}masked-input-${Date.now()}-${Math.floor(Math.random() * 1e6)}.jpg`;
+    cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.95);
+    return { uri: path, offsetX: x0, offsetY: y0, plan };
+  } finally {
+    releaseTempBuffers(cv);
   }
-  const FileSystem = require('expo-file-system/legacy');
-  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
-  if (!dir) throw new Error('検査入力画像の保存先がありません');
-  const path = `${dir}masked-input-${Date.now()}-${Math.floor(Math.random() * 1e6)}.jpg`;
-  cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.95);
-  cv.clearBuffers?.();
-  return { uri: path, offsetX: x0, offsetY: y0, plan };
 }
 
 /** Back-compat alias (ML Kit was the first consumer). */

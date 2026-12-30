@@ -213,13 +213,14 @@ TemplateCache<OrbTemplateCacheEntry>& orbTemplateCache() {
   return cache;
 }
 
-std::string orbMatchImpl(const std::string& templatePath,
-                         const std::string& imagePath,
-                         int nfeatures,
-                         double ratioThreshold,
-                         double ransacThreshold,
-                         const std::string& cacheKey) {
-  StageLog log;
+std::string orbMatchWithMat(const std::string& templatePath,
+                            const cv::Mat& image,
+                            const std::string& imageSourceLabel,
+                            int nfeatures,
+                            double ratioThreshold,
+                            double ransacThreshold,
+                            const std::string& cacheKey,
+                            StageLog& log) {
   try {
     const bool cacheEnabled = !cacheKey.empty();
     TemplateFileStamp stamp;
@@ -254,10 +255,10 @@ std::string orbMatchImpl(const std::string& templatePath,
              std::to_string(templW) + "x" + std::to_string(templH) +
                  cacheDetail);
 
-    cv::Mat image = cv::imread(imagePath, cv::IMREAD_GRAYSCALE);
-    if (image.empty()) return errorJson("image decode failed: " + imagePath, log);
+    if (image.empty()) return errorJson("image empty: " + imageSourceLabel, log);
     log.mark("decode_image",
-             std::to_string(image.cols) + "x" + std::to_string(image.rows));
+             std::to_string(image.cols) + "x" + std::to_string(image.rows) +
+                 " src=" + imageSourceLabel);
 
     auto orb = cv::ORB::create(nfeatures > 0 ? nfeatures : 2000);
     std::vector<cv::KeyPoint> kpImage;
@@ -952,10 +953,11 @@ TemplateCache<ShapeTemplateCacheEntry>& shapeTemplateCache() {
   return cache;
 }
 
-std::string shapeMatchImpl(const std::string& templatePath,
-                           const std::string& imagePath,
-                           const ShapeOptionsNative& options) {
-  StageLog log;
+std::string shapeMatchWithMat(const std::string& templatePath,
+                              const cv::Mat& image,
+                              const std::string& imageSourceLabel,
+                              const ShapeOptionsNative& options,
+                              StageLog& log) {
   try {
     std::vector<double> angles, scales;
     std::string validationError =
@@ -1007,11 +1009,11 @@ std::string shapeMatchImpl(const std::string& templatePath,
              std::to_string(templW) + "x" + std::to_string(templH) +
                  cacheDetail);
 
-    cv::Mat image = cv::imread(imagePath, cv::IMREAD_GRAYSCALE);
     if (image.empty())
-      return errorJson("image decode failed: " + imagePath, log);
+      return errorJson("image empty: " + imageSourceLabel, log);
     log.mark("decode_image",
-             std::to_string(image.cols) + "x" + std::to_string(image.rows));
+             std::to_string(image.cols) + "x" + std::to_string(image.rows) +
+                 " src=" + imageSourceLabel);
 
     if (!cached) {
       std::string error;
@@ -1192,6 +1194,28 @@ std::string shapeMatchImpl(const std::string& templatePath,
   }
 }
 
+std::string orbMatchImpl(const std::string& templatePath,
+                         const std::string& imagePath,
+                         int nfeatures,
+                         double ratioThreshold,
+                         double ransacThreshold,
+                         const std::string& cacheKey) {
+  StageLog log;
+  cv::Mat image = cv::imread(imagePath, cv::IMREAD_GRAYSCALE);
+  if (image.empty()) return errorJson("image decode failed: " + imagePath, log);
+  return orbMatchWithMat(templatePath, image, "file", nfeatures, ratioThreshold,
+                         ransacThreshold, cacheKey, log);
+}
+
+std::string shapeMatchImpl(const std::string& templatePath,
+                           const std::string& imagePath,
+                           const ShapeOptionsNative& options) {
+  StageLog log;
+  cv::Mat image = cv::imread(imagePath, cv::IMREAD_GRAYSCALE);
+  if (image.empty()) return errorJson("image decode failed: " + imagePath, log);
+  return shapeMatchWithMat(templatePath, image, "file", options, log);
+}
+
 static std::string normalizeOrientationImpl(
     const std::string& srcPath, const std::string& dstPath,
     int rotationDeg, bool flipHorizontal) {
@@ -1270,6 +1294,65 @@ Java_expo_modules_hgpvision_HgpVisionModule_nativeShapeMatch(
   return stdToJstring(env, shapeMatchImpl(jstringToStd(env, templatePath),
                                           jstringToStd(env, imagePath),
                                           options));
+}
+
+JNIEXPORT jstring JNICALL
+Java_expo_modules_hgpvision_HgpVisionModule_nativeOrbMatchBuffer(
+    JNIEnv* env, jobject, jstring templatePath, jbyteArray grayBytes,
+    jint width, jint height, jint nfeatures, jdouble ratioThreshold,
+    jdouble ransacThreshold, jstring cacheKey) {
+  StageLog log;
+  if (!grayBytes || width <= 0 || height <= 0) {
+    return stdToJstring(env, errorJson("invalid gray buffer dimensions", log));
+  }
+  const jlong expected = static_cast<jlong>(width) * static_cast<jlong>(height);
+  const jsize len = env->GetArrayLength(grayBytes);
+  if (len < expected) {
+    return stdToJstring(env, errorJson("gray buffer too small", log));
+  }
+  jboolean isCopy = JNI_FALSE;
+  jbyte* bytes = env->GetByteArrayElements(grayBytes, &isCopy);
+  if (!bytes) {
+    return stdToJstring(env, errorJson("failed to pin gray buffer", log));
+  }
+  cv::Mat image(height, width, CV_8UC1, bytes);
+  std::string result = orbMatchWithMat(
+      jstringToStd(env, templatePath), image, "buffer", nfeatures,
+      ratioThreshold, ransacThreshold, jstringToStd(env, cacheKey), log);
+  env->ReleaseByteArrayElements(grayBytes, bytes, JNI_ABORT);
+  return stdToJstring(env, result);
+}
+
+JNIEXPORT jstring JNICALL
+Java_expo_modules_hgpvision_HgpVisionModule_nativeShapeMatchBuffer(
+    JNIEnv* env, jobject, jstring templatePath, jbyteArray grayBytes,
+    jint width, jint height, jdouble angleStartDeg, jdouble angleEndDeg,
+    jdouble angleStepDeg, jdouble scaleMin, jdouble scaleMax,
+    jdouble scaleStep, jdouble scoreThreshold, jdouble gradientThreshold,
+    jint maxFeatures, jstring cacheKey) {
+  StageLog log;
+  if (!grayBytes || width <= 0 || height <= 0) {
+    return stdToJstring(env, errorJson("invalid gray buffer dimensions", log));
+  }
+  const jlong expected = static_cast<jlong>(width) * static_cast<jlong>(height);
+  const jsize len = env->GetArrayLength(grayBytes);
+  if (len < expected) {
+    return stdToJstring(env, errorJson("gray buffer too small", log));
+  }
+  jboolean isCopy = JNI_FALSE;
+  jbyte* bytes = env->GetByteArrayElements(grayBytes, &isCopy);
+  if (!bytes) {
+    return stdToJstring(env, errorJson("failed to pin gray buffer", log));
+  }
+  cv::Mat image(height, width, CV_8UC1, bytes);
+  ShapeOptionsNative options{angleStartDeg, angleEndDeg, angleStepDeg,
+                             scaleMin,      scaleMax,    scaleStep,
+                             scoreThreshold, gradientThreshold, maxFeatures,
+                             jstringToStd(env, cacheKey)};
+  std::string result = shapeMatchWithMat(
+      jstringToStd(env, templatePath), image, "buffer", options, log);
+  env->ReleaseByteArrayElements(grayBytes, bytes, JNI_ABORT);
+  return stdToJstring(env, result);
 }
 
 }  // extern "C"

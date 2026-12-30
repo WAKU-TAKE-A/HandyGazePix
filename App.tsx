@@ -23,7 +23,7 @@ import { formatLocalIso } from './src/core/debugLog';
 import { StageTimer } from './src/core/timing';
 import { assertOrientationBaked, frameOrientation, photoOrientationToDisplayRotation } from './src/core/orientation';
 import { MLKIT_TYPES } from './src/core/mlkitMask';
-import { preprocessPreview } from './src/platform/opencvInspect';
+import { beginOpenCVRunScope, endOpenCVRunScope, preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { RoiEditor } from './src/ui/RoiEditor';
 import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
@@ -511,6 +511,8 @@ function AppInner(){
     loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
     onUnitLog:async(info)=>{const session=activeLogSessionRef.current??await activeLogSessionPromiseRef.current;if(session)await saveUnitLog(session,info)},
+    onRunStart:beginOpenCVRunScope,
+    onRunEnd:endOpenCVRunScope,
     onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize,lastFrameOrientation]);
 
@@ -685,6 +687,8 @@ function AppInner(){
                 loadRegion:loadRegionFile,
                 loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
                 onUnitLog:async(info)=>{if(session)await saveUnitLog(session,info)},
+                onRunStart:beginOpenCVRunScope,
+                onRunEnd:endOpenCVRunScope,
               });
               const r=await adbEngine.run(target.id,Boolean(req.simulation),{forceSaveLog,initialVariables:await persistentValues(cur.system,target)});
               if(session)r.logDir=await finalizeRunLog(session,r);

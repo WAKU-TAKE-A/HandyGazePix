@@ -1,8 +1,8 @@
 import type { FlowUnit, FrameRef, Value } from '../core/types';
 import { NativeModules } from 'react-native';
 import { breadcrumb, logDebug } from './logger';
-import { inspectWithOpenCV, prepareMaskedInput } from './opencvInspect';
-import { MLKIT_TYPES, localizeMlkitResult, pointInPlanMask } from '../core/mlkitMask';
+import { inspectWithOpenCV, prepareMaskedGrayBuffer, prepareMaskedInput } from './opencvInspect';
+import { MLKIT_TYPES, localizeMlkitResult, planMaskInput, pointInPlanMask } from '../core/mlkitMask';
 import { inspectWithOnnx } from './onnxInspect';
 import { shapeMatchOptions } from '../core/models';
 
@@ -161,16 +161,42 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
     // back to captured-image pixels, and treat a centre outside the
     // mask as not found. Previously the raw frame went to hgp-vision
     // and ROI / domain / preprocess had no effect at all.
-    const prepared = await prepareMaskedInput(unit, frame, loadNativeModule('opencv'));
-    const result =
-      type === 'feature-matching'
-        ? await vision.orbMatch(templateUri, prepared.uri, {
-            cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
-            nfeatures: Number(unit.params?.maxFeatures ?? 1000),
-            ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
-            ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
-          })
-        : await vision.shapeMatch(templateUri, prepared.uri, shapeMatchOptions(unit.params));
+    const plan = planMaskInput(unit, frame);
+    let offsetX = 0;
+    let offsetY = 0;
+    let result: any;
+    const orbOpts = {
+      cacheKey: typeof unit.params?.__modelCacheKey === 'string' ? unit.params.__modelCacheKey : undefined,
+      nfeatures: Number(unit.params?.maxFeatures ?? 1000),
+      ratioThreshold: Number(unit.params?.ratioThreshold ?? 0.75),
+      ransacThreshold: Number(unit.params?.ransacThreshold ?? 3),
+    };
+    const shapeOpts = shapeMatchOptions(unit.params);
+    if (!plan.needsProcessing) {
+      result =
+        type === 'feature-matching'
+          ? await vision.orbMatch(templateUri, frame.uri, orbOpts)
+          : await vision.shapeMatch(templateUri, frame.uri, shapeOpts);
+    } else if (
+      (type === 'feature-matching' && typeof vision.orbMatchBuffer === 'function') ||
+      (type === 'shape-matching' && typeof vision.shapeMatchBuffer === 'function')
+    ) {
+      const preparedBuf = await prepareMaskedGrayBuffer(unit, frame, loadNativeModule('opencv'));
+      offsetX = preparedBuf.offsetX;
+      offsetY = preparedBuf.offsetY;
+      result =
+        type === 'feature-matching'
+          ? await vision.orbMatchBuffer(templateUri, preparedBuf.gray, preparedBuf.width, preparedBuf.height, orbOpts)
+          : await vision.shapeMatchBuffer(templateUri, preparedBuf.gray, preparedBuf.width, preparedBuf.height, shapeOpts);
+    } else {
+      const prepared = await prepareMaskedInput(unit, frame, loadNativeModule('opencv'));
+      offsetX = prepared.offsetX;
+      offsetY = prepared.offsetY;
+      result =
+        type === 'feature-matching'
+          ? await vision.orbMatch(templateUri, prepared.uri, orbOpts)
+          : await vision.shapeMatch(templateUri, prepared.uri, shapeOpts);
+    }
     for (const st of result.stages ?? []) {
       logDebug(result.ok ? 'info' : 'warn', 'native', `${type}:${st.stage}`, { ms: st.ms, detail: st.detail });
     }
@@ -181,9 +207,9 @@ async function inspectNativeInner(unit: FlowUnit, frame: FrameRef): Promise<Reco
       }
       throw new Error(errMsg);
     }
-    const centerX = (result.center?.x ?? result.x ?? 0) + prepared.offsetX;
-    const centerY = (result.center?.y ?? result.y ?? 0) + prepared.offsetY;
-    if (!pointInPlanMask(prepared.plan, centerX, centerY)) {
+    const centerX = (result.center?.x ?? result.x ?? 0) + offsetX;
+    const centerY = (result.center?.y ?? result.y ?? 0) + offsetY;
+    if (!pointInPlanMask(plan, centerX, centerY)) {
       // Matched in the darkened non-processing area: not found, the
       // same output shape as an ORB no-match.
       const notFound: Record<string, Value> = {

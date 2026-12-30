@@ -465,7 +465,12 @@ export function otsuThreshold(values: number[]): number {
   return threshold;
 }
 export function geometryFromComponents(
-  components: { points: Pt[]; area: number; dist?: { data: ArrayLike<number>; width: number; height: number; offsetX: number; offsetY: number } }[],
+  components: {
+    points: Pt[];
+    area: number;
+    dist?: { data: ArrayLike<number>; width: number; height: number; offsetX: number; offsetY: number };
+    inscribedCircle?: { centerX: number; centerY: number; radius: number; area: number };
+  }[],
   shape: string, namePrefix: string,
 ): Record<string, unknown> {
   const geoms = components.map((c) => {
@@ -475,6 +480,7 @@ export function geometryFromComponents(
     if (shape === 'inscribed-rect') return { ...inscribedRect(c.points), radius: 0 };
     if (shape === 'inscribed-rotated-rect') return { ...inscribedRotatedRect(c.points), radius: 0 };
     // inscribed-circle
+    if (c.inscribedCircle) { const g = c.inscribedCircle; return { x: g.centerX - g.radius, y: g.centerY - g.radius, width: g.radius * 2, height: g.radius * 2, centerX: g.centerX, centerY: g.centerY, angle: 0, area: g.area, radius: g.radius }; }
     if (c.dist) { const g = inscribedCircleFromDistance(c.dist.data, c.dist.width, c.dist.height, c.dist.offsetX, c.dist.offsetY); return { x: g.centerX - g.radius, y: g.centerY - g.radius, width: g.radius * 2, height: g.radius * 2, centerX: g.centerX, centerY: g.centerY, angle: 0, area: g.area, radius: g.radius }; }
     const r = inscribedRect(c.points); const radius = Math.min(r.width, r.height) / 2;
     return { x: r.centerX - radius, y: r.centerY - radius, width: radius * 2, height: radius * 2, centerX: r.centerX, centerY: r.centerY, angle: 0, area: Math.PI * radius * radius, radius };

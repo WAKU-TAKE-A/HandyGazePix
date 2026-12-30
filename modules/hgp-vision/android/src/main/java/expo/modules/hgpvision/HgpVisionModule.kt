@@ -60,9 +60,35 @@ class HgpVisionModule : Module() {
     ransacThreshold: Double,
     cacheKey: String
   ): String
+  private external fun nativeOrbMatchBuffer(
+    templatePath: String,
+    grayBytes: ByteArray,
+    width: Int,
+    height: Int,
+    nfeatures: Int,
+    ratioThreshold: Double,
+    ransacThreshold: Double,
+    cacheKey: String
+  ): String
   private external fun nativeShapeMatch(
     templatePath: String,
     imagePath: String,
+    angleStartDeg: Double,
+    angleEndDeg: Double,
+    angleStepDeg: Double,
+    scaleMin: Double,
+    scaleMax: Double,
+    scaleStep: Double,
+    scoreThreshold: Double,
+    gradientThreshold: Double,
+    maxFeatures: Int,
+    cacheKey: String
+  ): String
+  private external fun nativeShapeMatchBuffer(
+    templatePath: String,
+    grayBytes: ByteArray,
+    width: Int,
+    height: Int,
     angleStartDeg: Double,
     angleEndDeg: Double,
     angleStepDeg: Double,
@@ -323,6 +349,42 @@ class HgpVisionModule : Module() {
         nativeShapeMatch(
           stripFileScheme(templatePath),
           stripFileScheme(imagePath),
+          (options["angleStartDeg"] as? Number)?.toDouble() ?: -30.0,
+          (options["angleEndDeg"] as? Number)?.toDouble() ?: 30.0,
+          (options["angleStepDeg"] as? Number)?.toDouble() ?: 5.0,
+          (options["scaleMin"] as? Number)?.toDouble() ?: 0.9,
+          (options["scaleMax"] as? Number)?.toDouble() ?: 1.1,
+          (options["scaleStep"] as? Number)?.toDouble() ?: 0.05,
+          (options["scoreThreshold"] as? Number)?.toDouble() ?: 0.7,
+          (options["gradientThreshold"] as? Number)?.toDouble() ?: 10.0,
+          (options["maxFeatures"] as? Number)?.toInt() ?: 128,
+          (options["cacheKey"] as? String) ?: ""
+        )
+      )
+    }
+
+    AsyncFunction("orbMatchBuffer") { templatePath: String, grayBytes: ByteArray, width: Int, height: Int, options: Map<String, Any?> ->
+      jsonToMap(
+        nativeOrbMatchBuffer(
+          stripFileScheme(templatePath),
+          grayBytes,
+          width,
+          height,
+          (options["nfeatures"] as? Number)?.toInt() ?: 2000,
+          (options["ratioThreshold"] as? Number)?.toDouble() ?: 0.75,
+          (options["ransacThreshold"] as? Number)?.toDouble() ?: 3.0,
+          (options["cacheKey"] as? String) ?: ""
+        )
+      )
+    }
+
+    AsyncFunction("shapeMatchBuffer") { templatePath: String, grayBytes: ByteArray, width: Int, height: Int, options: Map<String, Any?> ->
+      jsonToMap(
+        nativeShapeMatchBuffer(
+          stripFileScheme(templatePath),
+          grayBytes,
+          width,
+          height,
           (options["angleStartDeg"] as? Number)?.toDouble() ?: -30.0,
           (options["angleEndDeg"] as? Number)?.toDouble() ?: 30.0,
           (options["angleStepDeg"] as? Number)?.toDouble() ?: 5.0,

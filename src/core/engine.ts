@@ -33,6 +33,8 @@ export interface EngineHooks{
  onUnit?:(result:UnitResult,unit:FlowUnit)=>void;
  onUnitStart?:(unit:FlowUnit)=>void;
  onUnitLog?:(info:{stepIndex:number;unit:FlowUnit;result:UnitResult;frame?:FrameRef;rois?:Roi[];outputRegions?:RunLengthRegion[];preprocessGroups?:PreprocessGroup[];runId:string;jobName:string})=>Promise<void>;
+ onRunStart?:()=>void;
+ onRunEnd?:()=>void;
 }
 export class RunContext{
  variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
@@ -66,7 +68,7 @@ export class ExecutionEngine{
  private busy=false;
  constructor(private system:SystemDef,private jobs:Job[],private hooks:EngineHooks){}
  get isBusy(){return this.busy}
- async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean;initialVariables?:Record<string,Value>}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog),options?.initialVariables)}finally{this.busy=false}}
+ async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean;initialVariables?:Record<string,Value>}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{this.hooks.onRunStart?.();return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog),options?.initialVariables)}finally{try{this.hooks.onRunEnd?.()}finally{this.busy=false}}}
  async runMany(jobIds:string[],simulation=false){const out:RunResult[]=[];for(const id of jobIds)out.push(await this.run(id,simulation));return out}
  private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false,initialVariables?:Record<string,Value>):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation,initialVariables);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
   const names=[...collectUnitNames(job)];
