@@ -15,6 +15,7 @@ import { invalidateOnnxSessions, probeOnnxInput } from './src/platform/onnxInspe
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
 import { AUTH_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, sourceKindLabel, stopOnLabel, unitKindLabel } from './src/core/labels';
 import { ExecutionEngine } from './src/core/engine';
+import { collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById, type InsertTarget, type UnitParent } from './src/core/unitTree';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
 import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
@@ -135,14 +136,6 @@ function AppInner(){
   type TemplateImage={uri:string;width:number;height:number;origin:'file'|'capture';sourceName?:string;captureConditionName?:string};
   const [templateFlow,setTemplateFlow]=useState<null|{modelId:string;step:'method'|'captureCondition'|'capture'|'range';captureConditionName?:string;image?:TemplateImage;rangeRoi?:Roi|null;busy?:boolean}>(null);
   const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
-  type InsertTarget =
-    | { kind: 'root'; index: number }
-    | { kind: 'switch-case'; unitId: string; caseId: string; index: number }
-    | { kind: 'repeat-body'; unitId: string; index: number };
-  type UnitParent =
-    | { kind: 'root' }
-    | { kind: 'switch-case'; unitId: string; caseId: string }
-    | { kind: 'repeat-body'; unitId: string };
   const [insertTarget,setInsertTarget]=useState<InsertTarget|null>(null);
   const [activeSwitchCase,setActiveSwitchCase]=useState<Record<string,string>>({});
   const [collapsedRepeats,setCollapsedRepeats]=useState<Record<string,boolean>>({});
@@ -239,78 +232,7 @@ function AppInner(){
   // Master / template flows set the override for their own capture;
   // when both flows are closed the run preview takes over again.
   useEffect(()=>{if(!masterFlow&&!templateFlow)setCameraSettingsOverride(null)},[masterFlow,templateFlow]);
-  const updateUnitById=(units:FlowUnit[],unitId:string,updater:(u:FlowUnit)=>FlowUnit):FlowUnit[]=>units.map(u=>{
-    if(u.id===unitId)return updater(u);
-    let next=u;
-    if(u.cases)next={...next,cases:u.cases.map(c=>({...c,units:updateUnitById(c.units??[],unitId,updater)}))};
-    if(u.body)next={...next,body:updateUnitById(u.body,unitId,updater)};
-    return next;
-  });
-  const deleteUnitById=(units:FlowUnit[],unitId:string):FlowUnit[]=>units
-    .filter(u=>u.id!==unitId)
-    .map(u=>{
-      let next=u;
-      if(u.cases)next={...next,cases:u.cases.map(c=>({...c,units:deleteUnitById(c.units??[],unitId)}))};
-      if(u.body)next={...next,body:deleteUnitById(u.body,unitId)};
-      return next;
-    });
-  const replaceListAt=(units:FlowUnit[],parent:UnitParent,updater:(list:FlowUnit[])=>FlowUnit[]):FlowUnit[]=>{
-    if(parent.kind==='root')return updater(units);
-    if(parent.kind==='switch-case'){
-      return updateUnitById(units,parent.unitId,u=>({
-        ...u,
-        cases:(u.cases??[]).map(c=>c.id===parent.caseId?{...c,units:updater(c.units??[])}:c),
-      }));
-    }
-    return updateUnitById(units,parent.unitId,u=>({...u,body:updater(u.body??[])}));
-  };
-  const insertUnitIntoTarget=(units:FlowUnit[],target:InsertTarget,made:FlowUnit):FlowUnit[]=>{
-    if(target.kind==='root'){const next=[...units];next.splice(target.index,0,made);return next}
-    if(target.kind==='switch-case'){
-      return updateUnitById(units,target.unitId,u=>({
-        ...u,
-        cases:(u.cases??[]).map(c=>{
-          if(c.id!==target.caseId)return c;
-          const list=[...(c.units??[])];list.splice(target.index,0,made);
-          return {...c,units:list};
-        }),
-      }));
-    }
-    return updateUnitById(units,target.unitId,u=>{
-      const list=[...(u.body??[])];list.splice(target.index,0,made);
-      return {...u,body:list};
-    });
-  };
-  const collectPrecedingUnits=(units:FlowUnit[],target:InsertTarget):FlowUnit[]=>{
-    if(target.kind==='root')return units.slice(0,target.index);
-    const search=(list:FlowUnit[],acc:FlowUnit[]):FlowUnit[]|null=>{
-      for(let i=0;i<list.length;i++){
-        const u=list[i];
-        const before=[...acc,...list.slice(0,i+1)];
-        if(target.kind==='switch-case'&&u.id===target.unitId){
-          const c=(u.cases??[]).find(x=>x.id===target.caseId);
-          return [...before,...(c?.units??[]).slice(0,target.index)];
-        }
-        if(target.kind==='repeat-body'&&u.id===target.unitId){
-          return [...before,...(u.body??[]).slice(0,target.index)];
-        }
-        for(const c of u.cases??[]){
-          const found=search(c.units??[],before);
-          if(found)return found;
-        }
-        if(u.body){
-          const found=search(u.body,before);
-          if(found)return found;
-        }
-      }
-      return null;
-    };
-    return search(units,[])??units;
-  };
-  const moveUnitInParent=(parent:UnitParent,index:number,dir:-1|1)=>updateUnits(replaceListAt(job.units,parent,list=>{
-    const j=index+dir;if(j<0||j>=list.length)return list;
-    const next=[...list];[next[index],next[j]]=[next[j],next[index]];return next;
-  }));
+  const moveUnitInParent=(parent:UnitParent,index:number,dir:-1|1)=>updateUnits(replaceListAt(job.units,parent,list=>moveUnitInList(list,index,dir)));
   const renderUnitList=(list:FlowUnit[],parent:UnitParent,preceding:FlowUnit[],depth:number):ReactNode=>{
     const allUnits=collectUnits(job.units);
     const allVarNames=[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`);

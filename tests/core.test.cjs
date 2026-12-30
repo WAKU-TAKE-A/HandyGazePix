@@ -2926,3 +2926,25 @@ test('job recursion prohibition (direct & indirect) and ignored-body/ignored-uni
   await engInd.run('job-b', true);
   assert.equal(seen.some((u) => u.unitName === '分岐C' && u.judgement === 'NG' && /再帰呼び出し/.test(String(u.outputs.error ?? ''))), true);
 });
+
+test('unitTree helpers: insert, update, delete, reorder, collectPrecedingUnits', () => {
+  const { collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById } = require('../.test-build/unitTree.js');
+  const root = [
+    { id: 'cap', name: '撮像001', kind: 'capture' },
+    { id: 'sw', name: '分岐001', kind: 'switch', cases: [{ id: 'c1', label: 'OK', condition: 'true', units: [] }] },
+    { id: 'rep', name: '反復001', kind: 'repeat', body: [] },
+  ];
+  const withCaseChild = insertUnitIntoTarget(root, { kind: 'switch-case', unitId: 'sw', caseId: 'c1', index: 0 }, { id: 'a1', name: 'A1', kind: 'arithmetic' });
+  const withBodyChild = insertUnitIntoTarget(withCaseChild, { kind: 'repeat-body', unitId: 'rep', index: 0 }, { id: 'r1', name: 'R1', kind: 'break' });
+  const renamed = updateUnitById(withBodyChild, 'a1', (u) => ({ ...u, name: 'A1_改' }));
+  assert.equal(renamed[1].cases[0].units[0].name, 'A1_改');
+  const prior = collectPrecedingUnits(renamed, { kind: 'switch-case', unitId: 'sw', caseId: 'c1', index: 1 });
+  assert.deepEqual(prior.map((u) => u.id), ['cap', 'sw', 'a1']);
+  const withTwo = insertUnitIntoTarget(renamed, { kind: 'repeat-body', unitId: 'rep', index: 1 }, { id: 'r2', name: 'R2', kind: 'continue' });
+  const moved = replaceListAt(withTwo, { kind: 'repeat-body', unitId: 'rep' }, (list) => moveUnitInList(list, 0, 1));
+  assert.deepEqual(moved[2].body.map((u) => u.id), ['r2', 'r1']);
+  const deleted = deleteUnitById(moved, 'a1');
+  assert.equal(deleted[1].cases[0].units.length, 0);
+  // Original input untouched (immutable)
+  assert.equal(root[1].cases[0].units.length, 0);
+});
