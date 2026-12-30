@@ -12,9 +12,10 @@ import { formatLocalIso } from './debugLog';
 import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './overlay';
 import { resolveByNameOrId } from './captureRefs';
 import { findUnitType } from './unitCatalog';
+import { effectiveWaitButtons, resolveWaitOutcome, type WaitHookResult } from './waitPrompt';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
- wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<'pressed'|'timeout'|'cancelled'>;
+ wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<WaitHookResult>;
  communicate?:(unit:FlowUnit,ctx:RunContext)=>Promise<Record<string,Value>>;
  inspectNative?:(unit:FlowUnit,frame:FrameRef)=>Promise<Record<string,Value>|null>;
  loadRaster?:(frame:FrameRef,roi?:Roi)=>Promise<{raster:RasterImage;offsetX:number;offsetY:number}|null>;
@@ -66,11 +67,13 @@ function judgeScalarCondition(o:Record<string,Value>,cond:JudgementCondition):st
 class BreakSignal{} class ContinueSignal{} class EndSignal{constructor(public judgement:Judgement){}}
 export class ExecutionEngine{
  private busy=false;
+ private activeCtx:RunContext|null=null;
  constructor(private system:SystemDef,private jobs:Job[],private hooks:EngineHooks){}
  get isBusy(){return this.busy}
- async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean;initialVariables?:Record<string,Value>}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{this.hooks.onRunStart?.();return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog),options?.initialVariables)}finally{try{this.hooks.onRunEnd?.()}finally{this.busy=false}}}
+ cancel(){if(this.activeCtx)this.activeCtx.cancelled=true}
+ async run(jobId:string,simulation=false,options?:{forceSaveLog?:boolean;initialVariables?:Record<string,Value>}):Promise<RunResult>{if(this.busy)return{runId:uid('run'),jobId,jobName:jobId,judgement:'BUSY',startedAt:formatLocalIso(new Date()),finishedAt:formatLocalIso(new Date()),units:[],variables:{},frames:[],simulation};const job=this.jobs.find(j=>j.id===jobId);if(!job)throw new Error('ジョブがありません');this.busy=true;try{this.hooks.onRunStart?.();return await this.runJob(job,simulation,undefined,Boolean(options?.forceSaveLog),options?.initialVariables)}finally{this.activeCtx=null;try{this.hooks.onRunEnd?.()}finally{this.busy=false}}}
  async runMany(jobIds:string[],simulation=false){const out:RunResult[]=[];for(const id of jobIds)out.push(await this.run(id,simulation));return out}
- private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false,initialVariables?:Record<string,Value>):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation,initialVariables);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
+ private async runJob(job:Job,simulation:boolean,parent?:RunContext,forceSaveLog=false,initialVariables?:Record<string,Value>):Promise<RunResult>{const startedAt=formatLocalIso(new Date());const ctx=parent??new RunContext(this.system,job,simulation,initialVariables);if(!parent){ctx.runId=uid('run');ctx.forceSaveLog=forceSaveLog;this.activeCtx=ctx}const previousJob=ctx.job;ctx.job=job;const results:UnitResult[]=[];let judgement:Judgement='OK';
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
@@ -141,7 +144,18 @@ export class ExecutionEngine{
    }
    else if(unit.kind==='break')throw new BreakSignal();
    else if(unit.kind==='continue')throw new ContinueSignal();
-   else if(unit.kind==='wait'){const action=ctx.simulation?'simulated':this.hooks.wait?await this.hooks.wait(unit,ctx):'pressed';outputs={action,reason:String(unit.params?.message??'')};if(action==='cancelled')throw new EndSignal('NG');if(action==='timeout'){judgement='NG';if(unit.params?.timeoutAction==='abort')throw new EndSignal('NG')}}
+   else if(unit.kind==='wait'){
+    if(ctx.simulation){
+     const buttons=effectiveWaitButtons(unit.params?.buttons);
+     outputs={action:'simulated',button:buttons[0]??'次へ',buttonIndex:0,reason:String(unit.params?.message??'')};
+    }else{
+     const raw=this.hooks.wait?await this.hooks.wait(unit,ctx):'pressed';
+     const outcome=resolveWaitOutcome(raw,unit.params);
+     outputs={action:outcome.action,button:outcome.button,buttonIndex:outcome.buttonIndex,reason:outcome.reason};
+     judgement=outcome.judgement;
+     if(outcome.abort)throw new EndSignal('NG');
+    }
+   }
    else if(unit.kind==='job-call'){try{const r=await this.callSubJob(typeof unit.params?.jobName==='string'?unit.params.jobName:undefined,typeof unit.params?.jobId==='string'?unit.params.jobId:undefined,Number(unit.params?.maxDepth??10),ctx);outputs={judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}}
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
    else if(unit.kind==='communication'||unit.kind==='plc'){

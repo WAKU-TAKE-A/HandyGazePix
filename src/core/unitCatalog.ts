@@ -316,11 +316,14 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   {
     kind: 'wait', label: '手動待機', implemented: 'js',
     params: [
+      str('title', 'タイトル（省略可）', { default: '', effect: 'control', description: 'ダイアログ上部の見出し。空ならブロック名を表示' }),
       str('message', '表示文', { default: 'ステップ2', effect: 'control' }),
+      str('buttons', 'ボタン一覧（カンマ区切り・空で既定）', { default: '', effect: 'control', description: '例: OK, NG, 再撮像。空欄なら「次へ」「途中終了」' }),
+      bool('showCancel', '途中終了ボタンを表示', { default: true, effect: 'control', description: 'ボタン一覧を指定したときも「途中終了」を残すか' }),
       num('timeoutSeconds', 'タイムアウト（0で無効）', { min: 0, default: 0, unit: 's', effect: 'control' }),
       en('timeoutAction', 'タイムアウト時の動作', ['ng-next', 'abort'], { default: 'ng-next', effect: 'control' }),
     ],
-    outputs: [out('action', '操作', 'string'), out('reason', '理由', 'string')],
+    outputs: [out('action', '操作', 'string'), out('button', '押下ボタン', 'string'), out('buttonIndex', 'ボタン番号', 'integer'), out('reason', '理由', 'string')],
   },
   {
     kind: 'arithmetic', label: '四則演算', implemented: 'js',

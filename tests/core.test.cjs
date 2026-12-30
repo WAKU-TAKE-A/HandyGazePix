@@ -3198,3 +3198,99 @@ test('ineffective settings warn: stopOn without job, id-only job references', ()
   const vOk = validateJob(okJob, { system: sys, jobs: [okJob, child] });
   assert.equal(vOk.warnings.some((w) => w.code === 'ineffective-setting'), false);
 });
+
+test('wait variable buttons: parse, legacy compatibility, switch branch, simulation', async () => {
+  const { parseWaitButtons, resolveWaitOutcome } = require('../.test-build/waitPrompt.js');
+  assert.deepEqual(parseWaitButtons('OK, NG、再撮像\n'), ['OK', 'NG', '再撮像']);
+  assert.deepEqual(parseWaitButtons([' はい ', '', 'いいえ']), ['はい', 'いいえ']);
+  assert.deepEqual(parseWaitButtons(''), []);
+  assert.deepEqual(parseWaitButtons(undefined), []);
+
+  // Legacy string returns keep working.
+  assert.deepEqual(resolveWaitOutcome('pressed', { message: '確認' }), {
+    action: 'pressed', button: '次へ', buttonIndex: 0, reason: '確認', judgement: 'OK', abort: false,
+  });
+  assert.deepEqual(resolveWaitOutcome('cancelled', { message: '確認' }), {
+    action: 'cancelled', button: '途中終了', buttonIndex: -1, reason: '確認', judgement: 'OK', abort: true,
+  });
+  assert.deepEqual(resolveWaitOutcome('timeout', { message: '確認', timeoutAction: 'ng-next' }), {
+    action: 'timeout', button: '', buttonIndex: -1, reason: '確認', judgement: 'NG', abort: false,
+  });
+
+  // Variable buttons feed downstream switch branches via .button / .buttonIndex.
+  const sys = defaultSystem();
+  const job = {
+    id: 'j-wait-btn', name: '可変ボタン待機', version: 1, imageSave: 'none',
+    variables: [{ id: 'v1', name: 'picked', scope: 'job', type: 'string', initial: [''] }],
+    finalJudgementExpression: '待機001.ok',
+    units: [
+      { id: 'u-wait', name: '待機001', kind: 'wait', params: { title: '目視確認', message: '結果を確認してください', buttons: 'OK, NG, 再撮像', showCancel: false, timeoutSeconds: 0, timeoutAction: 'ng-next' } },
+      {
+        id: 'u-sw', name: '分岐001', kind: 'switch',
+        cases: [
+          { id: 'c1', label: 'NG', condition: '待機001.button = "NG"', units: [{ id: 'u-end-ng', name: 'NG終了', kind: 'job-end', params: { judgement: 'NG' } }] },
+          { id: 'c2', label: '再撮像', condition: '待機001.buttonIndex = 2', units: [{ id: 'u-calc', name: '再撮像記録', kind: 'arithmetic', params: { expression: 'job.picked = "retry"' } }] },
+          { id: 'c3', label: 'default', units: [] },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(validateJob(job, { system: sys, jobs: [job] }).errors, []);
+
+  // NG button triggers job-end NG.
+  const engNg = new ExecutionEngine(sys, [job], {
+    capture: async () => { throw new Error('no capture'); },
+    wait: async () => ({ action: 'pressed', button: 'NG', buttonIndex: 1 }),
+  });
+  const resNg = await engNg.run(job.id, false);
+  assert.equal(resNg.judgement, 'NG');
+  assert.equal(resNg.units[0].outputs.button, 'NG');
+  assert.equal(resNg.units[0].outputs.buttonIndex, 1);
+
+  // Third button (index 2) hits retry branch.
+  const engRetry = new ExecutionEngine(sys, [job], {
+    capture: async () => { throw new Error('no capture'); },
+    wait: async () => ({ action: 'pressed', button: '再撮像', buttonIndex: 2 }),
+  });
+  const resRetry = await engRetry.run(job.id, false);
+  assert.equal(resRetry.judgement, 'OK');
+  assert.equal(resRetry.variables['job.picked'], 'retry');
+
+  // Simulation picks first button without invoking wait hook.
+  let called = false;
+  const engSim = new ExecutionEngine(sys, [job], {
+    capture: async () => { throw new Error('no capture'); },
+    wait: async () => { called = true; return 'pressed'; },
+  });
+  const resSim = await engSim.run(job.id, true);
+  assert.equal(called, false);
+  assert.equal(resSim.units[0].outputs.action, 'simulated');
+  assert.equal(resSim.units[0].outputs.button, 'OK');
+  assert.equal(resSim.units[0].outputs.buttonIndex, 0);
+});
+
+test('engine.cancel() aborts an in-flight job as NG before later units run', async () => {
+  const sys = defaultSystem();
+  const job = {
+    id: 'j-cancel', name: '中断テスト', version: 1, imageSave: 'none',
+    variables: [{ id: 'v1', name: 'after', scope: 'job', type: 'number', initial: [0] }],
+    finalJudgementExpression: 'true',
+    units: [
+      { id: 'u-wait', name: '待機001', kind: 'wait', params: { message: '待機中', buttons: 'OK', showCancel: false } },
+      { id: 'u-after', name: '後続演算', kind: 'arithmetic', params: { expression: 'job.after = 1' } },
+    ],
+  };
+  let eng;
+  eng = new ExecutionEngine(sys, [job], {
+    capture: async () => { throw new Error('no capture'); },
+    wait: async () => {
+      eng.cancel();
+      return { action: 'pressed', button: 'OK', buttonIndex: 0 };
+    },
+  });
+  const res = await eng.run(job.id, false);
+  assert.equal(res.judgement, 'NG');
+  assert.equal(res.variables['job.after'], 0);
+  assert.equal(res.units.length, 1);
+  assert.equal(eng.isBusy, false);
+});

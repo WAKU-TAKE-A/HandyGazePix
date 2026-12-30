@@ -26,6 +26,8 @@ import { assertOrientationBaked, frameOrientation, photoOrientationToDisplayRota
 import { MLKIT_TYPES } from './src/core/mlkitMask';
 import { beginOpenCVRunScope, endOpenCVRunScope, preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
+import { BottomPromptSheet } from './src/ui/BottomPromptSheet';
+import { effectiveWaitButtons, type WaitPromptOutcome } from './src/core/waitPrompt';
 import { ExpressionInput } from './src/ui/ExpressionInput';
 import { RoiEditor } from './src/ui/RoiEditor';
 import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
@@ -88,7 +90,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.25';
+const JS_BUILD='2026-12-23.26';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -135,7 +137,43 @@ function AppInner(){
   // the model (templateSource); no system ROI / master image is made.
   type TemplateImage={uri:string;width:number;height:number;origin:'file'|'capture';sourceName?:string;captureConditionName?:string};
   const [templateFlow,setTemplateFlow]=useState<null|{modelId:string;step:'method'|'captureCondition'|'capture'|'range';captureConditionName?:string;image?:TemplateImage;rangeRoi?:Roi|null;busy?:boolean}>(null);
-  const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
+  type PromptState={title?:string;subtitle?:string;message:string;buttons:string[];showCancel:boolean;resolve:(v:WaitPromptOutcome)=>void};
+  const [promptState,setPromptState]=useState<PromptState|null>(null);
+  const promptRef=useRef<PromptState|null>(null);
+  const promptTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+  const settlePrompt=(outcome:WaitPromptOutcome)=>{
+    if(promptTimerRef.current){clearTimeout(promptTimerRef.current);promptTimerRef.current=null}
+    const cur=promptRef.current;
+    promptRef.current=null;
+    setPromptState(null);
+    cur?.resolve(outcome);
+  };
+  const openPrompt=(opts:{title?:string;subtitle?:string;message:string;buttons:string[];showCancel?:boolean;timeoutSeconds?:number}):Promise<WaitPromptOutcome>=>new Promise(resolve=>{
+    if(promptRef.current)settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1});
+    const next:PromptState={
+      title:opts.title,
+      subtitle:opts.subtitle,
+      message:opts.message,
+      buttons:opts.buttons.length>0?opts.buttons:['次へ'],
+      showCancel:opts.showCancel!==false,
+      resolve,
+    };
+    promptRef.current=next;
+    setPromptState(next);
+    const timeout=Number(opts.timeoutSeconds??0);
+    if(timeout>0){
+      promptTimerRef.current=setTimeout(()=>{
+        if(promptRef.current===next)settlePrompt({action:'timeout',button:'',buttonIndex:-1});
+      },timeout*1000);
+    }
+  });
+  const openWaitPrompt=(unit:FlowUnit)=>openPrompt({
+    title:typeof unit.params?.title==='string'&&unit.params.title.trim()?unit.params.title.trim():unit.name,
+    message:String(unit.params?.message??'確認してください'),
+    buttons:effectiveWaitButtons(unit.params?.buttons),
+    showCancel:unit.params?.showCancel!==false,
+    timeoutSeconds:Number(unit.params?.timeoutSeconds??0),
+  });
   const [insertTarget,setInsertTarget]=useState<InsertTarget|null>(null);
   const [activeSwitchCase,setActiveSwitchCase]=useState<Record<string,string>>({});
   const [collapsedRepeats,setCollapsedRepeats]=useState<Record<string,boolean>>({});
@@ -155,6 +193,7 @@ function AppInner(){
   const [cameraSettingsOverride,setCameraSettingsOverride]=useState<{settings:CaptureSettings|undefined}|null>(null);
   const [unitMenu,setUnitMenu]=useState<number|null>(null);
   const [running,setRunning]=useState(false);
+  const runCancelledRef=useRef(false);
   const [lastRun,setLastRun]=useState<RunResult|null>(null);
   const [showResult,setShowResult]=useState(false);
   const [runFilter,setRunFilter]=useState<'ALL'|'OK'|'NG'>('ALL');
@@ -616,7 +655,7 @@ function AppInner(){
   const captureRef=useRef(capture);captureRef.current=capture;
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture,
-    wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
+    wait:(unit)=>openWaitPrompt(unit),
     communicate:(unit)=>communicate(unit),
     inspectNative,
     saveRegion:saveRegionFile,
@@ -640,8 +679,15 @@ function AppInner(){
   useEffect(()=>{loadPersistentVariables().then(v=>{persistentCacheRef.current=v}).catch(()=>{})},[]);
   const hasSaveLogUnit=(units:FlowUnit[]):boolean=>units.some(u=>u.saveLog||hasSaveLogUnit(u.body??[])||(u.cases??[]).some(c=>hasSaveLogUnit(c.units)));
 
+  const cancelRun=()=>{
+    runCancelledRef.current=true;
+    engine.cancel();
+    if(promptRef.current)settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1});
+    setStatus('途中終了しました');
+  };
   const run=async(simulation=false,count=1)=>{
     if(running)return;
+    runCancelledRef.current=false;
     setRunning(true);
     let completed=false;
     logDebug('info','job','run_start',{job:job.name,simulation,count});
@@ -649,6 +695,7 @@ function AppInner(){
       setStatus('実行中');
       const needLog=hasSaveLogUnit(job.units)||job.imageSave!=='none';
       for(let i=0;i<count;i++){
+        if(runCancelledRef.current)break;
         // Press -> capture first (2026-12-28): nothing serializes in
         // front of the shutter. Persistent variables come from the
         // in-memory cache (loaded at startup); the log session is
@@ -671,9 +718,9 @@ function AppInner(){
           await saveRun(r);
           setLastRun(r);completed=true;
           if(!simulation)await storePersistentValues(system,job,r.variables);
-          setStatus(`${r.jobName}: ${r.judgement}`);
+          setStatus(runCancelledRef.current?`${r.jobName}: 途中終了（${r.judgement}）`:`${r.jobName}: ${r.judgement}`);
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
-          if(r.judgement==='BUSY')break;
+          if(r.judgement==='BUSY'||runCancelledRef.current)break;
         }finally{
           activeLogSessionRef.current=null;
           activeLogSessionPromiseRef.current=null;
@@ -793,7 +840,7 @@ function AppInner(){
                   }
                   return captureRef.current(captureUnitId,unit,{simulation:Boolean(req.simulation)});
                 },
-                wait:(unit)=>new Promise(resolve=>{const timeout=Number(unit.params?.timeoutSeconds??0);setWaitState({message:String(unit.params?.message??'確認してください'),resolve});if(timeout>0)setTimeout(()=>{setWaitState(null);resolve('timeout')},timeout*1000)}),
+                wait:(unit)=>openWaitPrompt(unit),
                 communicate:(unit)=>communicate(unit),
                 inspectNative,
                 saveRegion:saveRegionFile,
@@ -867,6 +914,37 @@ function AppInner(){
               ensureDir(destDir);
               for(const f of req.files)copyFile(f.srcPath!,`${destDir}/${f.name!}`);
               reply(200,{ok:true,dir:destDir,count:req.files.length});
+              return;
+            }
+            if(event.method==='POST'&&event.path==='/prompt'){
+              const req=JSON.parse(event.body||'{}') as {
+                title?:string;
+                subtitle?:string;
+                message?:string;
+                buttons?:string[];
+                showCancel?:boolean;
+                timeoutSeconds?:number;
+                tab?:'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings';
+                jobName?:string;
+              };
+              const validTabs=new Set(['jobs','sources','roi','preprocess','models','run','logs','settings']);
+              if(req.tab&&validTabs.has(req.tab))setTab(req.tab);
+              if(req.jobName){
+                const target=cur.jobs.find(j=>j.name===req.jobName);
+                if(target){
+                  setJobId(target.id);
+                  stateRef.current={...cur,jobId:target.id};
+                }
+              }
+              const outcome=await openPrompt({
+                title:typeof req.title==='string'?req.title:undefined,
+                subtitle:typeof req.subtitle==='string'?req.subtitle:undefined,
+                message:String(req.message??'確認してください'),
+                buttons:effectiveWaitButtons(req.buttons),
+                showCancel:req.showCancel!==false,
+                timeoutSeconds:Number(req.timeoutSeconds??0),
+              });
+              reply(200,{ok:true,action:outcome.action,button:outcome.button??'',buttonIndex:outcome.buttonIndex??-1});
               return;
             }
             reply(404,{ok:false,error:`unknown endpoint: ${event.method} ${event.path}`});
@@ -1234,7 +1312,7 @@ function AppInner(){
         <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>
         <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
         <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>
-        <Button title="途中終了" onPress={()=>setStatus('途中終了要求')}/>
+        <Button disabled={!running&&!promptState} title="途中終了" onPress={cancelRun}/>
         {lastRun&&lastRun.jobId===job.id&&<Button title="前回の結果を表示" onPress={()=>setShowResult(true)}/>}
           </>}
       </>}
@@ -1323,7 +1401,17 @@ function AppInner(){
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertTarget!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const target=insertTarget;if(!target)return;const t=unitTemplates.find(x=>x.label===label);if(!t)return;const all=collectUnits(job.units);const prior=collectPrecedingUnits(job.units,target);const made=t.make();let n=1;while(all.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=prior.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=prior.filter(x=>x.kind==='inspection').map(x=>x.name);updateUnits(insertUnitIntoTarget(job.units,target,made));setInsertTarget(null)}} onCancel={()=>setInsertTarget(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
-    <Modal visible={Boolean(waitState)} transparent supportedOrientations={['portrait','landscape']}><View style={[styles.modal,landscape&&{marginTop:24}]}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
+    <BottomPromptSheet
+      visible={Boolean(promptState)}
+      title={promptState?.title}
+      subtitle={promptState?.subtitle}
+      message={promptState?.message??''}
+      buttons={promptState?.buttons??['次へ']}
+      showCancel={promptState?.showCancel!==false}
+      landscape={landscape}
+      onPressButton={(button,buttonIndex)=>settlePrompt({action:'pressed',button,buttonIndex})}
+      onCancel={()=>settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1})}
+    />
   </View>;
 }
 const styles=StyleSheet.create({

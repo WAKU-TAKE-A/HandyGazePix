@@ -475,11 +475,35 @@
       "implemented": "js",
       "params": [
         {
+          "key": "title",
+          "label": "タイトル（省略可）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "ダイアログ上部の見出し。空ならブロック名を表示"
+        },
+        {
           "key": "message",
           "label": "表示文",
           "type": "string",
           "effect": "control",
           "default": "ステップ2"
+        },
+        {
+          "key": "buttons",
+          "label": "ボタン一覧（カンマ区切り・空で既定）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: OK, NG, 再撮像。空欄なら「次へ」「途中終了」"
+        },
+        {
+          "key": "showCancel",
+          "label": "途中終了ボタンを表示",
+          "type": "boolean",
+          "effect": "control",
+          "default": true,
+          "description": "ボタン一覧を指定したときも「途中終了」を残すか"
         },
         {
           "key": "timeoutSeconds",
@@ -507,6 +531,16 @@
           "key": "action",
           "label": "操作",
           "type": "string"
+        },
+        {
+          "key": "button",
+          "label": "押下ボタン",
+          "type": "string"
+        },
+        {
+          "key": "buttonIndex",
+          "label": "ボタン番号",
+          "type": "integer"
         },
         {
           "key": "reason",
