@@ -90,7 +90,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.29';
+const JS_BUILD='2026-12-23.30';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -1338,14 +1338,15 @@ function AppInner(){
           : <>
         {runPreview.needsCameraPreview
           ? <View style={{flexDirection:'row',alignItems:'stretch',gap:8}}>
-              {/* Equal fifths, vertical labels, slightly smaller font
-                  (user, 2026-12-30). Latin acronyms stay on one line:
-                  UVC, and 中央AF keeps AF together as before. */}
-              <Button title={'背\n面'} style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>setCameraPosition('back')}/>
-              <Button title={'前\n面'} style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>setCameraPosition('front')}/>
+              {/* Equal fifths, horizontal labels, slightly smaller font
+                  (user, 2026-12-30: horizontal is more compact than the
+                  vertical .29). 中央AF and マスター登録 break into two
+                  lines; the rest fit on one. */}
+              <Button title="背面" style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>setCameraPosition('back')}/>
+              <Button title="前面" style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>setCameraPosition('front')}/>
               <Button title="UVC" style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>setCameraPosition('external')}/>
-              <Button title={'中\n央\nAF'} style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>void cameraRef.current?.focusCenter()}/>
-              <Button title={'マ\nス\nタ\nー\n登\n録'} style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>void addMasterFromCapture()}/>
+              <Button title={'中央\nAF'} style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>void cameraRef.current?.focusCenter()}/>
+              <Button title={'マスター\n登録'} style={{flex:1,paddingHorizontal:4}} textStyle={{fontSize:12,lineHeight:15}} onPress={()=>void addMasterFromCapture()}/>
             </View>
           : <View style={styles.card}>
               {runPreview.entries.length===0&&<Text>このジョブに撮像ブロックはありません</Text>}
