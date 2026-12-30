@@ -325,6 +325,16 @@ export function roiBounds(im:{width:number;height:number},roi?:Roi){
     return{x0:Math.max(0,Math.floor(Math.min(...xs)-half)),y0:Math.max(0,Math.floor(Math.min(...ys)-half)),x1:Math.min(im.width,Math.ceil(Math.max(...xs)+half)),y1:Math.min(im.height,Math.ceil(Math.max(...ys)+half))};
   }
   const expand=roi.shape==='rotated-rect'?Math.hypot(roi.width,roi.height)/2:0;
+  // Circle/annulus mask inclusion is d<=1 on integer pixel coordinates
+  // (pointInRoi), so the rightmost included pixel is
+  // floor(roi.x+roi.width) and the bottom one floor(roi.y+roi.height).
+  // roiBounds is exclusive on the right/bottom (x<x1, y<y1 scans and
+  // crops), so x1/y1 must be one past those pixels. ceil() equals
+  // floor() when roi.x+roi.width is an integer and dropped that
+  // boundary pixel; floor()+1 is exact in both cases.
+  if(roi.shape==='circle'||roi.shape==='annulus'){
+    return{x0:Math.max(0,Math.floor(roi.x)),y0:Math.max(0,Math.floor(roi.y)),x1:Math.min(im.width,Math.floor(roi.x+roi.width)+1),y1:Math.min(im.height,Math.floor(roi.y+roi.height)+1)};
+  }
   return{x0:Math.max(0,Math.floor(roi.x-expand)),y0:Math.max(0,Math.floor(roi.y-expand)),x1:Math.min(im.width,Math.ceil(roi.x+roi.width+expand)),y1:Math.min(im.height,Math.ceil(roi.y+roi.height+expand))}}
 export function roiPixels(im:RasterImage,roi?:Roi){const pts:{x:number;y:number}[]=[];if(!roi){for(let y=0;y<im.height;y++)for(let x=0;x<im.width;x++)pts.push({x,y});return pts}
   const b=roiBounds(im,roi);

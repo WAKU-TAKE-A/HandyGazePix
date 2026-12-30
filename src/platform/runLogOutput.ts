@@ -158,8 +158,9 @@ async function saveOverlayImage(
     // format:'png' keeps this intermediate lossless: renderOverlayImage
     // decodes it (BitmapFactory) and writes the final JPEG, so the log
     // image goes through exactly one JPEG stage instead of two
-    // (2026-12-30). The PNG intermediate stays in the cache directory,
-    // same ownership/cleanup as the previous JPEG intermediate.
+    // (2026-12-30). The PNG intermediate is deleted below once
+    // renderOverlayImage has consumed it, so it does not accumulate in
+    // the cache directory.
     if (info.preprocessGroups?.length || frame.domain) {
       try {
         return await preprocessPreview(
@@ -206,7 +207,16 @@ async function saveOverlayImage(
         }))
     : [];
 
-  return renderOverlayImage(srcUri, destPathNoScheme, JSON.stringify({ masks, rois, blobs }));
+  try {
+    return renderOverlayImage(srcUri, destPathNoScheme, JSON.stringify({ masks, rois, blobs }));
+  } finally {
+    // Delete the temporary PNG intermediate. When preprocessing was not
+    // applied (or failed and fell back), srcUri is the frame itself and
+    // must not be deleted; only a distinct intermediate file is ours.
+    if (srcUri !== frame.uri) {
+      try { deletePath(srcUri); } catch { /* cache cleanup is best-effort */ }
+    }
+  }
 }
 
 export async function saveUnitLog(session: RunLogSession, info: UnitLogInfo): Promise<void> {

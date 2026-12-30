@@ -1,6 +1,6 @@
 const test=require('node:test'); const assert=require('node:assert/strict');
 const {ExpressionEvaluator}=require('../.test-build/expression.js');
-const {demoRaster,applyPreprocess,blobs,profile,measureBasic,triangleThreshold}=require('../.test-build/image.js');
+const {demoRaster,applyPreprocess,blobs,profile,measureBasic,triangleThreshold,roiBounds}=require('../.test-build/image.js');
 const {ExecutionEngine}=require('../.test-build/engine.js');
 const {defaultSystem,defaultJob}=require('../.test-build/defaults.js');
 const {runsToCsv}=require('../.test-build/log.js');
@@ -1163,6 +1163,24 @@ test('domain: non-rect (circle) ROI',()=>{
   assert.equal(m.mean,80);
   assert.equal(m.min,80);
   assert.equal(m.max,80); // white bbox corners / outside never counted
+});
+
+test('roiBounds: even circle/annulus boundary pixels are included',()=>{
+  // Mask inclusion is d<=1 on integer pixel coordinates; roiBounds is
+  // exclusive on right/bottom. Diameter-20 circle at (10,10): centre
+  // (20,20), radius 10, mask is exactly 317 pixels including the
+  // rightmost (30,20) and bottom (20,30) pixels.
+  const im=grayRaster(Array.from({length:41},()=>Array(41).fill(100)));
+  const circle={id:'c',name:'円',shape:'circle',x:10,y:10,width:20,height:20,maskMode:'inside'};
+  assert.deepEqual(roiBounds(im,circle),{x0:10,y0:10,x1:31,y1:31});
+  assert.equal(roiPixels(im,circle).length,317);
+  assert.equal(measureBasic(im,circle).count,317);
+  const annulus={...circle,shape:'annulus',innerRadius:0.5};
+  assert.deepEqual(roiBounds(im,annulus),{x0:10,y0:10,x1:31,y1:31});
+  assert.equal(measureBasic(im,annulus).count,248);
+  // Smallest even circle: diameter 2 is a plus of 5 pixels.
+  const small={id:'s',name:'小円',shape:'circle',x:0,y:0,width:2,height:2,maskMode:'inside'};
+  assert.equal(measureBasic(im,small).count,5);
 });
 
 test('domain: multiple groups narrow by intersection, no revival',()=>{
