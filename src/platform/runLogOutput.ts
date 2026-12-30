@@ -155,6 +155,11 @@ async function saveOverlayImage(
     // darkening (invalid region at 25% brightness, display conversion
     // only) is reflected in the log image. The frame domain is passed
     // along so it applies even when this unit carries no groups.
+    // format:'png' keeps this intermediate lossless: renderOverlayImage
+    // decodes it (BitmapFactory) and writes the final JPEG, so the log
+    // image goes through exactly one JPEG stage instead of two
+    // (2026-12-30). The PNG intermediate stays in the cache directory,
+    // same ownership/cleanup as the previous JPEG intermediate.
     if (info.preprocessGroups?.length || frame.domain) {
       try {
         return await preprocessPreview(
@@ -162,7 +167,7 @@ async function saveOverlayImage(
           info.preprocessGroups ?? [],
           loadNativeModule('opencv'),
           { width: frame.width, height: frame.height },
-          { domain: frame.domain },
+          { domain: frame.domain, format: 'png' },
         );
       } catch (e) {
         logDebug('warn', 'storage', 'overlay_preview_failed_raw_fallback', { unit: info.unit.name, error: e });
