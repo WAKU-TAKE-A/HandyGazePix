@@ -2717,3 +2717,74 @@ test('buildInputTensorFromRgb matches buildInputTensor (RGBA) identically', () =
   const std = [0.229, 0.224, 0.225];
   assert.deepEqual(buildInputTensorFromRgb(rgb, w, h, mean, std), buildInputTensor(rgba, w, h, mean, std));
 });
+
+test('roiToRegion circle/annulus boundary known values (mask single source)', () => {
+  // The mask definition every path shares (buildMask included, via
+  // roiToRegion -> maskFromRegion): integer pixel coordinates go into
+  // d = ((x-cx)/rx)^2 + ((y-cy)/ry)^2 as-is; circle inside iff d <= 1,
+  // annulus inside iff d <= 1 and d >= innerRadius^2. Expected values
+  // below were computed independently from that equation (brute force),
+  // not from the scanline implementation, so a boundary change of even
+  // 1px (e.g. reintroducing rounded OpenCV ellipse drawing) fails here.
+  const { roiToRegion, regionStats, regionContains } = require('../.test-build/region.js');
+  const runsOf = (reg, y) => {
+    const out = [];
+    for (let i = 0; i < reg.runs.length; i += 3) {
+      if (reg.runs[i] === y) out.push([reg.runs[i], reg.runs[i + 1], reg.runs[i + 2]]);
+    }
+    return out;
+  };
+
+  // Circle centre (5,5) r=5: d=1 boundary pixels are inside, including
+  // the rightmost/bottommost (10,5)/(5,10) and (2,1)/(1,2) (9+16=25).
+  const circle = { id: 'c', name: 'c', shape: 'circle', x: 0, y: 0, width: 10, height: 10, maskMode: 'inside' };
+  const rc = roiToRegion(circle, 20, 20);
+  assert.equal(regionStats(rc).area, 81);
+  assert.deepEqual(
+    (({ x, y, width, height }) => [x, y, width, height])(regionStats(rc)),
+    [0, 0, 11, 11],
+  );
+  for (const [x, y] of [[0, 5], [10, 5], [5, 0], [5, 10], [2, 1], [1, 2], [5, 5]]) {
+    assert.equal(regionContains(rc, x, y), true, `circle inside (${x},${y})`);
+  }
+  for (const [x, y] of [[11, 5], [5, 11], [1, 1], [0, 0], [10, 10]]) {
+    assert.equal(regionContains(rc, x, y), false, `circle outside (${x},${y})`);
+  }
+  assert.deepEqual(runsOf(rc, 5), [[5, 0, 11]]);
+
+  // Annulus centre (5,5) r=5, innerRadius 0.6: inner boundary d=0.36
+  // (dist^2=9, e.g. (8,5)) is inside; dist^2=8 ((7,7)) is in the hole.
+  const annulus = { id: 'a', name: 'a', shape: 'annulus', x: 0, y: 0, width: 10, height: 10, innerRadius: 0.6, maskMode: 'inside' };
+  const ra = roiToRegion(annulus, 20, 20);
+  assert.equal(regionStats(ra).area, 56);
+  for (const [x, y] of [[8, 5], [2, 5], [5, 8], [5, 2], [8, 6], [0, 5], [10, 5]]) {
+    assert.equal(regionContains(ra, x, y), true, `annulus inside (${x},${y})`);
+  }
+  for (const [x, y] of [[7, 7], [7, 6], [5, 5], [11, 5], [1, 1]]) {
+    assert.equal(regionContains(ra, x, y), false, `annulus outside (${x},${y})`);
+  }
+  assert.deepEqual(runsOf(ra, 5), [[5, 0, 3], [5, 8, 11]]);
+
+  // Non-square ellipse, fractional centre/radii (41x33 at (10,8)):
+  // centre (30.5,24.5), rx=20.5, ry=16.5. No rounding anywhere.
+  const ellipse = { id: 'e', name: 'e', shape: 'circle', x: 10, y: 8, width: 41, height: 33, maskMode: 'inside' };
+  const re = roiToRegion(ellipse, 80, 60);
+  assert.equal(regionStats(re).area, 1056);
+  assert.deepEqual(
+    (({ x, y, width, height }) => [x, y, width, height])(regionStats(re)),
+    [11, 9, 40, 32],
+  );
+  assert.deepEqual(runsOf(re, 9), [[9, 24, 38]]);
+  assert.deepEqual(runsOf(re, 24), [[24, 11, 51]]);
+  assert.deepEqual(runsOf(re, 40), [[40, 24, 38]]);
+  assert.deepEqual(runsOf(re, 8), []);
+  assert.deepEqual(runsOf(re, 41), []);
+
+  // Annulus 44x44 at (12,6), innerRadius 0.45: centre (34,28), r=22.
+  const ring = { id: 'r', name: 'r', shape: 'annulus', x: 12, y: 6, width: 44, height: 44, innerRadius: 0.45, maskMode: 'inside' };
+  const rr = roiToRegion(ring, 80, 60);
+  assert.equal(regionStats(rr).area, 1212);
+  assert.deepEqual(runsOf(rr, 6), [[6, 34, 35]]);
+  assert.deepEqual(runsOf(rr, 28), [[28, 12, 25], [28, 44, 57]]);
+  assert.deepEqual(runsOf(rr, 50), [[50, 34, 35]]);
+});

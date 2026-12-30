@@ -291,6 +291,17 @@ function createZeroMask(cv: any, width: number, height: number): any {
   return mat;
 }
 
+// The mask's single source of truth is the run-length region from
+// roiToRegion (core/region.ts): integer pixel coordinates go into the
+// shape equation as-is (circle/annulus: d = ((x-cx)/rx)^2 + ((y-cy)/ry)^2,
+// inside iff d <= 1, annulus also d >= innerRadius^2), the same definition
+// pointInRoi and every other path use. Circle/annulus therefore go through
+// roiToRegion -> maskFromRegion below like every other non-rect shape; do
+// not reintroduce an OpenCV ellipse-drawing branch here — it rounds the
+// centre/radii to integers and its boundary differs by 1px from the region
+// definition (2026-12-30). The rect branch stays only because its
+// floor/ceil bounds are exactly roiToRegion's rect definition, and the
+// region branch fills existing runs; both produce the identical mask.
 function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: number, offsetY: number): any {
   if (roi.shape === 'rect') {
     const mat = createZeroMask(cv, width, height);
@@ -308,69 +319,6 @@ function buildMask(cv: any, width: number, height: number, roi: Roi, offsetX: nu
         -1,
         8,
       );
-    }
-    if (roi.maskMode === 'outside') cv.invoke('bitwise_not', mat, mat);
-    return mat;
-  }
-  if (roi.shape === 'circle') {
-    const mat = createZeroMask(cv, width, height);
-    const rx = Math.max(0, Math.round(roi.width / 2));
-    const ry = Math.max(0, Math.round(roi.height / 2));
-    if (rx > 0 && ry > 0) {
-      const cx = Math.round(roi.x + roi.width / 2 - offsetX);
-      const cy = Math.round(roi.y + roi.height / 2 - offsetY);
-      cv.invoke(
-        'ellipse',
-        mat,
-        cv.createObject('point', cx, cy),
-        cv.createObject('size', rx, ry),
-        0,
-        0,
-        360,
-        cv.createObject('scalar', 255),
-        -1,
-        8,
-      );
-    }
-    if (roi.maskMode === 'outside') cv.invoke('bitwise_not', mat, mat);
-    return mat;
-  }
-  if (roi.shape === 'annulus') {
-    const mat = createZeroMask(cv, width, height);
-    const rx = Math.max(0, Math.round(roi.width / 2));
-    const ry = Math.max(0, Math.round(roi.height / 2));
-    if (rx > 0 && ry > 0) {
-      const cx = Math.round(roi.x + roi.width / 2 - offsetX);
-      const cy = Math.round(roi.y + roi.height / 2 - offsetY);
-      cv.invoke(
-        'ellipse',
-        mat,
-        cv.createObject('point', cx, cy),
-        cv.createObject('size', rx, ry),
-        0,
-        0,
-        360,
-        cv.createObject('scalar', 255),
-        -1,
-        8,
-      );
-      const ratio = Math.max(0, Math.min(1, Number(roi.innerRadius ?? 0)));
-      const irx = Math.round(rx * ratio);
-      const iry = Math.round(ry * ratio);
-      if (irx > 0 && iry > 0) {
-        cv.invoke(
-          'ellipse',
-          mat,
-          cv.createObject('point', cx, cy),
-          cv.createObject('size', irx, iry),
-          0,
-          0,
-          360,
-          cv.createObject('scalar', 0),
-          -1,
-          8,
-        );
-      }
     }
     if (roi.maskMode === 'outside') cv.invoke('bitwise_not', mat, mat);
     return mat;
@@ -1770,7 +1718,7 @@ export async function preprocessPreview(
   stepsOrGroups: any[],
   mod: any,
   size?: { width: number; height: number },
-  opts?: { domain?: RunLengthRegion; mask?: RunLengthRegion },
+  opts?: { domain?: RunLengthRegion; mask?: RunLengthRegion; format?: 'jpeg' | 'png' },
 ): Promise<string> {
   const cv = mod?.OpenCV;
   if (!cv) throw new Error('OpenCVを読み込めませんでした');
@@ -1821,8 +1769,19 @@ export async function preprocessPreview(
     const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
     if (!dir) throw new Error('プレビュー画像の保存先がありません');
     // Unique name each time so the Image component does not show a cached copy.
-    const path = `${dir}preprocess-preview-${Date.now()}.jpg`;
-    cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), 'jpeg', 0.92);
+    // Default JPEG (preview display, ONNX input, preprocess log image: one
+    // lossy stage, unchanged). Callers that re-encode the result themselves
+    // (the run-log overlay: Bitmap -> JPEG) pass format:'png' so the base
+    // image is lossless and JPEG happens exactly once, at the end
+    // (2026-12-30). The intermediate file lives in the cache directory and
+    // is left there, same ownership/cleanup as the JPEG intermediate.
+    // fast-opencv saveMatToFile accepts 'png' (type and C++ imwrite path
+    // verified in the installed 0.4.8 package); its compression argument
+    // means quality for JPEG but 1 - level/9 for PNG, so 0.5 = PNG level 4
+    // (lossless at any level; mid level balances file size and encode time).
+    const format = opts?.format ?? 'jpeg';
+    const path = `${dir}preprocess-preview-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`;
+    cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), format, format === 'png' ? 0.5 : 0.92);
     return path;
   } finally {
     releaseTempBuffers(cv);
@@ -1835,7 +1794,16 @@ export async function preprocessPreview(
 // preprocessed frame cropped to the mask's
 // bounding rectangle, with the mask outside darkened to 25% brightness
 // (the same display conversion as the domain darkening above — not
-// black, so darkened text is not read as a black blob). Preprocess steps
+// black, so darkened text is not read as a black blob). 25% is a
+// deliberate compromise, kept after review (2026-12-30, docs/invariants.md
+// section 6): blacking out (0) would put a maximum-gradient artificial
+// edge on the mask boundary, which gradient-direction shape matching and
+// ORB would pick up as a feature; 25% cuts that boundary gradient to a
+// quarter while still marking the area as non-processing, and results
+// whose centre falls outside the mask are excluded downstream. Handing
+// the mask itself to the native feature extraction would be the root fix,
+// but that is a native-API concept change (decision pending), not done
+// here. Preprocess steps
 // apply to the input exactly as they do to OpenCV inspections;
 // previously ML Kit / ORB / shape matching received the raw captured
 // file and neither the ROI, the domain, nor preprocess had any
@@ -1881,6 +1849,7 @@ export async function prepareOnnxInputRgb(
       );
       if (mask) {
         const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+        // 25% darkening, not black: rationale in the masked-input comment above prepareOnnxInputRgb / invariants.md section 6.
         cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
         cv.invoke('copyTo', mat, darkened, mask);
         mat = darkened;
@@ -1944,6 +1913,7 @@ export async function prepareMaskedGrayBuffer(
       );
       if (mask) {
         const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+        // 25% darkening, not black: rationale in the masked-input comment above prepareOnnxInputRgb / invariants.md section 6.
         cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
         cv.invoke('copyTo', mat, darkened, mask);
         mat = darkened;
@@ -2008,6 +1978,7 @@ export async function prepareMaskedInput(
       );
       if (mask) {
         const darkened = cv.createObject('mat', 0, 0, CV_8UC1);
+        // 25% darkening, not black: rationale in the masked-input comment above prepareOnnxInputRgb / invariants.md section 6.
         cv.invoke('convertScaleAbs', mat, darkened, 0.25, 0);
         cv.invoke('copyTo', mat, darkened, mask);
         mat = darkened;
