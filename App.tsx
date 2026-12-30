@@ -13,7 +13,7 @@ import { planRunPreview, resolveByNameOrId, resolveCaptureUnit, resolveImageSour
 import { resolveOnnxInputSize } from './src/core/onnx';
 import { invalidateOnnxSessions, probeOnnxInput } from './src/platform/onnxInspect';
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
-import { AUTH_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, sourceKindLabel, unitKindLabel } from './src/core/labels';
+import { AUTH_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, sourceKindLabel, stopOnLabel, unitKindLabel } from './src/core/labels';
 import { ExecutionEngine } from './src/core/engine';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -25,6 +25,7 @@ import { assertOrientationBaked, frameOrientation, photoOrientationToDisplayRota
 import { MLKIT_TYPES } from './src/core/mlkitMask';
 import { beginOpenCVRunScope, endOpenCVRunScope, preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
+import { ExpressionInput } from './src/ui/ExpressionInput';
 import { RoiEditor } from './src/ui/RoiEditor';
 import { PreprocessStepsEditor } from './src/ui/PreprocessStepsEditor';
 import { TabIcon } from './src/ui/TabIcon';
@@ -67,7 +68,7 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'ONNX物体検出',make:()=>({id:uid('unit'),name:'ONNX物体検出',kind:'inspection',inspectionType:'onnx-detection',method:'rf-detr',params:{}})},
   {label:'ONNX分類',make:()=>({id:uid('unit'),name:'ONNX分類',kind:'inspection',inspectionType:'onnx-classification',params:{}})},
   {label:'ONNXセグメンテーション',make:()=>({id:uid('unit'),name:'ONNXセグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{}})},
-  {label:'分岐',make:()=>({id:uid('unit'),name:'分岐',kind:'switch',cases:[{id:uid('case'),label:'OK',condition:'true',units:[]},{id:uid('case'),label:'default',units:[]}]})},
+  {label:'分岐（if / switch）',make:()=>({id:uid('unit'),name:'分岐',kind:'switch',cases:[{id:uid('case'),label:'OK',condition:'true',units:[]},{id:uid('case'),label:'default',units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
   {label:'手動待機',make:()=>({id:uid('unit'),name:'手動待機',kind:'wait',params:{message:'ステップ2',timeoutSeconds:0,timeoutAction:'ng-next'}})},
   {label:'四則演算',make:()=>({id:uid('unit'),name:'四則演算',kind:'arithmetic',params:{expression:'job.NG数 = job.NG数 + 1'}})},
@@ -134,7 +135,17 @@ function AppInner(){
   type TemplateImage={uri:string;width:number;height:number;origin:'file'|'capture';sourceName?:string;captureConditionName?:string};
   const [templateFlow,setTemplateFlow]=useState<null|{modelId:string;step:'method'|'captureCondition'|'capture'|'range';captureConditionName?:string;image?:TemplateImage;rangeRoi?:Roi|null;busy?:boolean}>(null);
   const [waitState,setWaitState]=useState<{message:string;resolve:(v:'pressed'|'timeout'|'cancelled')=>void}|null>(null);
-  const [insertAt,setInsertAt]=useState<number|null>(null);
+  type InsertTarget =
+    | { kind: 'root'; index: number }
+    | { kind: 'switch-case'; unitId: string; caseId: string; index: number }
+    | { kind: 'repeat-body'; unitId: string; index: number };
+  type UnitParent =
+    | { kind: 'root' }
+    | { kind: 'switch-case'; unitId: string; caseId: string }
+    | { kind: 'repeat-body'; unitId: string };
+  const [insertTarget,setInsertTarget]=useState<InsertTarget|null>(null);
+  const [activeSwitchCase,setActiveSwitchCase]=useState<Record<string,string>>({});
+  const [collapsedRepeats,setCollapsedRepeats]=useState<Record<string,boolean>>({});
   const [selectedUnit,setSelectedUnit]=useState<string|null>(null);
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
@@ -228,7 +239,187 @@ function AppInner(){
   // Master / template flows set the override for their own capture;
   // when both flows are closed the run preview takes over again.
   useEffect(()=>{if(!masterFlow&&!templateFlow)setCameraSettingsOverride(null)},[masterFlow,templateFlow]);
-  const moveUnit=(index:number,dir:-1|1)=>{const j=index+dir;if(j<0||j>=job.units.length)return;const u=[...job.units];[u[index],u[j]]=[u[j],u[index]];updateUnits(u)};
+  const updateUnitById=(units:FlowUnit[],unitId:string,updater:(u:FlowUnit)=>FlowUnit):FlowUnit[]=>units.map(u=>{
+    if(u.id===unitId)return updater(u);
+    let next=u;
+    if(u.cases)next={...next,cases:u.cases.map(c=>({...c,units:updateUnitById(c.units??[],unitId,updater)}))};
+    if(u.body)next={...next,body:updateUnitById(u.body,unitId,updater)};
+    return next;
+  });
+  const deleteUnitById=(units:FlowUnit[],unitId:string):FlowUnit[]=>units
+    .filter(u=>u.id!==unitId)
+    .map(u=>{
+      let next=u;
+      if(u.cases)next={...next,cases:u.cases.map(c=>({...c,units:deleteUnitById(c.units??[],unitId)}))};
+      if(u.body)next={...next,body:deleteUnitById(u.body,unitId)};
+      return next;
+    });
+  const replaceListAt=(units:FlowUnit[],parent:UnitParent,updater:(list:FlowUnit[])=>FlowUnit[]):FlowUnit[]=>{
+    if(parent.kind==='root')return updater(units);
+    if(parent.kind==='switch-case'){
+      return updateUnitById(units,parent.unitId,u=>({
+        ...u,
+        cases:(u.cases??[]).map(c=>c.id===parent.caseId?{...c,units:updater(c.units??[])}:c),
+      }));
+    }
+    return updateUnitById(units,parent.unitId,u=>({...u,body:updater(u.body??[])}));
+  };
+  const insertUnitIntoTarget=(units:FlowUnit[],target:InsertTarget,made:FlowUnit):FlowUnit[]=>{
+    if(target.kind==='root'){const next=[...units];next.splice(target.index,0,made);return next}
+    if(target.kind==='switch-case'){
+      return updateUnitById(units,target.unitId,u=>({
+        ...u,
+        cases:(u.cases??[]).map(c=>{
+          if(c.id!==target.caseId)return c;
+          const list=[...(c.units??[])];list.splice(target.index,0,made);
+          return {...c,units:list};
+        }),
+      }));
+    }
+    return updateUnitById(units,target.unitId,u=>{
+      const list=[...(u.body??[])];list.splice(target.index,0,made);
+      return {...u,body:list};
+    });
+  };
+  const collectPrecedingUnits=(units:FlowUnit[],target:InsertTarget):FlowUnit[]=>{
+    if(target.kind==='root')return units.slice(0,target.index);
+    const search=(list:FlowUnit[],acc:FlowUnit[]):FlowUnit[]|null=>{
+      for(let i=0;i<list.length;i++){
+        const u=list[i];
+        const before=[...acc,...list.slice(0,i+1)];
+        if(target.kind==='switch-case'&&u.id===target.unitId){
+          const c=(u.cases??[]).find(x=>x.id===target.caseId);
+          return [...before,...(c?.units??[]).slice(0,target.index)];
+        }
+        if(target.kind==='repeat-body'&&u.id===target.unitId){
+          return [...before,...(u.body??[]).slice(0,target.index)];
+        }
+        for(const c of u.cases??[]){
+          const found=search(c.units??[],before);
+          if(found)return found;
+        }
+        if(u.body){
+          const found=search(u.body,before);
+          if(found)return found;
+        }
+      }
+      return null;
+    };
+    return search(units,[])??units;
+  };
+  const moveUnitInParent=(parent:UnitParent,index:number,dir:-1|1)=>updateUnits(replaceListAt(job.units,parent,list=>{
+    const j=index+dir;if(j<0||j>=list.length)return list;
+    const next=[...list];[next[index],next[j]]=[next[j],next[index]];return next;
+  }));
+  const renderUnitList=(list:FlowUnit[],parent:UnitParent,preceding:FlowUnit[],depth:number):ReactNode=>{
+    const allUnits=collectUnits(job.units);
+    const allVarNames=[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`);
+    const targetFor=(idx:number):InsertTarget=>
+      parent.kind==='root'
+        ?{kind:'root',index:idx}
+        :parent.kind==='switch-case'
+          ?{kind:'switch-case',unitId:parent.unitId,caseId:parent.caseId,index:idx}
+          :{kind:'repeat-body',unitId:parent.unitId,index:idx};
+    return <>
+      <Pressable style={styles.plus} onPress={()=>setInsertTarget(targetFor(0))}><Text style={styles.plusText}>＋ ユニット挿入</Text></Pressable>
+      {list.map((unit,index)=>{
+        const prior=[...preceding,...list.slice(0,index)];
+        const switchCases=unit.kind==='switch'?(unit.cases??[]):[];
+        const activeCase=unit.kind==='switch'?(switchCases.find(c=>c.id===activeSwitchCase[unit.id])??switchCases[0]):undefined;
+        const repeatCollapsed=unit.kind==='repeat'&&Boolean(collapsedRepeats[unit.id]);
+        const repeatJobName=unit.kind==='repeat'&&typeof unit.params?.jobName==='string'?unit.params.jobName.trim():'';
+        return <View key={unit.id}>
+          <Pressable style={[styles.card,depth>0&&styles.nestedCard,selectedUnit===unit.id&&styles.cardActive]} onPress={()=>setSelectedUnit(selectedUnit===unit.id?null:unit.id)} onLongPress={parent.kind==='root'?()=>setUnitMenu(index):undefined}>
+            <View style={{flexDirection:'row',alignItems:'center',gap:8}}>
+              <Text style={[styles.cardTitle,{flex:1}]}>{depth===0?`${index+1}. `:''}{unit.name}</Text>
+              <Button title="↑" disabled={index===0} onPress={()=>moveUnitInParent(parent,index,-1)}/>
+              <Button title="↓" disabled={index>=list.length-1} onPress={()=>moveUnitInParent(parent,index,1)}/>
+            </View>
+            <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
+          </Pressable>
+          {selectedUnit===unit.id&&<View style={styles.detail}>
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={prior.filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={prior.map(u=>u.name)} roiBlockNames={prior.filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masters={(system.masterImages??[]).map(m=>({name:m.name,id:m.id}))} onApplyJson={next=>applyUnitJson(unit.id,next)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} jobNames={jobs.filter(j=>j.id!==job.id).map(j=>j.name)} priorBlocks={prior} variableNames={allVarNames} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={allUnits.filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+              if(next.name!==unit.name){const staged:Job={...job,units:updateUnitById(job.units,unit.id,()=>({...next,name:unit.name}))};updateJob(renameBlockInJob(staged,unit.id,next.name));
+              }else updateUnits(updateUnitById(job.units,unit.id,()=>next));
+            }}/>
+            <Button title="ブロック削除" onPress={()=>{updateUnits(deleteUnitById(job.units,unit.id));setSelectedUnit(null)}}/>
+          </View>}
+          {unit.kind==='switch'&&<View style={styles.branchFrame}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.branchTabRow}>
+              {switchCases.map(c=>{
+                const isActive=activeCase?.id===c.id;
+                const displayLabel=c.label?.trim()||(c.condition?.trim()?'条件':'default');
+                return <Pressable key={c.id} style={[styles.branchChip,isActive&&styles.branchChipActive]} onPress={()=>setActiveSwitchCase(prev=>({...prev,[unit.id]:c.id}))}>
+                  <Text style={[styles.branchChipText,isActive&&styles.branchChipTextActive]}>{displayLabel}{c.jobName?.trim()?` ▶`:` (${(c.units??[]).length})`}</Text>
+                </Pressable>;
+              })}
+              <Pressable style={styles.branchAddChip} onPress={()=>{
+                const newId=uid('case');
+                let n=1;while(switchCases.some(c=>c.label===`条件${n}`))n++;
+                const newCase={id:newId,label:`条件${n}`,condition:'true',units:[] as FlowUnit[]};
+                updateUnits(updateUnitById(job.units,unit.id,u=>{
+                  const cs=[...(u.cases??[])];
+                  const defIdx=cs.findIndex(c=>!c.condition?.trim());
+                  if(defIdx>=0)cs.splice(defIdx,0,newCase);else cs.push(newCase);
+                  return {...u,cases:cs};
+                }));
+                setActiveSwitchCase(prev=>({...prev,[unit.id]:newId}));
+              }}>
+                <Text style={styles.branchAddChipText}>＋ 条件</Text>
+              </Pressable>
+            </ScrollView>
+            {activeCase&&<View style={styles.branchBody}>
+              <View style={styles.row}>
+                <TextInput style={[styles.input,{flex:1}]} placeholder="ケース名" value={activeCase.label} onChangeText={label=>updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).map(c=>c.id===activeCase.id?{...c,label}:c)})))}/>
+                {switchCases.length>1&&<Button title="ケース削除" onPress={()=>{
+                  const remaining=switchCases.filter(c=>c.id!==activeCase.id);
+                  updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).filter(c=>c.id!==activeCase.id)})));
+                  if(remaining[0])setActiveSwitchCase(prev=>({...prev,[unit.id]:remaining[0].id}));
+                }}/>}
+              </View>
+              <Text style={styles.meta}>条件式（空欄にすると default／それ以外）</Text>
+              <ExpressionInput
+                mode="condition"
+                allowEmpty
+                placeholder="例: 濃淡検査001.ok（空欄=default）"
+                value={activeCase.condition??''}
+                blocks={prior}
+                variableNames={allVarNames}
+                onChange={text=>updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).map(c=>c.id===activeCase.id?{...c,condition:text.trim()?text:undefined}:c)})))}
+              />
+              <View style={styles.row}>
+                <Text style={{flex:1}}>{activeCase.jobName?.trim()?`実行ジョブ: ▶ ${activeCase.jobName}`:'実行ジョブ: 未選択（下のブロックを実行）'}</Text>
+                <Button title="ジョブ選択" onPress={()=>{
+                  const otherJobs=jobs.filter(j=>j.id!==job.id).map(j=>({label:j.name,value:j.name}));
+                  setPicker({
+                    title:'ケース実行ジョブを選択',
+                    items:[{label:'未選択（下のブロックを実行）',value:''},...otherJobs],
+                    onPick:(val)=>updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).map(c=>c.id===activeCase.id?{...c,jobName:val||undefined}:c)}))),
+                  });
+                }}/>
+                {activeCase.jobName?.trim()?<Button title="解除" onPress={()=>updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).map(c=>c.id===activeCase.id?{...c,jobName:undefined}:c)})))}/>:null}
+              </View>
+              {activeCase.jobName?.trim()
+                ?<View style={styles.nestedCard}><Text style={styles.cardTitle}>▶ {activeCase.jobName}</Text><Text style={styles.meta}>このジョブを実行して合流します</Text></View>
+                :renderUnitList(activeCase.units??[],{kind:'switch-case',unitId:unit.id,caseId:activeCase.id},[...preceding,...list.slice(0,index+1)],depth+1)}
+            </View>}
+            <View style={styles.mergeBar}><Text style={styles.mergeBarText}>── {unit.name} 合流 ──</Text></View>
+          </View>}
+          {unit.kind==='repeat'&&!repeatJobName&&<View style={styles.repeatFrame}>
+            <Pressable style={styles.repeatHeader} onPress={()=>setCollapsedRepeats(prev=>({...prev,[unit.id]:!prev[unit.id]}))}>
+              <Text style={styles.repeatHeaderText}>繰り返し本体（{(unit.body??[]).length}ブロック）</Text>
+              <Text style={styles.meta}>{repeatCollapsed?'▼ 展開':'▲ 折りたたむ'}</Text>
+            </Pressable>
+            {!repeatCollapsed&&<View style={styles.branchBody}>
+              {renderUnitList(unit.body??[],{kind:'repeat-body',unitId:unit.id},[...preceding,...list.slice(0,index+1)],depth+1)}
+            </View>}
+            <View style={styles.repeatBar}><Text style={styles.repeatBarText}>── {unit.name} 終了（上限・条件で抜ける） ──</Text></View>
+          </View>}
+          <Pressable style={styles.plus} onPress={()=>setInsertTarget(targetFor(index+1))}><Text style={styles.plusText}>＋</Text></Pressable>
+        </View>;
+      })}
+    </>;
+  };
   const editRoi=(name:string)=>{setTab('roi');const id=system.rois.find(r=>r.name===name)?.id;if(id){setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id))}};
   const editPreprocess=(name:string)=>{setTab('preprocess');const id=(system.preprocessDefs??[]).find(d=>d.name===name)?.id;if(id){setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id))}};
   const editModel=(name:string)=>{setTab('models');const id=(system.models??[]).find(m=>m.name===name)?.id;if(id){setFocusModelId(id);setOpenIds(prev=>new Set(prev).add(id))}};
@@ -895,28 +1086,22 @@ function AppInner(){
         <Text style={styles.cardTitle}>{job.name}</Text>
         <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
         <Text style={styles.label}>ジョブ名</Text><TextInput style={styles.input} value={job.name} onChangeText={name=>setJobs(prev=>renameJob(prev,job.id,name))}/>
-        <Text style={styles.label}>終了判定式</Text><TextInput style={styles.input} value={job.finalJudgementExpression} onChangeText={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}/>
+        <Text style={styles.label}>終了判定式</Text>
+        <ExpressionInput
+          mode="final"
+          value={job.finalJudgementExpression}
+          placeholder="例: 濃淡検査001.ok and ブロブ検査001.ok"
+          blocks={collectUnits(job.units)}
+          variableNames={[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`)}
+          onChange={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}
+        />
         <Text style={styles.label}>ジョブの正常性</Text>
         {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
           {jobHealth.errors.map((e,i)=><Text key={`e${i}`} style={{color:'red'}}>エラー: {e.path}: {e.message}</Text>)}
           {jobHealth.needsReassign.map((e,i)=><Text key={`r${i}`} style={{color:'#e65100'}}>要再割り当て: {e.path}: {e.message}</Text>)}
           {jobHealth.warnings.map((e,i)=><Text key={`w${i}`} style={{color:'#e65100'}}>警告: {e.path}: {e.message}</Text>)}
         </>}
-        <Pressable style={styles.plus} onPress={()=>setInsertAt(0)}><Text>＋ ユニット挿入</Text></Pressable>
-        {job.units.map((unit,index)=><View key={unit.id}>
-          <Pressable style={[styles.card,selectedUnit===unit.id&&styles.cardActive]} onPress={()=>setSelectedUnit(selectedUnit===unit.id?null:unit.id)} onLongPress={()=>setUnitMenu(index)}>
-            <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text style={[styles.cardTitle,{flex:1}]}>{index+1}. {unit.name}</Text><Button title="↑" disabled={index===0} onPress={()=>moveUnit(index,-1)}/><Button title="↓" disabled={index>=job.units.length-1} onPress={()=>moveUnit(index,1)}/></View><Text>{unitKindLabel(unit.kind,unit.inspectionType)}</Text>
-            {unit.kind==='switch'&&<Text>{unit.cases?.map(c=>c.label).join(' | ')}</Text>}
-          </Pressable>
-          {selectedUnit===unit.id&&<View style={styles.detail}>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={job.units.slice(0,index).filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={job.units.slice(0,index).map(u=>u.name)} roiBlockNames={job.units.slice(0,index).filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masters={(system.masterImages??[]).map(m=>({name:m.name,id:m.id}))} onApplyJson={next=>applyUnitJson(unit.id,next)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={collectUnits(job.units).filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
-              if(next.name!==unit.name){const staged:Job={...job,units:job.units.map(u=>u.id===unit.id?{...next,name:unit.name}:u)};updateJob(renameBlockInJob(staged,unit.id,next.name));
-              }else updateUnits(job.units.map(u=>u.id===unit.id?next:u));
-            }}/>
-            <Button title="ブロック削除" onPress={()=>updateUnits(job.units.filter(u=>u.id!==unit.id))}/>
-          </View>}
-          <Pressable style={styles.plus} onPress={()=>setInsertAt(index+1)}><Text>＋</Text></Pressable>
-        </View>)}
+        {renderUnitList(job.units,{kind:'root'},[],0)}
         <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
         <Button title="ジョブ削除" onPress={()=>deleteDefinition('job',job.id)}/>
       </>}
@@ -1211,7 +1396,7 @@ function AppInner(){
     <Modal visible={previewUri!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:landscape?Math.round(windowHeight*0.62):480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
     <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>deleteDefinition('job',id)} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
-    <SelectionPicker visible={insertAt!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const t=unitTemplates.find(x=>x.label===label);if(!t)return;const u=[...job.units];const made=t.make();let n=1;while(u.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=u.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=u.filter(x=>x.kind==='inspection').map(x=>x.name);u.splice(insertAt??u.length,0,made);updateUnits(u);setInsertAt(null)}} onCancel={()=>setInsertAt(null)}/>
+    <SelectionPicker visible={insertTarget!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const target=insertTarget;if(!target)return;const t=unitTemplates.find(x=>x.label===label);if(!t)return;const all=collectUnits(job.units);const prior=collectPrecedingUnits(job.units,target);const made=t.make();let n=1;while(all.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=prior.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=prior.filter(x=>x.kind==='inspection').map(x=>x.name);updateUnits(insertUnitIntoTarget(job.units,target,made));setInsertTarget(null)}} onCancel={()=>setInsertTarget(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
     <Modal visible={Boolean(waitState)} transparent supportedOrientations={['portrait','landscape']}><View style={[styles.modal,landscape&&{marginTop:24}]}><Text style={styles.section}>{waitState?.message}</Text><Button title="次へ" onPress={()=>{waitState?.resolve('pressed');setWaitState(null)}}/><Button title="途中終了" onPress={()=>{waitState?.resolve('cancelled');setWaitState(null)}}/></View></Modal>
   </View>;
@@ -1221,7 +1406,24 @@ const styles=StyleSheet.create({
  tabs:{flexDirection:'row',backgroundColor:'white'},tab:{flex:1,paddingVertical:8,alignItems:'center',gap:2},tabActive:{borderBottomWidth:3,borderBottomColor:'#1976d2'},tabIcon:{fontSize:22,color:'#555',lineHeight:24},tabLabel:{fontSize:11,color:'#555'},tabTextActive:{color:'#1976d2',fontWeight:'700'},
  body:{padding:16,gap:12},label:{fontWeight:'600',marginTop:8},input:{backgroundColor:'white',borderWidth:1,borderColor:'#bbb',borderRadius:8,padding:10},multiline:{minHeight:110,textAlignVertical:'top'},
  card:{backgroundColor:'white',borderRadius:12,padding:14,gap:8,elevation:2},cardActive:{borderWidth:2,borderColor:'#1976d2'},cardTitle:{fontSize:17,fontWeight:'700'},
- plus:{alignItems:'center',padding:8},chip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:8,marginRight:8},chipActive:{backgroundColor:'#90caf9'},
+ plus:{alignItems:'center',padding:8},plusText:{color:'#1976d2',fontWeight:'600'},chip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:8,marginRight:8},chipActive:{backgroundColor:'#90caf9'},
+ nestedCard:{backgroundColor:'#ffffff',borderWidth:1,borderColor:'#d6e2ef',elevation:0,padding:10},
+ branchFrame:{marginTop:4,marginLeft:8,borderLeftWidth:3,borderLeftColor:'#1976d2',borderWidth:1,borderColor:'#c5d8eb',borderRadius:10,backgroundColor:'#f8fbff',overflow:'hidden'},
+ branchTabRow:{paddingHorizontal:8,paddingTop:8,paddingBottom:4,gap:6,alignItems:'center'},
+ branchChip:{backgroundColor:'#e3edf7',borderRadius:16,paddingHorizontal:12,paddingVertical:7},
+ branchChipActive:{backgroundColor:'#1976d2'},
+ branchChipText:{color:'#123c5a',fontWeight:'600',fontSize:13},
+ branchChipTextActive:{color:'#ffffff'},
+ branchAddChip:{borderWidth:1,borderColor:'#1976d2',borderStyle:'dashed',borderRadius:16,paddingHorizontal:10,paddingVertical:6},
+ branchAddChipText:{color:'#1976d2',fontWeight:'600',fontSize:13},
+ branchBody:{paddingHorizontal:10,paddingVertical:6,gap:6},
+ mergeBar:{backgroundColor:'#e3edf7',paddingVertical:6,alignItems:'center',borderTopWidth:1,borderTopColor:'#c5d8eb'},
+ mergeBarText:{color:'#123c5a',fontSize:12,fontWeight:'600'},
+ repeatFrame:{marginTop:4,marginLeft:8,borderLeftWidth:3,borderLeftColor:'#2e7d32',borderWidth:1,borderColor:'#c8e0ca',borderRadius:10,backgroundColor:'#f7fbf7',overflow:'hidden'},
+ repeatHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',paddingHorizontal:10,paddingVertical:8,backgroundColor:'#e8f5e9'},
+ repeatHeaderText:{color:'#1b5e20',fontWeight:'600',fontSize:13},
+ repeatBar:{backgroundColor:'#e8f5e9',paddingVertical:6,alignItems:'center',borderTopWidth:1,borderTopColor:'#c8e0ca'},
+ repeatBarText:{color:'#1b5e20',fontSize:12,fontWeight:'600'},
  detail:{backgroundColor:'#eef4fa',padding:12,borderRadius:12},section:{fontSize:20,fontWeight:'700',marginTop:12},row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},
  cameraBox:{height:360,backgroundColor:'#111',borderRadius:16,overflow:'hidden'},center:{flex:1,alignItems:'center',justifyContent:'center',gap:12},
  modal:{margin:24,marginTop:100,backgroundColor:'white',borderRadius:16,padding:20,maxHeight:'75%'},logText:{fontSize:11},logBox:{backgroundColor:'white',borderRadius:8,padding:8,borderWidth:1,borderColor:'#ccc',fontSize:11,color:'#111'},

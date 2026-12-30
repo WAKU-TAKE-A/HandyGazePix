@@ -2806,3 +2806,123 @@ test('roiToRegion circle/annulus boundary known values (mask single source)', ()
   assert.deepEqual(runsOf(rr, 28), [[28, 12, 25], [28, 44, 57]]);
   assert.deepEqual(runsOf(rr, 50), [[50, 34, 35]]);
 });
+
+test('repeat jobName with stopOn ok/ng and switch case jobName', async () => {
+  const { collectReferences, isReferenced } = require('../.test-build/references.js');
+  const { renameJob } = require('../.test-build/renames.js');
+  const { validateJob } = require('../.test-build/validate.js');
+
+  const sys = defaultSystem();
+  const subRetry = {
+    id: 'sub-retry', name: 'リトライ子', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: 'job.tries >= 2',
+    units: [
+      { id: 'sr-1', name: '回数加算', kind: 'arithmetic', params: { expression: 'job.tries = job.tries + 1' } },
+    ],
+  };
+  const subNg = {
+    id: 'sub-ng', name: '即NG子', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: 'false',
+    units: [
+      { id: 'sn-1', name: '失敗カウント', kind: 'arithmetic', params: { expression: 'job.tries = job.tries + 1' } },
+    ],
+  };
+  const subSwitch = {
+    id: 'sub-sw', name: '分岐子', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: 'true',
+    units: [
+      { id: 'ss-1', name: '印セット', kind: 'arithmetic', params: { expression: 'job.tag = "from-sub"' } },
+    ],
+  };
+  const parent = {
+    id: 'parent-job', name: '親ジョブ', version: 1, imageSave: 'none',
+    variables: [
+      { id: 'v-t', name: 'tries', scope: 'job', type: 'number', initial: [0] },
+      { id: 'v-tag', name: 'tag', scope: 'job', type: 'string', initial: [''] },
+    ],
+    finalJudgementExpression: 'リトライ001.iterations = 2 and 分岐001.case = "A" and job.tag = "from-sub"',
+    units: [
+      { id: 'p-rep', name: 'リトライ001', kind: 'repeat', params: { jobName: 'リトライ子', stopOn: 'ok', count: 5, maxCount: 10, timeoutSeconds: 10 }, body: [] },
+      { id: 'p-sw', name: '分岐001', kind: 'switch', cases: [{ id: 'c1', label: 'A', condition: 'true', jobName: '分岐子', units: [] }, { id: 'c2', label: 'default', units: [] }] },
+    ],
+  };
+
+  // Validate / references / renameJob
+  assert.equal(validateJob(parent, { system: sys, jobs: [parent, subRetry, subNg, subSwitch] }).errors.length, 0);
+  const refs = collectReferences(sys, [parent, subRetry, subNg, subSwitch]);
+  assert.equal(isReferenced(refs, 'job', 'リトライ子'), true);
+  assert.equal(isReferenced(refs, 'job', '分岐子'), true);
+  const renamed = renameJob([parent, subRetry, subNg, subSwitch], 'sub-sw', '分岐子_改');
+  assert.equal(renamed[0].units[1].cases[0].jobName, '分岐子_改');
+
+  // Execute retry (stopOn='ok'): succeeds on attempt 2, switch calls subSwitch
+  const engine = new ExecutionEngine(sys, [parent, subRetry, subNg, subSwitch], { capture: async () => ({ id: 'f', sourceId: 's', width: 10, height: 10, timestamp: '' }) });
+  const r = await engine.run('parent-job', true);
+  assert.equal(r.judgement, 'OK');
+  assert.equal(r.variables['job.tries'], 2);
+  assert.equal(r.variables['job.tag'], 'from-sub');
+
+  // Execute stopOn='ng': stops on first NG (iterations === 1)
+  const ngParent = {
+    ...parent, id: 'ng-parent', name: 'NG中断親',
+    finalJudgementExpression: 'NG中断001.iterations = 1 and NG中断001.lastJudgement = "NG"',
+    units: [{ id: 'np-rep', name: 'NG中断001', kind: 'repeat', params: { jobName: '即NG子', stopOn: 'ng', count: 5, maxCount: 10, timeoutSeconds: 10 }, body: [] }],
+  };
+  const eng2 = new ExecutionEngine(sys, [ngParent, subNg], { capture: async () => ({ id: 'f', sourceId: 's', width: 10, height: 10, timestamp: '' }) });
+  const r2 = await eng2.run('ng-parent', true);
+  assert.equal(r2.judgement, 'OK');
+  assert.equal(r2.variables['job.tries'], 1);
+
+  // Execute stopOn='ok' exhausted: repeat unit judgement is NG
+  const exhaustParent = {
+    ...parent, id: 'ex-parent', name: '枯渇親',
+    finalJudgementExpression: '枯渇001.iterations = 3 and 枯渇001.判定 = "NG"',
+    units: [{ id: 'ex-rep', name: '枯渇001', kind: 'repeat', params: { jobName: '即NG子', stopOn: 'ok', count: 3, maxCount: 10, timeoutSeconds: 10 }, body: [] }],
+  };
+  const eng3 = new ExecutionEngine(sys, [exhaustParent, subNg], { capture: async () => ({ id: 'f', sourceId: 's', width: 10, height: 10, timestamp: '' }) });
+  const r3 = await eng3.run('ex-parent', true);
+  assert.equal(r3.judgement, 'OK');
+  assert.equal(r3.variables['job.tries'], 3);
+});
+
+test('job recursion prohibition (direct & indirect) and ignored-body/ignored-units warnings', async () => {
+  const { validateJob } = require('../.test-build/validate.js');
+  const sys = defaultSystem();
+
+  // Direct self-recursion: A -> A
+  const selfJob = {
+    id: 'job-a', name: '再帰A', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: 'true',
+    units: [{ id: 'u1', name: '自己呼出', kind: 'job-call', params: { jobName: '再帰A', maxDepth: 10 } }],
+  };
+  const vSelf = validateJob(selfJob, { system: sys, jobs: [selfJob] });
+  assert.equal(vSelf.errors.some((e) => e.code === 'job-recursion'), true);
+  const engSelf = new ExecutionEngine(sys, [selfJob], { capture: async () => ({ id: 'f', sourceId: 's', width: 10, height: 10, timestamp: '' }) });
+  const rSelf = await engSelf.run('job-a', true);
+  assert.equal(rSelf.units[0].judgement, 'NG');
+  assert.match(String(rSelf.units[0].outputs.error ?? ''), /再帰呼び出し/);
+
+  // Indirect recursion: B (repeat) -> C (switch) -> B
+  const jobB = {
+    id: 'job-b', name: '再帰B', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: 'true',
+    units: [{ id: 'ub', name: '反復B', kind: 'repeat', params: { jobName: '再帰C', stopOn: 'none', count: 2, maxCount: 10, timeoutSeconds: 10 }, body: [{ id: 'ub-dead', name: '未使用B', kind: 'break' }] }],
+  };
+  const jobC = {
+    id: 'job-c', name: '再帰C', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: 'true',
+    units: [{ id: 'uc', name: '分岐C', kind: 'switch', cases: [{ id: 'cc', label: 'default', jobName: '再帰B', units: [{ id: 'uc-dead', name: '未使用C', kind: 'break' }] }] }],
+  };
+  const vInd = validateJob(jobB, { system: sys, jobs: [jobB, jobC] });
+  assert.equal(vInd.errors.some((e) => e.code === 'job-recursion'), true);
+  assert.equal(vInd.warnings.some((w) => w.code === 'ignored-body'), true);
+  const vC = validateJob(jobC, { system: sys, jobs: [jobB, jobC] });
+  assert.equal(vC.warnings.some((w) => w.code === 'ignored-units'), true);
+  const seen = [];
+  const engInd = new ExecutionEngine(sys, [jobB, jobC], {
+    capture: async () => ({ id: 'f', sourceId: 's', width: 10, height: 10, timestamp: '' }),
+    onUnit: (u) => seen.push(u),
+  });
+  await engInd.run('job-b', true);
+  assert.equal(seen.some((u) => u.unitName === '分岐C' && u.judgement === 'NG' && /再帰呼び出し/.test(String(u.outputs.error ?? ''))), true);
+});

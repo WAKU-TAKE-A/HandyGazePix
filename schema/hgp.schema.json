@@ -341,12 +341,27 @@
       "kind": "switch",
       "label": "分岐",
       "implemented": "js",
-      "note": "cases配列に条件とユニット列を持つ。conditionの無いケースがdefault。フォールスルーしない。",
-      "params": [],
+      "note": "cases配列に条件とユニット列（またはjobNameで呼出先ジョブ）を持つ。conditionの無いケースがdefault。フォールスルーしない。",
+      "params": [
+        {
+          "key": "maxDepth",
+          "label": "深さ上限",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 100,
+          "default": 10
+        }
+      ],
       "outputs": [
         {
           "key": "case",
           "label": "選択ケース",
+          "type": "string"
+        },
+        {
+          "key": "judgement",
+          "label": "呼出先判定",
           "type": "string"
         }
       ]
@@ -355,8 +370,28 @@
       "kind": "repeat",
       "label": "繰り返し",
       "implemented": "js",
-      "note": "body配列のユニット列を繰り返す。",
+      "note": "body配列のユニット列、またはparams.jobNameで指定したジョブを繰り返す。",
       "params": [
+        {
+          "key": "jobName",
+          "label": "実行ジョブ（空なら本体ブロック）",
+          "type": "string",
+          "effect": "control",
+          "default": ""
+        },
+        {
+          "key": "stopOn",
+          "label": "中断条件",
+          "type": "enum",
+          "options": [
+            "none",
+            "ok",
+            "ng"
+          ],
+          "effect": "control",
+          "default": "none",
+          "description": "実行ジョブの判定で途中終了（ok=リトライ成功で終了、ng=失敗で即中断）"
+        },
         {
           "key": "count",
           "label": "回数",
@@ -391,6 +426,15 @@
           "effect": "control",
           "default": "",
           "description": "成立したら繰り返しを抜ける式"
+        },
+        {
+          "key": "maxDepth",
+          "label": "深さ上限",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 100,
+          "default": 10
         }
       ],
       "outputs": [
@@ -398,6 +442,16 @@
           "key": "timeout",
           "label": "タイムアウト",
           "type": "boolean"
+        },
+        {
+          "key": "iterations",
+          "label": "実行回数",
+          "type": "integer"
+        },
+        {
+          "key": "lastJudgement",
+          "label": "最終判定",
+          "type": "string"
         }
       ]
     },
@@ -3440,6 +3494,10 @@
               },
               "condition": {
                 "type": "string"
+              },
+              "jobName": {
+                "type": "string",
+                "description": "呼出先ジョブ名（指定時はunitsの代わりにジョブを実行）"
               },
               "units": {
                 "type": "array",

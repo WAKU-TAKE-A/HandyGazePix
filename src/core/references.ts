@@ -1,5 +1,6 @@
 import type { FlowUnit, Job, SystemDef } from './types';
 import { collectUnits } from './validate';
+import { jobRefsOfUnit } from './jobRefs';
 
 // Reference analysis for definition deletion (2026-12-24 user
 // instruction): a definition that is referenced from anywhere gets no
@@ -92,13 +93,11 @@ export function collectReferences(system: SystemDef, jobs: Job[]): ReferenceMap 
         }
       }
       for (const name of roiNamesInExpression(unit.judgementExpression, roiNames)) add(map, 'roi', name, ref);
-      if (unit.kind === 'job-call') {
-        // A job referenced by another job's job-call cannot be deleted.
-        // Self-reference does not block deleting the job itself.
-        const targetName = typeof unit.params?.jobName === 'string' ? unit.params.jobName : undefined;
-        const targetId = typeof unit.params?.jobId === 'string' ? unit.params.jobId : undefined;
-        if (targetName && targetName !== job.name) add(map, 'job', targetName, ref);
-        if (targetId && targetId !== job.id) add(map, 'job', targetId, ref);
+      // A job referenced by another job's job-call / repeat / switch cannot
+      // be deleted. Self-reference does not block deleting the job itself.
+      for (const target of jobRefsOfUnit(unit)) {
+        if (target.jobName && target.jobName !== job.name) add(map, 'job', target.jobName, ref);
+        if (target.jobId && target.jobId !== job.id) add(map, 'job', target.jobId, ref);
       }
       for (const kase of unit.cases ?? []) {
         for (const name of roiNamesInExpression(kase.condition, roiNames)) add(map, 'roi', name, ref);

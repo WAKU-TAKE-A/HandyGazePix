@@ -5,6 +5,7 @@ import { MODEL_KINDS, modelParamKeys, requiredModelKind, templateSourceErrors } 
 import { ONNX_CONTRACTS, type OnnxInspectionType } from './onnx';
 import { profileRoiError } from './profile';
 import { resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './captureRefs';
+import { findJobCallCycle, jobRefsOfUnit } from './jobRefs';
 import { validateCaptureSettings } from './captureSettings';
 import { hasResizeStep, validateResizeParams } from './domain';
 
@@ -531,24 +532,25 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           }
         }
       }
+      const checkJobTarget = (targetPath: string, targetName: unknown, targetId: unknown) => {
+        if (!ctx.jobs || (typeof targetName !== 'string' && typeof targetId !== 'string')) return;
+        const resolved = resolveByNameOrId(ctx.jobs, typeof targetName === 'string' ? targetName : undefined, typeof targetId === 'string' ? targetId : undefined, 'ジョブ');
+        const target = resolved.ok ? resolved.value : undefined;
+        if (!target) c.reassign(targetPath, `呼出先が解決できません: ${resolved.ok ? '' : resolved.reason}。再割り当てが必要です`);
+        else {
+          const collision = [...collectUnitNames(target)].filter((n) => unitNames.has(n));
+          if (collision.length > 0) {
+            c.error(targetPath, `ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`, 'chain-collision');
+          }
+        }
+      };
       if (unit.kind === 'job-call') {
         const targetName = unit.params?.jobName;
         const targetId = unit.params?.jobId;
         checkStringField(c, `${p}.params.jobName`, targetName, 'params.jobName');
         checkStringField(c, `${p}.params.jobId`, targetId, 'params.jobId');
         if (!targetName && !targetId) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
-        else if (ctx.jobs && (typeof targetName === 'string' || typeof targetId === 'string')) {
-          // Name-first, same as runtime (core/captureRefs).
-          const resolved = resolveByNameOrId(ctx.jobs, typeof targetName === 'string' ? targetName : undefined, typeof targetId === 'string' ? targetId : undefined, 'ジョブ');
-          const target = resolved.ok ? resolved.value : undefined;
-          if (!target) c.reassign(p, `呼出先が解決できません: ${resolved.ok ? '' : resolved.reason}。再割り当てが必要です`);
-          else {
-            const collision = [...collectUnitNames(target)].filter((n) => unitNames.has(n));
-            if (collision.length > 0) {
-              c.error(p, `ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`, 'chain-collision');
-            }
-          }
-        }
+        else checkJobTarget(p, targetName, targetId);
       }
       if (unit.kind === 'arithmetic') {
         checkStringField(c, `${p}.params.expression`, unit.params?.expression, 'params.expression');
@@ -562,9 +564,16 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           checkExpression(c, lp, m[2], exprFirst);
         });
       }
-      if (unit.kind === 'repeat' && unit.params?.until !== undefined) {
-        if (checkStringField(c, `${p}.params.until`, unit.params.until, 'params.until') && unit.params.until) {
-          checkExpression(c, `${p}.params.until`, unit.params.until as string, exprFirst);
+      if (unit.kind === 'repeat') {
+        if (unit.params?.until !== undefined) {
+          if (checkStringField(c, `${p}.params.until`, unit.params.until, 'params.until') && unit.params.until) {
+            checkExpression(c, `${p}.params.until`, unit.params.until as string, exprFirst);
+          }
+        }
+        if (unit.params?.jobName !== undefined && checkStringField(c, `${p}.params.jobName`, unit.params.jobName, 'params.jobName') && String(unit.params.jobName).trim()) {
+          if ((unit.body?.length ?? 0) > 0) {
+            c.warn(`${p}.body`, '実行ジョブ（params.jobName）が指定されているため、body内のブロックは実行されません', 'ignored-body');
+          }
         }
       }
       if (unit.kind === 'switch') {
@@ -574,10 +583,21 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (defaults.length > 1) c.error(`${p}.cases`, `defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);
       }
       for (const [j, kase] of (unit.cases ?? []).entries()) {
-        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'units']);
+        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'jobName', 'units']);
         checkStringField(c, `${p}.cases[${j}].condition`, kase?.condition, '分岐条件式');
         if (typeof kase?.condition === 'string' && kase.condition) checkExpression(c, `${p}.cases[${j}].condition`, kase.condition, exprFirst);
+        if (kase?.jobName !== undefined && checkStringField(c, `${p}.cases[${j}].jobName`, kase.jobName, '分岐ケースjobName') && String(kase.jobName).trim()) {
+          if ((kase.units?.length ?? 0) > 0) {
+            c.warn(`${p}.cases[${j}].units`, '実行ジョブ（jobName）が指定されているため、units内のブロックは実行されません', 'ignored-units');
+          }
+        }
         walk(kase.units ?? [], `${p}.cases[${j}].units`);
+      }
+      // Centralized job-reference check for repeat and switch (job-call handled above).
+      if (unit.kind !== 'job-call') {
+        for (const ref of jobRefsOfUnit(unit)) {
+          checkJobTarget(`${p}${ref.pathSuffix}`, ref.jobName, ref.jobId);
+        }
       }
       if (unit.body) walk(unit.body, `${p}.body`);
     });
@@ -590,6 +610,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
     c.warn('job.finalJudgementExpression', 'ジョブ全体の終了判定が未設定です');
   }
   checkVariables(c, 'job.variables', job.variables, 'job');
+  if (ctx.jobs) {
+    const cycle = findJobCallCycle(job, ctx.jobs);
+    if (cycle) {
+      c.error('job.units', `ジョブの再帰呼び出しは禁止されています: ${cycle.join(' → ')}`, 'job-recursion');
+    }
+  }
   return c.result();
 }
 

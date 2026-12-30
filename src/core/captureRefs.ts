@@ -1,4 +1,5 @@
 import type { CaptureUnit, FlowUnit, ImageSource, Job, SourceKind, SystemDef } from './types';
+import { jobRefsOfUnit } from './jobRefs';
 
 // Name-first reference resolution for capture conditions and image
 // sources (2026-12-26 device bug: a capture block whose
@@ -144,22 +145,26 @@ export function planRunPreview(job: Job, system: SystemDef, jobs?: readonly Job[
             }
           }
         }
-        if (unit.kind === 'job-call' && jobs) {
-          const targetName = typeof unit.params?.jobName === 'string' ? unit.params.jobName : undefined;
-          const targetId = typeof unit.params?.jobId === 'string' ? unit.params.jobId : undefined;
-          const target = resolveByNameOrId(jobs, targetName, targetId, 'ジョブ');
-          if (target.ok) walkJob(target.value);
-          else {
-            entries.push({
-              blockName: unit.name,
-              jobName: current.name,
-              needsCamera: false,
-              unresolvedReason: `ジョブ呼出先が解決できません: ${target.reason}`,
-            });
+        if (jobs) {
+          for (const ref of jobRefsOfUnit(unit)) {
+            const target = resolveByNameOrId(jobs, ref.jobName, ref.jobId, 'ジョブ');
+            if (target.ok) walkJob(target.value);
+            else {
+              entries.push({
+                blockName: unit.name,
+                jobName: current.name,
+                needsCamera: false,
+                unresolvedReason: `ジョブ呼出先が解決できません: ${target.reason}`,
+              });
+            }
           }
         }
-        for (const kase of unit.cases ?? []) walkUnits(kase.units);
-        walkUnits(unit.body);
+        for (const kase of unit.cases ?? []) {
+          if (!(typeof kase.jobName === 'string' && kase.jobName.trim())) walkUnits(kase.units);
+        }
+        if (!(unit.kind === 'repeat' && typeof unit.params?.jobName === 'string' && unit.params.jobName.trim())) {
+          walkUnits(unit.body);
+        }
       }
     };
     walkUnits(current.units);

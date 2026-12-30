@@ -197,11 +197,18 @@ export function renameJob(jobs: Job[], jobId: string, newName: string): Job[] {
     return {
       ...renamed,
       units: mapUnits(renamed.units, (u) => {
-        if (u.kind !== 'job-call' || !u.params) return u;
-        const byName = old !== '' && u.params.jobName === old;
-        const byId = u.params.jobId === jobId;
-        if (!byName && !byId) return u;
-        return { ...u, params: { ...u.params, jobName: newName, jobId } };
+        let next = u;
+        if ((u.kind === 'job-call' || u.kind === 'repeat') && u.params) {
+          const byName = old !== '' && u.params.jobName === old;
+          const byId = u.params.jobId === jobId;
+          if (byName || byId) {
+            next = { ...next, params: { ...u.params, jobName: newName, ...(u.kind === 'job-call' ? { jobId } : {}) } };
+          }
+        }
+        if (u.kind === 'switch' && u.cases?.some((c) => old !== '' && c.jobName === old)) {
+          next = { ...next, cases: u.cases.map((c) => (old !== '' && c.jobName === old ? { ...c, jobName: newName } : c)) };
+        }
+        return next;
       }),
     };
   });

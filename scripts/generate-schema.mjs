@@ -212,6 +212,7 @@ const schema = {
               id: { type: 'string' },
               label: { type: 'string' },
               condition: { type: 'string' },
+              jobName: { type: 'string', description: '呼出先ジョブ名（指定時はunitsの代わりにジョブを実行）' },
               units: { type: 'array', items: { $ref: '#/$defs/unit' } },
             },
             additionalProperties: true,

@@ -174,6 +174,16 @@ const ENUM_OPTION_LABELS: Record<string, string> = {
   percent: '％指定',
 };
 
+export const STOP_ON_LABELS: Record<string, string> = {
+  none: '中断しない（上限まで）',
+  ok: 'OKで終了（リトライ用）',
+  ng: 'NGで中断',
+};
+
+export function stopOnLabel(value: string): string {
+  return STOP_ON_LABELS[value] ?? value;
+}
+
 export function enumOptionLabel(value: string): string {
   return ENUM_OPTION_LABELS[value] ?? value;
 }

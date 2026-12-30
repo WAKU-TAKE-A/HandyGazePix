@@ -37,7 +37,7 @@ export interface EngineHooks{
  onRunEnd?:()=>void;
 }
 export class RunContext{
- variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
+ variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; callStack:string[]=[]; callStackNames:string[]=[]; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
  constructor(public system:SystemDef,public job:Job,public simulation=false,initialVariables?:Record<string,Value>){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial]);for(const [k,v] of Object.entries(initialVariables??{}))if(this.variables.has(k))this.variables.set(k,v)}
  resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;
   // Longest unit-name prefix wins: multi-ROI outputs are stored under
@@ -74,13 +74,24 @@ export class ExecutionEngine{
   const names=[...collectUnitNames(job)];
   if(parent){const active=new Set(ctx.chainUnitNames.flat());const collision=names.filter(n=>active.has(n));if(collision.length)throw new Error(`ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`)}
   ctx.chainUnitNames.push(names);
+  ctx.callStack.push(job.id);
+  ctx.callStackNames.push(job.name);
   let endedByJobEnd=false;const judgementReasons:string[]=[];
-  try{await this.execUnits(job.units,ctx,results)}catch(e){if(e instanceof EndSignal){judgement=e.judgement;endedByJobEnd=true}else throw e}finally{ctx.chainUnitNames.pop();ctx.job=previousJob}
+  try{await this.execUnits(job.units,ctx,results)}catch(e){if(e instanceof EndSignal){judgement=e.judgement;endedByJobEnd=true}else throw e}finally{ctx.callStack.pop();ctx.callStackNames.pop();ctx.chainUnitNames.pop();ctx.job=previousJob}
   // job-end's judgement IS the whole-job judgement (OK and NG alike):
   // the final judgement expression is not applied on top of it. Without
   // job-end, a blank final expression means always NG (decided spec).
   if(!endedByJobEnd){if(!job.finalJudgementExpression?.trim()){judgement='NG';judgementReasons.push('終了判定式が未設定のためNGです')}else try{judgement=ctx.eval(job.finalJudgementExpression)?'OK':'NG';if(judgement==='NG')judgementReasons.push(`終了判定式が成立しません: ${job.finalJudgementExpression}`)}catch(e){judgement='NG';judgementReasons.push(`終了判定式エラー: ${e instanceof Error?e.message:String(e)}`)}}
   return{runId:ctx.runId||uid('run'),jobId:job.id,jobName:job.name,judgement,startedAt,finishedAt:formatLocalIso(new Date()),units:results,judgementReasons:judgementReasons.length?judgementReasons:undefined,variables:Object.fromEntries(ctx.variables),frames:ctx.frames.map(f=>({...f,raster:undefined,domain:undefined})),simulation}}
+ private async callSubJob(jobName:string|undefined,jobId:string|undefined,maxDepth:number,ctx:RunContext):Promise<RunResult>{
+  const resolved=resolveByNameOrId(this.jobs,jobName,jobId,'ジョブ');
+  if(!resolved.ok)throw new Error(`ジョブ呼出先が解決できません: ${resolved.reason}`);
+  const target=resolved.value;
+  if(ctx.callStack.includes(target.id))throw new Error(`ジョブの再帰呼び出しは禁止されています: ${[...ctx.callStackNames,target.name].join(' → ')}`);
+  if(ctx.depth>=maxDepth)throw new Error('ジョブ連鎖の深さ上限');
+  ctx.depth++;
+  try{return await this.runJob(target,ctx.simulation,ctx)}finally{ctx.depth--}
+ }
  private async execUnits(units:FlowUnit[],ctx:RunContext,results:UnitResult[]){for(const unit of units){if(ctx.cancelled)throw new EndSignal('NG');await this.execUnit(unit,ctx,results)}}
  private async execUnit(unit:FlowUnit,ctx:RunContext,results:UnitResult[]){this.hooks.onUnitStart?.(unit);const startedAt=formatLocalIso(new Date());let judgement:Judgement='OK';let outputs:Record<string,Value>={};let error:string|undefined;let blockError:string|undefined;
   ctx.regionsByBlock.delete(unit.name);ctx.lastRoisByBlock.delete(unit.name);
@@ -101,12 +112,37 @@ export class ExecutionEngine{
    else if(unit.kind==='mask-op'){outputs=await this.runMaskOp(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='arithmetic'){const lines=String(unit.params?.expression??'').split('\n').filter(Boolean);for(const line of lines){const m=line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);if(!m)throw new Error(`代入式が不正です: ${line}`);const v=ctx.eval(m[2]);ctx.variables.set(m[1],v);outputs[m[1]]=v}}
-   else if(unit.kind==='switch'){const cases=unit.cases??[];const defaults=cases.filter(c=>!c.condition);if(defaults.length>1)throw new Error(`defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);let chosen=cases.find(c=>c.condition&&Boolean(ctx.eval(c.condition)))??defaults[0];if(!chosen)throw new Error('分岐条件に一致するケースがなく、defaultケースもありません');outputs={case:chosen.label??''};await this.execUnits(chosen.units,ctx,results)}
-   else if(unit.kind==='repeat'){const max=Number(unit.params?.maxCount??100);const count=Number(unit.params?.count??max);const timeout=Number(unit.params?.timeoutSeconds??0)*1000;const start=Date.now();for(let i=0;i<Math.min(count,max);i++){if(timeout&&Date.now()-start>timeout){judgement='NG';outputs.timeout=true;break}try{await this.execUnits(unit.body??[],ctx,results)}catch(e){if(e instanceof BreakSignal)break;if(e instanceof ContinueSignal)continue;throw e}if(unit.params?.until&&Boolean(ctx.eval(String(unit.params.until))))break}}
+   else if(unit.kind==='switch'){
+    const cases=unit.cases??[];const defaults=cases.filter(c=>!c.condition);if(defaults.length>1)throw new Error(`defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);
+    const chosen=cases.find(c=>c.condition&&Boolean(ctx.eval(c.condition)))??defaults[0];if(!chosen)throw new Error('分岐条件に一致するケースがなく、defaultケースもありません');
+    const targetJob=typeof chosen.jobName==='string'?chosen.jobName.trim():'';
+    if(targetJob){
+     try{const r=await this.callSubJob(targetJob,undefined,Number(unit.params?.maxDepth??10),ctx);outputs={case:chosen.label??'',judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={case:chosen.label??'',error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}
+    }else{outputs={case:chosen.label??''};await this.execUnits(chosen.units,ctx,results)}
+   }
+   else if(unit.kind==='repeat'){
+    const max=Number(unit.params?.maxCount??100);const count=Number(unit.params?.count??max);const timeout=Number(unit.params?.timeoutSeconds??0)*1000;const start=Date.now();
+    const targetJob=typeof unit.params?.jobName==='string'?unit.params.jobName.trim():'';
+    const stopOn=String(unit.params?.stopOn??'none');
+    const maxDepth=Number(unit.params?.maxDepth??10);
+    let iterations=0;let lastJudgement:Judgement|undefined;
+    for(let i=0;i<Math.min(count,max);i++){
+     if(timeout&&Date.now()-start>timeout){judgement='NG';outputs.timeout=true;break}
+     if(targetJob){
+      try{const r=await this.callSubJob(targetJob,undefined,maxDepth,ctx);iterations++;lastJudgement=r.judgement;if(stopOn==='ok'&&r.judgement==='OK'){judgement='OK';break}if(stopOn==='ng'&&r.judgement!=='OK'){judgement='NG';break}}catch(e){blockError=e instanceof Error?e.message:String(e);outputs.error=blockError;outputs.judgementReasons=[blockError] as unknown as Value;judgement='NG';break}
+     }else{
+      try{await this.execUnits(unit.body??[],ctx,results);iterations++}catch(e){iterations++;if(e instanceof BreakSignal)break;if(e instanceof ContinueSignal)continue;throw e}
+     }
+     if(unit.params?.until&&Boolean(ctx.eval(String(unit.params.until))))break;
+    }
+    if(targetJob&&stopOn==='ok'&&lastJudgement!=='OK'&&!blockError)judgement='NG';
+    outputs.iterations=iterations;
+    if(lastJudgement!==undefined)outputs.lastJudgement=lastJudgement;
+   }
    else if(unit.kind==='break')throw new BreakSignal();
    else if(unit.kind==='continue')throw new ContinueSignal();
    else if(unit.kind==='wait'){const action=ctx.simulation?'simulated':this.hooks.wait?await this.hooks.wait(unit,ctx):'pressed';outputs={action,reason:String(unit.params?.message??'')};if(action==='cancelled')throw new EndSignal('NG');if(action==='timeout'){judgement='NG';if(unit.params?.timeoutAction==='abort')throw new EndSignal('NG')}}
-   else if(unit.kind==='job-call'){try{const resolved=resolveByNameOrId(this.jobs,typeof unit.params?.jobName==='string'?unit.params.jobName:undefined,typeof unit.params?.jobId==='string'?unit.params.jobId:undefined,'ジョブ');if(!resolved.ok)throw new Error(`ジョブ呼出先が解決できません: ${resolved.reason}`);const target=resolved.value;if(ctx.depth>=Number(unit.params?.maxDepth??10))throw new Error('ジョブ連鎖の深さ上限');ctx.depth++;try{const r=await this.runJob(target,ctx.simulation,ctx);outputs={judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}finally{ctx.depth--}}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}}
+   else if(unit.kind==='job-call'){try{const r=await this.callSubJob(typeof unit.params?.jobName==='string'?unit.params.jobName:undefined,typeof unit.params?.jobId==='string'?unit.params.jobId:undefined,Number(unit.params?.maxDepth??10),ctx);outputs={judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}}
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
    else if(unit.kind==='communication'||unit.kind==='plc'){
     // Simulation never sends, but reports the success outputs the real

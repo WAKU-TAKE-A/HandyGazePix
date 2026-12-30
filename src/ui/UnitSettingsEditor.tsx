@@ -6,9 +6,10 @@ import { requiredModelKind } from '../core/models';
 import { MODEL_KIND_LABELS } from '../core/unitCatalog';
 import { LEGACY_JUDGEMENT_PARAMS, findUnitType, type ParamDef } from '../core/unitCatalog';
 import { isValidName, validateJob } from '../core/validate';
-import { enumOptionLabel } from '../core/labels';
+import { enumOptionLabel, stopOnLabel } from '../core/labels';
 import { PreprocessStepsEditor } from './PreprocessStepsEditor';
 import { SelectionPicker, type SelectionItem } from './SelectionPicker';
+import { ExpressionInput, type ExpressionBlockSource } from './ExpressionInput';
 
 // Settings editor generated from the unit catalog (src/core/unitCatalog.ts).
 // JSON is the source of truth: this form edits the same FlowUnit object, and
@@ -50,6 +51,12 @@ export interface UnitSettingsEditorProps {
   modelNames?: string[];
   onAddModel?: (kind: ModelKind) => string;
   onEditModel?: (name: string) => void;
+  /** Other job names usable as call targets (job-call / repeat / switch). */
+  jobNames?: string[];
+  /** Preceding blocks in the job, for ExpressionInput output pickers. */
+  priorBlocks?: ExpressionBlockSource[];
+  /** Declared variable names (job.x / system.x), for ExpressionInput. */
+  variableNames?: string[];
   /** Names that may be deleted from selection screens, per category
    * ('roi' | 'preprocess' | 'master' | 'captureCondition' | 'model').
    * Referenced definitions are absent here and show no ✕ mark. */
@@ -67,8 +74,8 @@ function paramError(def: ParamDef, text: string): string | null {
   return null;
 }
 
-export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditions = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masters = [], onApplyJson, preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
-  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition' | 'model'>(null);
+export function UnitSettingsEditor({ unit, onChange, existingNames = [], captureConditions = [], imageBlockNames = [], roiNames = [], roiShapes = {}, onPreviewPreprocess, blockNames = [], roiBlockNames, masters = [], onApplyJson, preprocessDefNames = [], onEditRoi, onEditPreprocess, onAddPreprocess, onAddRoi, modelNames = [], onAddModel, onEditModel, jobNames = [], priorBlocks = [], variableNames = [], deletableNames = {}, onDeleteDefinition }: UnitSettingsEditorProps) {
+  const [pickerKind, setPickerKind] = useState<null | 'image' | 'roi' | 'preprocessRef' | 'logic' | 'master' | 'roiBlock' | 'maskInput1' | 'maskInput2' | 'captureCondition' | 'model' | 'job'>(null);
   const [enumPicker, setEnumPicker] = useState<null | { key: string; label: string; options: string[]; current: string }>(null);
   const [judgementPicker, setJudgementPicker] = useState<null | { index: number; field: 'output'; title: string; items: SelectionItem[]; current?: string }>(null);
   const def = useMemo(() => findUnitType(unit.kind, unit.inspectionType), [unit.kind, unit.inspectionType]);
@@ -134,14 +141,32 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
         : null,
       paramDef.default !== undefined ? `既定値: ${String(paramDef.default)}` : null,
     ].filter(Boolean).join(' / ');
+    if (paramDef.key === 'stopOn' && unit.kind === 'repeat' && !(typeof params.jobName === 'string' && params.jobName.trim())) {
+      return null;
+    }
+    const labelOfOption = (key: string, opt: string) => key === 'stopOn' ? stopOnLabel(opt) : enumOptionLabel(opt);
     return (
       <View key={paramDef.key} style={styles.field}>
         <Text style={styles.label}>{paramDef.label}（{paramDef.key}）</Text>
         {meta ? <Text style={styles.meta}>{meta}</Text> : null}
         {paramDef.description ? <Text style={styles.meta}>{paramDef.description}</Text> : null}
-        {paramDef.type === 'enum' ? (
+        {paramDef.key === 'jobName' && (unit.kind === 'repeat' || unit.kind === 'job-call') ? (
+          <View style={styles.row}>
+            <Text style={{ flex: 1 }}>
+              {typeof value === 'string' && value.trim()
+                ? `▶ ${value}`
+                : unit.kind === 'repeat'
+                  ? '未選択（本体ブロックを実行）'
+                  : '未選択'}
+            </Text>
+            <Button title="ジョブ選択" onPress={() => setPickerKind('job')} />
+            {unit.kind === 'repeat' && typeof value === 'string' && value.trim() ? (
+              <Button title="解除" onPress={() => setParam('jobName', undefined)} />
+            ) : null}
+          </View>
+        ) : paramDef.type === 'enum' ? (
           <Button
-            title={`${enumOptionLabel(String(value ?? paramDef.default ?? '未選択'))} を選択`}
+            title={`${labelOfOption(paramDef.key, String(value ?? paramDef.default ?? '未選択'))} を選択`}
             onPress={() => setEnumPicker({ key: paramDef.key, label: paramDef.label, options: paramDef.options ?? [], current: String(value ?? paramDef.default ?? '') })}
           />
         ) : paramDef.type === 'boolean' ? (
@@ -152,6 +177,26 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               onValueChange={(v) => setParam(paramDef.key, v)}
             />
           </View>
+        ) : paramDef.type === 'string' && paramDef.key === 'until' ? (
+          <ExpressionInput
+            mode="condition"
+            allowEmpty
+            value={typeof value === 'string' ? value : ''}
+            placeholder="例: 濃淡検査001.ok（空欄=上限まで）"
+            blocks={priorBlocks}
+            variableNames={variableNames}
+            onChange={(text) => setParam(paramDef.key, text)}
+          />
+        ) : paramDef.type === 'string' && paramDef.key === 'expression' && unit.kind === 'arithmetic' ? (
+          <ExpressionInput
+            mode="arithmetic"
+            multiline
+            value={typeof value === 'string' ? value : ''}
+            placeholder={paramDef.default !== undefined ? `既定値: ${String(paramDef.default)}` : '例: job.NG数 = job.NG数 + 1'}
+            blocks={priorBlocks}
+            variableNames={variableNames}
+            onChange={(text) => setParam(paramDef.key, text)}
+          />
         ) : paramDef.type === 'string' ? (
           <TextInput
             style={[styles.input, paramDef.key === 'expression' && styles.multiline]}
@@ -423,8 +468,11 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           ) : null}
           <SelectionPicker
             visible={pickerKind !== null}
-            title={pickerKind === 'model' ? 'モデルを選択' : pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'maskInput1' ? '第1入力（マスクブロック / ROI）を選択' : pickerKind === 'maskInput2' ? '第2入力（マスクブロック / ROI）を選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
-            items={pickerKind === 'model' ? modelNames.map((name) => ({ label: name, value: name, deletable: deletableNames.model?.has(name) ?? false }))
+            title={pickerKind === 'job' ? '実行ジョブを選択' : pickerKind === 'model' ? 'モデルを選択' : pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'maskInput1' ? '第1入力（マスクブロック / ROI）を選択' : pickerKind === 'maskInput2' ? '第2入力（マスクブロック / ROI）を選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
+            items={pickerKind === 'job' ? [
+              ...(unit.kind === 'repeat' ? [{ label: '未選択（本体ブロックを実行）', value: '' }] : []),
+              ...jobNames.map((name) => ({ label: name, value: name })),
+            ] : pickerKind === 'model' ? modelNames.map((name) => ({ label: name, value: name, deletable: deletableNames.model?.has(name) ?? false }))
               : pickerKind === 'roi' ? roiNames.map((name) => ({ label: name, value: name, deletable: deletableNames.roi?.has(name) ?? false }))
               : pickerKind === 'preprocessRef' ? preprocessDefNames.map((name) => ({ label: name, value: name, deletable: deletableNames.preprocess?.has(name) ?? false }))
               : pickerKind === 'master' ? masters.map((m) => ({ label: m.name, value: m.name, deletable: deletableNames.master?.has(m.name) ?? false }))
@@ -445,6 +493,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               else if (pickerKind === 'roiBlock') onChange({ ...unit, roiBlockName: item });
               else if (pickerKind === 'maskInput1') onChange({ ...unit, maskInput1: item });
               else if (pickerKind === 'maskInput2') onChange({ ...unit, maskInput2: item });
+              else if (pickerKind === 'job') setParam('jobName', item ? item : undefined);
               else if (pickerKind === 'captureCondition') onChange({ ...unit, captureUnitName: item, captureUnitId: captureConditions.find((c) => c.name === item)?.id });
               else onChange({ ...unit, captureBlockName: item });
               setPickerKind(null);
@@ -463,7 +512,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           <SelectionPicker
             visible={enumPicker !== null}
             title={`${enumPicker?.label ?? ''}を選択`}
-            items={(enumPicker?.options ?? []).map((o) => ({ label: enumOptionLabel(o), value: o }))}
+            items={(enumPicker?.options ?? []).map((o) => ({ label: enumPicker?.key === 'stopOn' ? stopOnLabel(o) : enumOptionLabel(o), value: o }))}
             selectedValue={enumPicker?.current}
             onPick={(option) => { if (enumPicker) setParam(enumPicker.key, option); setEnumPicker(null); }}
             onCancel={() => setEnumPicker(null)}
@@ -524,13 +573,14 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           />
           <View style={styles.field}>
             <Text style={styles.label}>判定式（任意）</Text>
-            <TextInput
-              style={styles.input}
+            <ExpressionInput
+              mode="unit-judgement"
+              allowEmpty
               value={unit.judgementExpression ?? ''}
               placeholder="例: count >= 1 and area >= 100"
-              onChangeText={(text) => onChange({ ...unit, judgementExpression: text === '' ? undefined : text })}
-              autoCapitalize="none"
-              autoCorrect={false}
+              selfBlock={unit}
+              variableNames={variableNames}
+              onChange={(text) => onChange({ ...unit, judgementExpression: text === '' ? undefined : text })}
             />
             <Text style={styles.meta}>出力キーをそのまま参照できます。上下限と両方ある場合は両方成立でOKです。</Text>
           </View>
