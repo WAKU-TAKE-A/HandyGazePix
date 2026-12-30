@@ -10,6 +10,7 @@ import { enumOptionLabel, stopOnLabel } from '../core/labels';
 import { PreprocessStepsEditor } from './PreprocessStepsEditor';
 import { SelectionPicker, type SelectionItem } from './SelectionPicker';
 import { ExpressionInput, type ExpressionBlockSource } from './ExpressionInput';
+import { repeatUntilBlocks } from '../core/unitTree';
 
 // Settings editor generated from the unit catalog (src/core/unitCatalog.ts).
 // JSON is the source of truth: this form edits the same FlowUnit object, and
@@ -182,8 +183,8 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             mode="condition"
             allowEmpty
             value={typeof value === 'string' ? value : ''}
-            placeholder="例: 濃淡検査001.ok（空欄=上限まで）"
-            blocks={priorBlocks}
+            placeholder="例: 本体検査001.ok（空欄=上限まで）"
+            blocks={repeatUntilBlocks(priorBlocks, unit)}
             variableNames={variableNames}
             onChange={(text) => setParam(paramDef.key, text)}
           />

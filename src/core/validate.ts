@@ -8,6 +8,7 @@ import { resolveByNameOrId, resolveCaptureUnit, resolveImageSource } from './cap
 import { findJobCallCycle, jobRefsOfUnit } from './jobRefs';
 import { validateCaptureSettings } from './captureSettings';
 import { hasResizeStep, validateResizeParams } from './domain';
+import { collectExecutedUnits } from './unitTree';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -47,8 +48,10 @@ export function collectUnits(units: FlowUnit[] | undefined): FlowUnit[] {
   return out;
 }
 
+/** Names of units that can execute (job-chain collision checks must
+ * not count dead children of a job-specified repeat / switch case). */
 export function collectUnitNames(job: Job): Set<string> {
-  return new Set(collectUnits(job.units).map((u) => u.name));
+  return new Set(collectExecutedUnits(job.units).map((u) => u.name));
 }
 
 class Collector {
@@ -69,7 +72,7 @@ class Collector {
   }
 }
 
-function checkParams(c: Collector, path: string, params: Record<string, unknown> | undefined, defs: ParamDef[], allowLegacy: boolean) {
+function checkParams(c: Collector, path: string, params: Record<string, unknown> | undefined, defs: ParamDef[], allowLegacy: boolean, kind?: string) {
   if (params === undefined) return;
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
     c.error(path, 'paramsはオブジェクトでなければなりません');
@@ -81,6 +84,10 @@ function checkParams(c: Collector, path: string, params: Record<string, unknown>
     if (!def) {
       if (allowLegacy && LEGACY_JUDGEMENT_PARAMS.includes(key)) {
         c.warn(`${path}.${key}`, '旧形式の判定パラメータです。judgementリストへの移行を推奨します', 'legacy-param');
+      } else if (key === 'jobId' && (kind === 'job-call' || kind === 'repeat')) {
+        // Warned specifically at the job-reference check below, where
+        // it is known whether the id is effective (legacy job-call),
+        // ignored next to a name, or never read at all (repeat).
       } else if (key === 'jobId') {
         c.warn(`${path}.${key}`, '旧形式の参照です。jobNameへの移行を推奨します', 'legacy-param');
       } else {
@@ -255,6 +262,11 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
   }
   checkUnknownKeys(c, 'job', job, ['id', 'name', 'version', 'units', 'variables', 'finalJudgementExpression', 'imageSave']);
   if (!isValidName(job.name)) c.error('job.name', `ジョブ名は半角英数・日本語・アンダースコアのみ使えます（現在: ${describeValue(job.name)}）`);
+  // Job references resolve by name, so two jobs sharing a name make
+  // every reference to that name ambiguous (the first match wins).
+  if (job.id && ctx.jobs?.some((other: any) => other && other.id !== job.id && other.name === job.name)) {
+    c.error('job.name', `ジョブ名「${job.name}」が他のジョブと重複しています。名前で参照するため一意にしてください`, 'duplicate-name');
+  }
   if (!['OK', 'NG', 'all', 'none'].includes(job.imageSave)) {
     c.error('job.imageSave', `imageSaveは OK / NG / all / none のいずれかでなければなりません（現在: ${describeValue(job.imageSave)}）`);
   }
@@ -270,13 +282,14 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
     if (count > 1) c.error('job.units', `ユニット名「${name}」がジョブ内で重複しています`, 'duplicate-name');
   }
   const unitNames = new Set(units.map((u) => u.name));
+  const executedUnitNames = new Set(collectExecutedUnits(job.units as FlowUnit[]).map((u) => u.name));
   const declaredVars = new Set<string>([
     ...(ctx.system?.variables ?? []).map((v: any) => `${v.scope}.${v.name}`),
     ...(job.variables ?? []).map((v: any) => `${v.scope}.${v.name}`),
   ]);
   const exprFirst = new Set([...unitNames, 'job', 'system']);
 
-  const walk = (list: any[], path: string) => {
+  const walk = (list: any[], path: string, executed = true) => {
     list.forEach((unit, i) => {
       const p = `${path}[${i}]`;
       if (!unit || typeof unit !== 'object') {
@@ -304,7 +317,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           ? `未知のinspectionTypeです: ${String(unit.inspectionType)}`
           : `未知のkindです: ${String(unit.kind)}`);
       } else {
-        checkParams(c, `${p}.params`, unit.params, def.params, unit.kind === 'inspection');
+        checkParams(c, `${p}.params`, unit.params, def.params, unit.kind === 'inspection', unit.kind);
         if (def.implemented === 'unimplemented') c.warn(p, `${def.label}は未実装です`, 'unimplemented');
         else if (def.implemented === 'partial') c.warn(p, `${def.label}は部分実装です: ${def.note ?? ''}`, 'partial');
       }
@@ -538,7 +551,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         const target = resolved.ok ? resolved.value : undefined;
         if (!target) c.reassign(targetPath, `呼出先が解決できません: ${resolved.ok ? '' : resolved.reason}。再割り当てが必要です`);
         else {
-          const collision = [...collectUnitNames(target)].filter((n) => unitNames.has(n));
+          const collision = [...collectUnitNames(target)].filter((n) => executedUnitNames.has(n));
           if (collision.length > 0) {
             c.error(targetPath, `ジョブ連鎖でユニット名が衝突します: ${collision.join(', ')}`, 'chain-collision');
           }
@@ -549,8 +562,16 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         const targetId = unit.params?.jobId;
         checkStringField(c, `${p}.params.jobName`, targetName, 'params.jobName');
         checkStringField(c, `${p}.params.jobId`, targetId, 'params.jobId');
-        if (!targetName && !targetId) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
-        else checkJobTarget(p, targetName, targetId);
+        const hasName = typeof targetName === 'string' && targetName.trim() !== '';
+        const hasId = typeof targetId === 'string' && targetId.trim() !== '';
+        if (executed && hasId && !hasName) {
+          c.warn(`${p}.params.jobId`, '呼出先がIDのみで指定されています（旧形式）。params.jobNameでジョブ名を指定してください', 'id-only-reference');
+        } else if (executed && hasId && hasName) {
+          c.warn(`${p}.params.jobId`, 'params.jobNameがあるためparams.jobIdは使われません（名前優先）。古いIDは削除してください', 'ineffective-setting');
+        }
+        if (!targetName && !targetId) {
+          if (executed) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
+        } else if (executed) checkJobTarget(p, targetName, targetId);
       }
       if (unit.kind === 'arithmetic') {
         checkStringField(c, `${p}.params.expression`, unit.params?.expression, 'params.expression');
@@ -565,15 +586,31 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         });
       }
       if (unit.kind === 'repeat') {
+        const repeatJobName = typeof unit.params?.jobName === 'string' ? unit.params.jobName.trim() : '';
         if (unit.params?.until !== undefined) {
           if (checkStringField(c, `${p}.params.until`, unit.params.until, 'params.until') && unit.params.until) {
             checkExpression(c, `${p}.params.until`, unit.params.until as string, exprFirst);
+            // The repeat's own outputs are set only after the whole
+            // repeat finishes, so until can never read them; body
+            // block outputs (evaluated after each iteration) can.
+            if (expressionIdentifiers(unit.params.until as string).some(({ chain }) => chain.split('.')[0] === unit.name)) {
+              c.error(`${p}.params.until`, `終了条件式は繰り返しブロック自身（${unit.name}）の出力を参照できません。本体ブロックの出力を参照してください`, 'broken-reference');
+            }
           }
         }
-        if (unit.params?.jobName !== undefined && checkStringField(c, `${p}.params.jobName`, unit.params.jobName, 'params.jobName') && String(unit.params.jobName).trim()) {
+        if (unit.params?.jobName !== undefined && checkStringField(c, `${p}.params.jobName`, unit.params.jobName, 'params.jobName') && repeatJobName) {
           if ((unit.body?.length ?? 0) > 0) {
             c.warn(`${p}.body`, '実行ジョブ（params.jobName）が指定されているため、body内のブロックは実行されません', 'ignored-body');
           }
+        }
+        if (executed && !repeatJobName && (unit.params?.stopOn === 'ok' || unit.params?.stopOn === 'ng')) {
+          c.warn(`${p}.params.stopOn`, '実行ジョブ（params.jobName）が未指定のため、中断条件（stopOn）は効きません。本体ブロックの実行では終了条件式（until）を使ってください', 'ineffective-setting');
+        }
+        if (executed && unit.params?.jobId !== undefined) {
+          checkStringField(c, `${p}.params.jobId`, unit.params.jobId, 'params.jobId');
+          c.warn(`${p}.params.jobId`, repeatJobName
+            ? '繰り返しではparams.jobIdは使われません（実行ジョブはparams.jobNameで決まります）。削除してください'
+            : '繰り返しではparams.jobIdだけでは実行ジョブになりません（本体ブロックが実行されます）。実行ジョブはparams.jobNameで指定してください', 'ineffective-setting');
         }
       }
       if (unit.kind === 'switch') {
@@ -583,23 +620,35 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (defaults.length > 1) c.error(`${p}.cases`, `defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);
       }
       for (const [j, kase] of (unit.cases ?? []).entries()) {
-        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'jobName', 'units']);
+        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'jobName', 'jobId', 'units']);
         checkStringField(c, `${p}.cases[${j}].condition`, kase?.condition, '分岐条件式');
         if (typeof kase?.condition === 'string' && kase.condition) checkExpression(c, `${p}.cases[${j}].condition`, kase.condition, exprFirst);
-        if (kase?.jobName !== undefined && checkStringField(c, `${p}.cases[${j}].jobName`, kase.jobName, '分岐ケースjobName') && String(kase.jobName).trim()) {
+        const caseJobName = typeof kase?.jobName === 'string' ? kase.jobName.trim() : '';
+        if (kase?.jobName !== undefined && checkStringField(c, `${p}.cases[${j}].jobName`, kase.jobName, '分岐ケースjobName') && caseJobName) {
           if ((kase.units?.length ?? 0) > 0) {
             c.warn(`${p}.cases[${j}].units`, '実行ジョブ（jobName）が指定されているため、units内のブロックは実行されません', 'ignored-units');
           }
         }
-        walk(kase.units ?? [], `${p}.cases[${j}].units`);
+        if (executed && kase?.jobId !== undefined) {
+          checkStringField(c, `${p}.cases[${j}].jobId`, kase.jobId, '分岐ケースjobId');
+          c.warn(`${p}.cases[${j}].jobId`, caseJobName
+            ? '分岐ケースではjobIdは使われません（実行ジョブはjobNameで決まります）。削除してください'
+            : '分岐ケースではjobIdだけでは実行ジョブになりません（units内のブロックが実行されます）。実行ジョブはjobNameで指定してください', 'ineffective-setting');
+        }
+        walk(kase.units ?? [], `${p}.cases[${j}].units`, executed && !caseJobName);
       }
-      // Centralized job-reference check for repeat and switch (job-call handled above).
-      if (unit.kind !== 'job-call') {
+      // Centralized job-reference check for repeat and switch
+      // (job-call handled above). Only references that can execute
+      // count: a dead child's reference neither resolves nor collides.
+      if (executed && unit.kind !== 'job-call') {
         for (const ref of jobRefsOfUnit(unit)) {
           checkJobTarget(`${p}${ref.pathSuffix}`, ref.jobName, ref.jobId);
         }
       }
-      if (unit.body) walk(unit.body, `${p}.body`);
+      if (unit.body) {
+        const bodyExecuted = executed && !(unit.kind === 'repeat' && typeof unit.params?.jobName === 'string' && unit.params.jobName.trim());
+        walk(unit.body, `${p}.body`, bodyExecuted);
+      }
     });
   };
   walk(job.units, 'job.units');

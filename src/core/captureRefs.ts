@@ -1,5 +1,6 @@
 import type { CaptureUnit, FlowUnit, ImageSource, Job, SourceKind, SystemDef } from './types';
 import { jobRefsOfUnit } from './jobRefs';
+import { executedChildUnits } from './unitTree';
 
 // Name-first reference resolution for capture conditions and image
 // sources (2026-12-26 device bug: a capture block whose
@@ -159,12 +160,7 @@ export function planRunPreview(job: Job, system: SystemDef, jobs?: readonly Job[
             }
           }
         }
-        for (const kase of unit.cases ?? []) {
-          if (!(typeof kase.jobName === 'string' && kase.jobName.trim())) walkUnits(kase.units);
-        }
-        if (!(unit.kind === 'repeat' && typeof unit.params?.jobName === 'string' && unit.params.jobName.trim())) {
-          walkUnits(unit.body);
-        }
+        walkUnits(executedChildUnits(unit));
       }
     };
     walkUnits(current.units);

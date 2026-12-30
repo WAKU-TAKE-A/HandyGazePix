@@ -185,12 +185,20 @@ export function renameBlockInJob(job: Job, unitId: string, newName: string): Job
   };
 }
 
-/** Rename a job; other jobs' job-call params.jobName follows. A
- * job-call whose jobId points at the renamed job is healed to the
- * new name as well (name and id must agree). */
+/** Rename a job; references by name follow (job-call and repeat
+ * params.jobName, switch cases[].jobName). Name-first, like
+ * resolution: when a reference carries a jobName, only a name match
+ * follows -- a stale jobId next to a different name must not rewrite
+ * that reference to the renamed job. The id is followed only for a
+ * legacy job-call that has no jobName at all (healed to the new
+ * name); a repeat's jobId is never read at runtime, so healing it
+ * into a jobName would silently switch the repeat to job mode.
+ * An empty new name is an editing intermediate state, not a rename:
+ * nothing changes, so clearing the name field cannot wipe every
+ * reference to '' and lose them. */
 export function renameJob(jobs: Job[], jobId: string, newName: string): Job[] {
   const target = jobs.find((j) => j.id === jobId);
-  if (!target || target.name === newName) return jobs;
+  if (!target || target.name === newName || !newName.trim()) return jobs;
   const old = target.name;
   return jobs.map((job) => {
     const renamed = job.id === jobId ? { ...job, name: newName } : job;
@@ -199,9 +207,11 @@ export function renameJob(jobs: Job[], jobId: string, newName: string): Job[] {
       units: mapUnits(renamed.units, (u) => {
         let next = u;
         if ((u.kind === 'job-call' || u.kind === 'repeat') && u.params) {
-          const byName = old !== '' && u.params.jobName === old;
-          const byId = u.params.jobId === jobId;
-          if (byName || byId) {
+          const refName = typeof u.params.jobName === 'string' ? u.params.jobName : '';
+          const follow = refName.trim()
+            ? old !== '' && refName === old
+            : u.kind === 'job-call' && u.params.jobId === jobId;
+          if (follow) {
             next = { ...next, params: { ...u.params, jobName: newName, ...(u.kind === 'job-call' ? { jobId } : {}) } };
           }
         }
