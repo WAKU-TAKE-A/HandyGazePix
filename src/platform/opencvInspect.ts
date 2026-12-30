@@ -1773,15 +1773,20 @@ export async function preprocessPreview(
     // lossy stage, unchanged). Callers that re-encode the result themselves
     // (the run-log overlay: Bitmap -> JPEG) pass format:'png' so the base
     // image is lossless and JPEG happens exactly once, at the end
-    // (2026-12-30). The intermediate file lives in the cache directory and
-    // is left there, same ownership/cleanup as the JPEG intermediate.
+    // (2026-12-30). The intermediate file lives in the cache directory;
+    // the PNG caller deletes it after use.
     // fast-opencv saveMatToFile accepts 'png' (type and C++ imwrite path
     // verified in the installed 0.4.8 package); its compression argument
-    // means quality for JPEG but 1 - level/9 for PNG, so 0.5 = PNG level 4
-    // (lossless at any level; mid level balances file size and encode time).
+    // means quality for JPEG but 1 - level/9 for PNG, converted as
+    // level = int((1 - compression) * 9) with truncation. PNG is
+    // lossless at every level, so the level only trades encode time
+    // against intermediate file size; 0.88 gives (1-0.88)*9 = 1.08 -> 1,
+    // the fastest level that still compresses (0.89 would truncate to
+    // level 0). The sole PNG caller deletes the intermediate after use,
+    // so the larger temporary file does not accumulate (2026-12-30).
     const format = opts?.format ?? 'jpeg';
     const path = `${dir}preprocess-preview-${Date.now()}.${format === 'png' ? 'png' : 'jpg'}`;
-    cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), format, format === 'png' ? 0.5 : 0.92);
+    cv.saveMatToFile(mat, path.replace(/^file:\/\//, ''), format, format === 'png' ? 0.88 : 0.92);
     return path;
   } finally {
     releaseTempBuffers(cv);
