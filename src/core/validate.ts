@@ -9,6 +9,7 @@ import { findJobCallCycle, jobRefsOfUnit } from './jobRefs';
 import { validateCaptureSettings } from './captureSettings';
 import { hasResizeStep, validateResizeParams } from './domain';
 import { collectExecutedUnits } from './unitTree';
+import { isRoiProducerUnit } from './detectionRegions';
 
 // Import validation rules (decided 2026-12-17):
 // - unknown keys: warning, still imported
@@ -144,7 +145,11 @@ function expressionIdentifiers(expr: string): { chain: string; isCall: boolean }
   const out: { chain: string; isCall: boolean }[] = [];
   const re = /([A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*(?:\.[A-Za-z_ぁ-んァ-ヶ一-龯々ー][\wぁ-んァ-ヶ一-龯々ー]*)*)(\s*\()?/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(stripped)) !== null) out.push({ chain: m[1], isCall: Boolean(m[2]) });
+  while ((m = re.exec(stripped)) !== null) {
+    // Skip field accesses following a bracketed index (e.g. RetRoi[0].centroidX).
+    if (m.index > 0 && stripped[m.index - 1] === '.') continue;
+    out.push({ chain: m[1], isCall: Boolean(m[2]) });
+  }
   return out;
 }
 
@@ -367,9 +372,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           const targetIdx = units.findIndex((u) => u.name === unit.roiBlockName);
           if (targetIdx >= idx) c.error(p, `ROI出力ブロック「${unit.roiBlockName}」は先行ブロックでなければなりません`, 'broken-reference');
           const target = units[targetIdx];
-          const roiProducers = ['area', 'blob', 'geometry'];
-          if (target && !(target.kind === 'mask-op' || (target.kind === 'inspection' && roiProducers.includes(String(target.inspectionType))))) {
-            c.error(p, `ROI出力ブロック「${unit.roiBlockName}」はマスクを出力しません（エリア抽出・ブロブ・最小矩形/円・マスク演算のみ）`, 'broken-reference');
+          if (target && !isRoiProducerUnit(target)) {
+            c.error(p, `ROI出力ブロック「${unit.roiBlockName}」はマスクを出力しません（エリア抽出・ブロブ・最小矩形/円・検出/セグメンテーション・マスク演算のみ）`, 'broken-reference');
           }
         }
       }
@@ -379,7 +383,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           new Set([...exprFirst, ...(unit.roiRefs ?? []), 'RetRoi']),
           new Set([...outputKeys, '判定', 'judgementReasons']));
       }
-      if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') {
+      if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'image-save') {
         if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
         else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');
         else {
@@ -487,7 +491,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       // frame); position-correction searches inside it (unset = full frame).
       // Capture and non-image blocks have no region to act on, so an ROI
       // there would silently do nothing and is an error.
-      const roiKinds = ['inspection', 'preprocess', 'position-correction', 'mask-op'];
+      const roiKinds = ['inspection', 'preprocess', 'position-correction', 'mask-op', 'image-save'];
       if ((unit.roiRefs?.length || unit.roiBlockName || unit.maskBlockNames?.length) && !roiKinds.includes(unit.kind)) {
         c.error(p, `ROI設定（roiRefs / roiBlockName / maskBlockNames）は検査・前処理・位置補正・マスク演算ブロックでのみ使えます（kind: ${unit.kind}）`);
       }
@@ -495,7 +499,6 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         c.error(p, 'maskInput1 / maskInput2はマスク演算ブロック（mask-op）でのみ使えます');
       }
       if (unit.kind === 'mask-op') {
-        const roiProducers = ['area', 'blob', 'geometry'];
         const selfIdx = units.findIndex((u) => u.name === unit.name);
         const checkMaskInput = (field: 'maskInput1' | 'maskInput2', refName: string) => {
           const targetIdx = units.findIndex((u) => u.name === refName);
@@ -504,8 +507,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (isBlock) {
             if (targetIdx >= selfIdx) c.error(`${p}.${field}`, `マスク入力「${refName}」は先行ブロックでなければなりません`, 'broken-reference');
             const target = units[targetIdx];
-            if (target && !(target.kind === 'mask-op' || (target.kind === 'inspection' && roiProducers.includes(String(target.inspectionType))))) {
-              c.error(`${p}.${field}`, `マスク入力ブロック「${refName}」はマスクを出力しません（エリア抽出・ブロブ・最小矩形/円・マスク演算のみ）`, 'broken-reference');
+            if (target && !isRoiProducerUnit(target)) {
+              c.error(`${p}.${field}`, `マスク入力ブロック「${refName}」はマスクを出力しません（エリア抽出・ブロブ・最小矩形/円・検出/セグメンテーション・マスク演算のみ）`, 'broken-reference');
             }
           } else if (ctx.system && !isSysRoi) {
             c.reassign(`${p}.${field}`, `マスク入力「${refName}」が先行マスクブロックにもシステムROIにもありません`);

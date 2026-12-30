@@ -184,21 +184,21 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'object-mlkit', label: '物体検出（ML Kit）', implemented: 'native',
-    note: 'ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
+    note: 'ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。検出矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
     params: [],
-    outputs: [out('count', '検出数', 'integer'), out('labels', 'ラベル一覧（検出と同順、分類なしは空文字）', 'array'), out('labelsText', 'ラベル（カンマ区切り）', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、撮像画像座標px）', 'array'), out('detectionsText', '検出要約（label:score;…）', 'string')],
+    outputs: [out('count', '検出数', 'integer'), out('labels', 'ラベル一覧（検出と同順、分類なしは空文字）', 'array'), out('labelsText', 'ラベル（カンマ区切り）', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、撮像画像座標px）', 'array'), out('detectionsText', '検出要約（label:score;…）', 'string'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'pose-mlkit', label: '姿勢検出（ML Kit）', implemented: 'native',
-    note: 'ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
+    note: 'ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。ランドマークの外接矩形（8%パディング、likelihood>=0.3優先）をランレングスregionとしてRetRoi[0]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
     params: [],
-    outputs: [out('count', 'ランドマーク数', 'integer'), out('landmarks', 'ランドマーク一覧（type/name/x/y/z/likelihood）', 'array')],
+    outputs: [out('count', 'ランドマーク数', 'integer'), out('landmarks', 'ランドマーク一覧（type/name/x/y/z/likelihood）', 'array'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'face', label: '顔検出', implemented: 'native',
-    note: 'ML Kitを使用（landmarks・contours・表情/開閉目分類・頭部角度をすべて有効化）。facesは顔ごとの矩形・頭部角度（headEulerAngleX/Y/Z）・表情/開閉目確率（smilingProbability/leftEyeOpenProbability/rightEyeOpenProbability）・ランドマーク（landmarks: 目・鼻・口・耳・頬）・輪郭点列（contours）を含む（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
+    note: 'ML Kitを使用（landmarks・contours・表情/開閉目分類・頭部角度をすべて有効化）。facesは顔ごとの矩形・頭部角度（headEulerAngleX/Y/Z）・表情/開閉目確率（smilingProbability/leftEyeOpenProbability/rightEyeOpenProbability）・ランドマーク（landmarks: 目・鼻・口・耳・頬）・輪郭点列（contours）を含む（撮像画像ピクセル座標）。顔矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
     params: [],
-    outputs: [out('count', '顔数', 'integer'), out('faces', '顔一覧（x/y/width/height/headEulerAngle*/smilingProbability/*EyeOpenProbability/landmarks/contours）', 'array')],
+    outputs: [out('count', '顔数', 'integer'), out('faces', '顔一覧（x/y/width/height/headEulerAngle*/smilingProbability/*EyeOpenProbability/landmarks/contours）', 'array'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'analog-meter', label: 'アナログメーター', implemented: 'native',
@@ -219,22 +219,22 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'onnx-detection', label: 'ONNX物体検出', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。検出矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxBlockParams([
         num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'この値以上の検出だけを返す' }),
         num('nmsThreshold', 'NMS IoUしきい値', { min: 0, max: 1, default: 0.5, description: 'クラス別NMSで重なりがこの値を超えた低スコア検出を除く' }),
         int('maxDetections', '最大検出数', { min: 1, max: 10000, default: 100 }),
     ]),
-    outputs: [out('count', '検出数', 'integer'), out('bestScore', '最高スコア'), out('bestLabel', '最高スコアのクラス名', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、元画像座標px）', 'array'), out('detectionsText', '検出要約（label:score;…）', 'string')],
+    outputs: [out('count', '検出数', 'integer'), out('bestScore', '最高スコア'), out('bestLabel', '最高スコアのクラス名', 'string'), out('detections', '検出一覧（label/score/x/y/width/height、元画像座標px）', 'array'), out('detectionsText', '検出要約（label:score;…）', 'string'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'onnx-segmentation', label: 'セグメンテーション', implemented: 'native',
-    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
+    note: '推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。各セグメントのピクセルマスクをランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。',
     params: onnxBlockParams([
         num('scoreThreshold', 'スコアしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでこの値以上のインスタンスだけを返す。genericでは使わない（argmax面積比のため）' }),
         num('maskThreshold', 'マスクしきい値', { min: 0, max: 1, default: 0.5, description: 'rf-detr-segでsigmoid(マスクlogit)がこの値以上の画素をマスクとする。genericでは使わない' }),
     ]),
-    outputs: [out('count', 'セグメント数', 'integer'), out('bestLabel', '最良セグメントのクラス名', 'string'), out('bestScore', '最良スコア（genericでは最大面積比）'), out('maskAreaRatio', '最良マスク面積比（ROI比）'), out('centroidX', '最良マスク重心X', 'number', 'px'), out('centroidY', '最良マスク重心Y', 'number', 'px'), out('segments', 'セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）', 'array')],
+    outputs: [out('count', 'セグメント数', 'integer'), out('bestLabel', '最良セグメントのクラス名', 'string'), out('bestScore', '最良スコア（genericでは最大面積比）'), out('maskAreaRatio', '最良マスク面積比（ROI比）'), out('centroidX', '最良マスク重心X', 'number', 'px'), out('centroidY', '最良マスク重心Y', 'number', 'px'), out('segments', 'セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）', 'array'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'onnx-classification', label: 'ONNX分類', implemented: 'native',
@@ -288,6 +288,21 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       int('radius', '半径（膨張/収縮/開閉）', { min: 1, max: 100, default: 3, unit: 'px', description: 'dilation/erosion/opening/closingで使用する構造要素の半径' }),
     ],
     outputs: [out('count', 'マスク数', 'integer'), out('area', '面積', 'integer', 'px'), out('areas', '面積一覧', 'array'), out('RetRoi', 'マスク一覧（RetRoi[i]）', 'array'), out('rois', 'マスク一覧（RetRoiと同じ）', 'array')],
+  },
+  {
+    kind: 'image-save', label: '画像保存', implemented: 'js',
+    note: 'captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentationのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。',
+    params: [
+      en('target', '保存対象', ['all', 'first', 'largest'], { default: 'all' }),
+      int('padding', '余白（パディング）', { min: 0, max: 500, default: 0, unit: 'px' }),
+      en('maskOutside', 'マスク外の処理', ['none', 'darken'], { default: 'none' }),
+      en('format', '画像形式', ['jpg', 'png'], { default: 'jpg' }),
+      int('quality', 'JPEG品質', { min: 1, max: 100, default: 90 }),
+      str('prefix', 'ファイル名接頭辞（空ならブロック名）', { default: '' }),
+      str('subdir', 'サブフォルダ名（任意）', { default: '' }),
+      int('maxCount', '最大保存枚数', { min: 1, max: 100, default: 10 }),
+    ],
+    outputs: [out('count', '保存枚数', 'integer'), out('saved', '保存完了', 'boolean'), out('file', '保存ファイル（先頭）', 'string'), out('files', '保存ファイル一覧', 'array'), out('width', '幅（先頭）', 'integer', 'px'), out('height', '高さ（先頭）', 'integer', 'px')],
   },
   {
     kind: 'switch', label: '分岐', implemented: 'js',

@@ -1,0 +1,43 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 2,
+  "kind": "system",
+  "exportedAt": "2026-12-31T00:58:00+09:00",
+  "payload": {
+    "version": 1,
+    "sources": [
+      {
+        "id": "src-back-person",
+        "name": "背面カメラ",
+        "kind": "phone-back",
+        "capabilities": ["camera"]
+      }
+    ],
+    "captureUnits": [
+      {
+        "id": "cap-back-continuous",
+        "name": "背面常時AF",
+        "sourceId": "src-back-person",
+        "sourceName": "背面カメラ",
+        "focusMode": "continuous"
+      }
+    ],
+    "rois": [
+      {
+        "id": "roi-full-person",
+        "name": "全画面",
+        "shape": "rect",
+        "x": 0,
+        "y": 0,
+        "width": 1080,
+        "height": 1920,
+        "maskMode": "inside",
+        "anchor": "full"
+      }
+    ],
+    "preprocessDefs": [],
+    "models": [],
+    "masterImages": [],
+    "variables": []
+  }
+}

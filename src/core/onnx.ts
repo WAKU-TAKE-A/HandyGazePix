@@ -19,6 +19,9 @@
 // Output shapes that do not match the contract are a reasoned error naming
 // the expected and actual shapes; nothing is silently ignored.
 
+import { maskGridToRunLengthRegion } from './detectionRegions';
+import type { RunLengthRegion } from './types';
+
 export interface OnnxTensor {
   data: ArrayLike<number>;
   dims: number[];
@@ -37,6 +40,9 @@ export interface OnnxGeometry {
   /** Model input size the crop was resized to, px. */
   inputWidth: number;
   inputHeight: number;
+  /** Original full-frame size, px (optional; defaults to offset + source size). */
+  frameWidth?: number;
+  frameHeight?: number;
 }
 
 export interface OnnxParams {
@@ -389,12 +395,13 @@ function checkDataLength(contract: string, name: string, tensor: OnnxTensor): vo
  */
 function pickOutput(
   outputs: Record<string, OnnxTensor>,
-  nameHint: string,
+  nameHints: string | string[],
   shapeOk: (dims: number[]) => boolean,
 ): { name: string; tensor: OnnxTensor } | null {
+  const hints = Array.isArray(nameHints) ? nameHints : [nameHints];
   const entries = Object.entries(outputs);
   const byName = entries.find(
-    ([name, t]) => name.toLowerCase().includes(nameHint) && shapeOk(t.dims),
+    ([name, t]) => hints.some((h) => name.toLowerCase().includes(h)) && shapeOk(t.dims),
   );
   if (byName) return { name: byName[0], tensor: byName[1] };
   const byShape = entries.filter(([, t]) => shapeOk(t.dims));
@@ -419,10 +426,10 @@ function decodeRfDetrDetection(
   params: OnnxParams,
   geo: OnnxGeometry,
 ) {
-  const boxesPick = pickOutput(outputs, 'box', isBoxesShape);
+  const boxesPick = pickOutput(outputs, ['box', 'det'], isBoxesShape);
   const logitsPick = pickOutput(
     outputs,
-    'logit',
+    ['logit', 'label'],
     (dims) => isLogitsShape(dims) && dims !== boxesPick?.tensor.dims,
   );
   if (!logitsPick || !boxesPick || logitsPick.name === boxesPick.name) {
@@ -547,9 +554,18 @@ export function decodeClassification(outputs: Record<string, OnnxTensor>, params
   return { label: topK[0].label, score: topK[0].score, index: topK[0].index, topK };
 }
 
-function segmentationResult(segments: Segment[]) {
+function segmentationResult(segments: Segment[], regions?: RunLengthRegion[]) {
   const best = segments[0];
-  return {
+  const out: {
+    count: number;
+    bestLabel: string;
+    bestScore: number;
+    maskAreaRatio: number;
+    centroidX: number;
+    centroidY: number;
+    segments: Segment[];
+    __regions?: RunLengthRegion[];
+  } = {
     count: segments.length,
     bestLabel: best?.label ?? '',
     bestScore: best?.score ?? 0,
@@ -558,6 +574,8 @@ function segmentationResult(segments: Segment[]) {
     centroidY: best?.centroidY ?? 0,
     segments,
   };
+  if (regions) out.__regions = regions;
+  return out;
 }
 
 function decodeRfDetrSegmentation(
@@ -570,10 +588,10 @@ function decodeRfDetrSegmentation(
     'mask',
     (dims) => dims.length === 4 && dims[0] === 1 && dims[2] >= 1 && dims[3] >= 1,
   );
-  const boxesPick = pickOutput(outputs, 'box', isBoxesShape);
+  const boxesPick = pickOutput(outputs, ['box', 'det'], isBoxesShape);
   const logitsPick = pickOutput(
     outputs,
-    'logit',
+    ['logit', 'label'],
     (dims) => isLogitsShape(dims) && dims !== boxesPick?.tensor.dims,
   );
   if (!logitsPick || !boxesPick || !masksPick || logitsPick.name === boxesPick.name) {
@@ -600,7 +618,9 @@ function decodeRfDetrSegmentation(
   const masks = masksPick.tensor.data;
   const threshold = params.scoreThreshold ?? 0.5;
   const maskThreshold = params.maskThreshold ?? 0.5;
-  const segments: Segment[] = [];
+  const frameWidth = geo.frameWidth ?? Math.ceil(geo.offsetX + geo.sourceWidth);
+  const frameHeight = geo.frameHeight ?? Math.ceil(geo.offsetY + geo.sourceHeight);
+  const entries: { segment: Segment; region: RunLengthRegion }[] = [];
   for (let q = 0; q < queries; q++) {
     let bestClass = 0;
     let bestScore = -1;
@@ -621,39 +641,58 @@ function decodeRfDetrSegmentation(
     let sumX = 0;
     let sumY = 0;
     const maskBase = q * maskH * maskW;
+    const maskBits = new Uint8Array(maskH * maskW);
     for (let y = 0; y < maskH; y++) {
       for (let x = 0; x < maskW; x++) {
         if (sigmoid(masks[maskBase + y * maskW + x]) >= maskThreshold) {
+          maskBits[y * maskW + x] = 1;
           count++;
           sumX += x;
           sumY += y;
         }
       }
     }
+    const region = maskGridToRunLengthRegion(
+      maskBits,
+      maskW,
+      maskH,
+      geo.offsetX,
+      geo.offsetY,
+      geo.sourceWidth,
+      geo.sourceHeight,
+      frameWidth,
+      frameHeight,
+    );
     const boxX = geo.offsetX + (cx - w / 2) * geo.sourceWidth;
     const boxY = geo.offsetY + (cy - h / 2) * geo.sourceHeight;
-    segments.push({
-      label: labelFor(params.labels, bestClass),
-      index: bestClass,
-      score: bestScore,
-      maskAreaRatio: count / (maskH * maskW),
-      // Empty mask: fall back to the box centre rather than (0,0).
-      centroidX:
-        count > 0
-          ? geo.offsetX + ((sumX / count + 0.5) / maskW) * geo.sourceWidth
-          : geo.offsetX + cx * geo.sourceWidth,
-      centroidY:
-        count > 0
-          ? geo.offsetY + ((sumY / count + 0.5) / maskH) * geo.sourceHeight
-          : geo.offsetY + cy * geo.sourceHeight,
-      x: boxX,
-      y: boxY,
-      width: w * geo.sourceWidth,
-      height: h * geo.sourceHeight,
+    entries.push({
+      segment: {
+        label: labelFor(params.labels, bestClass),
+        index: bestClass,
+        score: bestScore,
+        maskAreaRatio: count / (maskH * maskW),
+        // Empty mask: fall back to the box centre rather than (0,0).
+        centroidX:
+          count > 0
+            ? geo.offsetX + ((sumX / count + 0.5) / maskW) * geo.sourceWidth
+            : geo.offsetX + cx * geo.sourceWidth,
+        centroidY:
+          count > 0
+            ? geo.offsetY + ((sumY / count + 0.5) / maskH) * geo.sourceHeight
+            : geo.offsetY + cy * geo.sourceHeight,
+        x: boxX,
+        y: boxY,
+        width: w * geo.sourceWidth,
+        height: h * geo.sourceHeight,
+      },
+      region,
     });
   }
-  segments.sort((a, b) => b.score - a.score);
-  return segmentationResult(segments);
+  entries.sort((a, b) => b.segment.score - a.segment.score);
+  return segmentationResult(
+    entries.map((e) => e.segment),
+    entries.map((e) => e.region),
+  );
 }
 
 function decodeGenericSegmentation(
@@ -674,6 +713,7 @@ function decodeGenericSegmentation(
   const counts = new Array<number>(classes).fill(0);
   const sumX = new Array<number>(classes).fill(0);
   const sumY = new Array<number>(classes).fill(0);
+  const classMap = new Int32Array(plane);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = y * width + x;
@@ -686,27 +726,51 @@ function decodeGenericSegmentation(
           bestClass = c;
         }
       }
+      classMap[i] = bestClass;
       counts[bestClass]++;
       sumX[bestClass] += x;
       sumY[bestClass] += y;
     }
   }
-  const segments: Segment[] = [];
+  const frameWidth = geo.frameWidth ?? Math.ceil(geo.offsetX + geo.sourceWidth);
+  const frameHeight = geo.frameHeight ?? Math.ceil(geo.offsetY + geo.sourceHeight);
+  const entries: { segment: Segment; region: RunLengthRegion }[] = [];
   for (let c = 0; c < classes; c++) {
     if (counts[c] === 0) continue;
     const ratio = counts[c] / plane;
-    segments.push({
-      label: labelFor(params.labels, c),
-      index: c,
-      // generic契約ではbestScore/segment scoreはクラス面積比（note参照）。
-      score: ratio,
-      maskAreaRatio: ratio,
-      centroidX: geo.offsetX + ((sumX[c] / counts[c] + 0.5) / width) * geo.sourceWidth,
-      centroidY: geo.offsetY + ((sumY[c] / counts[c] + 0.5) / height) * geo.sourceHeight,
+    const maskBits = new Uint8Array(plane);
+    for (let i = 0; i < plane; i++) {
+      if (classMap[i] === c) maskBits[i] = 1;
+    }
+    const region = maskGridToRunLengthRegion(
+      maskBits,
+      width,
+      height,
+      geo.offsetX,
+      geo.offsetY,
+      geo.sourceWidth,
+      geo.sourceHeight,
+      frameWidth,
+      frameHeight,
+    );
+    entries.push({
+      segment: {
+        label: labelFor(params.labels, c),
+        index: c,
+        // generic契約ではbestScore/segment scoreはクラス面積比（note参照）。
+        score: ratio,
+        maskAreaRatio: ratio,
+        centroidX: geo.offsetX + ((sumX[c] / counts[c] + 0.5) / width) * geo.sourceWidth,
+        centroidY: geo.offsetY + ((sumY[c] / counts[c] + 0.5) / height) * geo.sourceHeight,
+      },
+      region,
     });
   }
-  segments.sort((a, b) => b.maskAreaRatio - a.maskAreaRatio);
-  return segmentationResult(segments);
+  entries.sort((a, b) => b.segment.maskAreaRatio - a.segment.maskAreaRatio);
+  return segmentationResult(
+    entries.map((e) => e.segment),
+    entries.map((e) => e.region),
+  );
 }
 
 export function decodeSegmentation(

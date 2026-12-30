@@ -3337,3 +3337,298 @@ test('face detection: mask translation shifts landmarks/contours and overlay dra
   // Closed leftEye contour with 3 points -> 3 line segments.
   assert.equal(ov.items.filter((it) => it.kind === 'line').length, 3);
 });
+
+test('unified RetRoi: detection blocks emit run-length regions and connect downstream', async () => {
+  const { isRoiProducerUnit, regionsFromDetectionResult, rectToRunLengthRegion } = require('../.test-build/detectionRegions.js');
+  const { regionStats } = require('../.test-build/region.js');
+  const system = defaultSystem();
+  system.rois = [{ id: 'roi-full', name: '全画面', shape: 'rect', x: 0, y: 0, width: 100, height: 100, maskMode: 'inside', anchor: 'full' }];
+
+  for (const t of ['area', 'blob', 'geometry', 'pose-mlkit', 'face', 'object-mlkit', 'onnx-detection', 'onnx-segmentation']) {
+    assert.equal(isRoiProducerUnit({ kind: 'inspection', inspectionType: t }), true, t);
+  }
+  assert.equal(isRoiProducerUnit({ kind: 'mask-op' }), true);
+  assert.equal(isRoiProducerUnit({ kind: 'inspection', inspectionType: 'gray' }), false);
+
+  // Pose padding + likelihood >= 0.3 preference.
+  const poseRegs = regionsFromDetectionResult('pose-mlkit', {
+    landmarks: [
+      { x: 20, y: 20, likelihood: 0.9 },
+      { x: 40, y: 60, likelihood: 0.8 },
+      { x: 0, y: 0, likelihood: 0.05 }, // ignored because confident landmarks exist
+    ],
+  }, 100, 100);
+  assert.equal(poseRegs.length, 1);
+  const ps = regionStats(poseRegs[0]);
+  assert.ok(ps.x < 20 && ps.y < 20 && ps.x + ps.width > 40 && ps.y + ps.height > 60);
+
+  // Direct rect conversion clipping.
+  const clipped = rectToRunLengthRegion(-5, 10, 20, 15, 100, 100);
+  const cs = regionStats(clipped);
+  assert.deepEqual({ x: cs.x, y: cs.y, width: cs.width, height: cs.height }, { x: 0, y: 10, width: 15, height: 15 });
+
+  // End-to-end engine: face -> mask-op -> gray.
+  const job = {
+    id: 'j-det-roi',
+    name: '検出ROI連携',
+    version: 1,
+    imageSave: 'none',
+    variables: [],
+    finalJudgementExpression: '濃淡検査001.判定 = OK',
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: system.captureUnits[0].name },
+      { id: 'u2', name: '顔検出001', kind: 'inspection', inspectionType: 'face', captureBlockName: '撮像001', roiRefs: ['全画面'], params: {}, judgement: [{ output: 'count', min: 1 }] },
+      { id: 'u3', name: 'マスク演算001', kind: 'mask-op', captureBlockName: '撮像001', maskInput1: '顔検出001', params: { operation: 'dilation', radius: 1 } },
+      { id: 'u4', name: '濃淡検査001', kind: 'inspection', inspectionType: 'gray', captureBlockName: '撮像001', roiBlockName: 'マスク演算001', params: {}, judgement: [{ output: 'mean', min: 0, max: 255 }] },
+      { id: 'u5', name: '濃淡直接001', kind: 'inspection', inspectionType: 'gray', captureBlockName: '撮像001', roiBlockName: '顔検出001', params: {}, judgement: [{ output: 'mean', min: 0, max: 255 }] },
+    ],
+  };
+  const v = validateJob(job, { system, jobs: [job] });
+  assert.equal(v.errors.length, 0, JSON.stringify(v.errors));
+
+  const saved = [];
+  const eng = new ExecutionEngine(system, [job], {
+    capture: async () => ({ id: 'f1', sourceId: 'src-back', width: 100, height: 100, timestamp: '2026-12-30T00:00:00+09:00', raster: demoRaster(100, 100) }),
+    inspectNative: async (unit) => {
+      if (unit.inspectionType === 'face') {
+        return {
+          count: 1,
+          faces: [{ x: 10, y: 20, width: 30, height: 40, landmarks: [], contours: [] }],
+        };
+      }
+      return null;
+    },
+    saveRegions: async ({ blockName, regions }) => {
+      saved.push({ blockName, count: regions.length });
+      return regions.map((_, i) => `mem://${blockName}/${i}.hgr`);
+    },
+  });
+  const res = await eng.run(job.id, false);
+  assert.equal(res.judgement, 'OK', JSON.stringify(res.judgementReasons));
+  const faceUnit = res.units.find((u) => u.unitName === '顔検出001');
+  assert.equal(faceUnit.outputs.RetRoi.length, 1);
+  assert.equal(faceUnit.outputs.RetRoi[0].area, 30 * 40);
+  assert.equal(faceUnit.outputs.RetRoi[0].file, 'mem://顔検出001/0.hgr');
+  assert.equal(faceUnit.outputs.rois.length, 1);
+  assert.ok(saved.some((s) => s.blockName === '顔検出001' && s.count === 1));
+  assert.equal(res.units.find((u) => u.unitName === 'マスク演算001').judgement, 'OK');
+  assert.equal(res.units.find((u) => u.unitName === '濃淡直接001').judgement, 'OK');
+});
+
+test('unified RetRoi: onnx-segmentation (rf-detr-seg & generic) emits run-length pixel masks and filters by plan', () => {
+  const { decodeSegmentation, resolveOnnxParams } = require('../.test-build/onnx.js');
+  const { planMaskInput, filterOnnxResult } = require('../.test-build/mlkitMask.js');
+  const { regionStats } = require('../.test-build/region.js');
+
+  // rf-detr-seg: [1,1,1] logits, [1,1,4] boxes, [1,1,2,2] mask logits (only (1,0) & (1,1) positive)
+  const rfParams = resolveOnnxParams('onnx-segmentation', { modelUri: 'm.onnx', contract: 'rf-detr-seg', scoreThreshold: 0.5, maskThreshold: 0.5, labels: 'person' });
+  const rfGeo = { sourceWidth: 40, sourceHeight: 40, offsetX: 10, offsetY: 20, inputWidth: 40, inputHeight: 40, frameWidth: 100, frameHeight: 100 };
+  const rfOut = decodeSegmentation({
+    pred_logits: { dims: [1, 1, 1], data: [4.0] },
+    pred_boxes: { dims: [1, 1, 4], data: [0.5, 0.5, 1.0, 1.0] },
+    pred_masks: { dims: [1, 1, 2, 2], data: [-5, 5, -5, 5] },
+  }, rfParams, rfGeo);
+  assert.equal(rfOut.__regions.length, 1);
+  const rfs = regionStats(rfOut.__regions[0]);
+  // Right half of crop [10..50) x [20..60) -> [30..50) x [20..60)
+  assert.deepEqual({ x: rfs.x, y: rfs.y, width: rfs.width, height: rfs.height, area: rfs.area }, { x: 30, y: 20, width: 20, height: 40, area: 800 });
+
+  // Intersect with a smaller mask plan.
+  const unit = {
+    id: 'u-seg', name: 'セグ001', kind: 'inspection', inspectionType: 'onnx-segmentation',
+    rois: [{ id: 'r1', name: 'ROI001', shape: 'rect', x: 10, y: 20, width: 40, height: 20 }],
+    params: {}, judgement: [],
+  };
+  const plan = planMaskInput(unit, { id: 'f1', sourceId: 's1', width: 100, height: 100, timestamp: '2026-12-30T00:00:00+09:00' });
+  // Shift centroid into the plan so it survives, then verify __regions is clipped to height=20.
+  const filtered = filterOnnxResult('onnx-segmentation', {
+    ...rfOut,
+    segments: [{ ...rfOut.segments[0], centroidY: 25 }],
+  }, plan);
+  assert.equal(filtered.__regions.length, 1);
+  const fs = regionStats(filtered.__regions[0]);
+  assert.equal(fs.height, 20);
+  assert.equal(fs.area, 400);
+
+  // generic segmentation: [1,2,2,2] argmax
+  const genParams = resolveOnnxParams('onnx-segmentation', { modelUri: 'm.onnx', contract: 'generic', labels: 'bg,person' });
+  const genOut = decodeSegmentation({
+    output: { dims: [1, 2, 2, 2], data: [1, 1, 0, 1, 0, 0, 5, 0] },
+  }, genParams, rfGeo);
+  assert.equal(genOut.segments.length, 2);
+  assert.equal(genOut.__regions.length, 2);
+  const personIdx = genOut.segments.findIndex((s) => s.label === 'person');
+  assert.ok(personIdx >= 0);
+  const gps = regionStats(genOut.__regions[personIdx]);
+  // Cell (x=0, y=1) of 2x2 over [10..50) x [20..60) -> [10..30) x [40..60)
+  assert.deepEqual({ x: gps.x, y: gps.y, width: gps.width, height: gps.height, area: gps.area }, { x: 10, y: 40, width: 20, height: 20, area: 400 });
+});
+
+test('onnx rf-detr: supports IJToolsUsingOnnxruntime dets/labels/masks names including C=4', () => {
+  const { decodeDetection, decodeSegmentation, resolveOnnxParams } = require('../.test-build/onnx.js');
+  const { regionStats } = require('../.test-build/region.js');
+  const geo = { sourceWidth: 100, sourceHeight: 100, offsetX: 0, offsetY: 0, inputWidth: 100, inputHeight: 100, frameWidth: 100, frameHeight: 100 };
+
+  // Both dets and labels have shape [1, 1, 4] (C=4).
+  const detParams = resolveOnnxParams('onnx-detection', { modelUri: 'm.onnx', contract: 'rf-detr', scoreThreshold: 0.5, labels: 'a,b,c,d' });
+  const detOut = decodeDetection({
+    dets: { dims: [1, 1, 4], data: [0.5, 0.5, 0.4, 0.6] },
+    labels: { dims: [1, 1, 4], data: [-5, -5, 4, -5] },
+  }, detParams, geo);
+  assert.equal(detOut.count, 1);
+  assert.equal(detOut.bestLabel, 'c');
+  assert.equal(detOut.detections[0].index, 2);
+
+  const segParams = resolveOnnxParams('onnx-segmentation', { modelUri: 'm.onnx', contract: 'rf-detr-seg', scoreThreshold: 0.5, maskThreshold: 0.5, labels: 'a,b,c,d' });
+  const segOut = decodeSegmentation({
+    dets: { dims: [1, 1, 4], data: [0.5, 0.5, 1.0, 1.0] },
+    labels: { dims: [1, 1, 4], data: [-5, 4, -5, -5] },
+    masks: { dims: [1, 1, 2, 2], data: [5, -5, 5, -5] },
+  }, segParams, geo);
+  assert.equal(segOut.count, 1);
+  assert.equal(segOut.bestLabel, 'b');
+  assert.equal(segOut.__regions.length, 1);
+  const st = regionStats(segOut.__regions[0]);
+  assert.deepEqual({ x: st.x, y: st.y, width: st.width, height: st.height, area: st.area }, { x: 0, y: 0, width: 50, height: 100, area: 5000 });
+});
+
+test('image-save: computeCropRects and sanitizePathSegment', () => {
+  const { computeCropRects, sanitizePathSegment, buildSavedImageFileName } = require('../.test-build/imageSave.js');
+  assert.equal(sanitizePathSegment('a/b\\c:d*e?f', 'x'), 'a_b_c_d_e_f');
+  assert.equal(sanitizePathSegment('..', 'fallback'), 'fallback');
+  assert.equal(sanitizePathSegment('   ', 'fallback'), 'fallback');
+  const fn = buildSavedImageFileName('person pass', 'b', 0, 2, 'png', new Date(2026, 11, 31, 1, 2, 3));
+  assert.equal(fn, '20261231_010203_person_pass_001.png');
+
+  // Full-frame when no ROIs.
+  assert.deepEqual(computeCropRects([], 200, 100, { target: 'all', padding: 10, maxCount: 5 }), [
+    { x: 0, y: 0, width: 200, height: 100, area: 20000, roiName: '全画面' },
+  ]);
+
+  const rois = [
+    { id: 'r1', name: 'small', shape: 'rect', x: 10, y: 10, width: 20, height: 20, maskMode: 'inside' },
+    { id: 'r2', name: 'big', shape: 'rect', x: 185, y: 80, width: 15, height: 20, maskMode: 'inside' },
+    { id: 'r3', name: 'mid', shape: 'rect', x: 50, y: 20, width: 25, height: 15, maskMode: 'inside' },
+  ];
+  const all = computeCropRects(rois, 200, 100, { target: 'all', padding: 10, maxCount: 2 });
+  assert.equal(all.length, 2);
+  assert.equal(all[0].x, 0); assert.equal(all[0].y, 0); assert.equal(all[0].width, 40); assert.equal(all[0].height, 40);
+  // Clipped at right/bottom frame border.
+  assert.equal(all[1].x, 175); assert.equal(all[1].y, 70); assert.equal(all[1].width, 25); assert.equal(all[1].height, 30);
+
+  const first = computeCropRects(rois, 200, 100, { target: 'first', padding: 0, maxCount: 5 });
+  assert.equal(first.length, 1); assert.equal(first[0].roiName, 'small');
+  const largest = computeCropRects(rois, 200, 100, { target: 'largest', padding: 0, maxCount: 5 });
+  assert.equal(largest.length, 1); assert.equal(largest[0].roiName, 'small'); // 400 vs 300 vs 375
+});
+
+test('image-save: engine runs full-frame, roiBlockName, simulation, and 0-detection', async () => {
+  const system = defaultSystem();
+  system.rois = [{ id: 'roi-full', name: '全画面', shape: 'rect', x: 0, y: 0, width: 100, height: 100, maskMode: 'inside', anchor: 'full' }];
+  const job = {
+    id: 'j-save', name: '画像保存テスト', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: '全体保存.saved = true and 顔保存.count = 1',
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: system.captureUnits[0].name },
+      { id: 'u2', name: '全体保存', kind: 'image-save', captureBlockName: '撮像001', params: { target: 'all', format: 'jpg' } },
+      { id: 'u3', name: '顔検出001', kind: 'inspection', inspectionType: 'face', captureBlockName: '撮像001', roiRefs: ['全画面'], params: {}, judgement: [] },
+      { id: 'u4', name: '顔保存', kind: 'image-save', captureBlockName: '撮像001', roiBlockName: '顔検出001', params: { target: 'first', padding: 5, format: 'png' } },
+    ],
+  };
+  const v = validateJob(job, { system, jobs: [job] });
+  assert.equal(v.errors.length, 0, JSON.stringify(v.errors));
+
+  let faceCount = 1;
+  const savedCalls = [];
+  const eng = new ExecutionEngine(system, [job], {
+    capture: async () => ({ id: 'f1', sourceId: 'src-back', uri: 'file:///dummy.jpg', width: 100, height: 100, timestamp: '2026-12-31T00:00:00+09:00', orientation: 0, mirrored: false }),
+    inspectNative: async (unit) => {
+      if (unit.inspectionType === 'face') {
+        return faceCount ? { count: 1, faces: [{ x: 20, y: 30, width: 30, height: 40, landmarks: [], contours: [] }] } : { count: 0, faces: [] };
+      }
+      return null;
+    },
+    saveCroppedImages: async ({ blockName, crops, format }) => {
+      savedCalls.push({ blockName, crops, format });
+      return crops.map((_, i) => `file:///saved/${blockName}_${i}.${format}`);
+    },
+  });
+
+  // Real run with 1 face.
+  const r1 = await eng.run(job.id, false);
+  assert.equal(r1.judgement, 'OK', JSON.stringify(r1.judgementReasons));
+  assert.equal(savedCalls.length, 2);
+  assert.equal(savedCalls[0].blockName, '全体保存');
+  assert.equal(savedCalls[1].blockName, '顔保存');
+  assert.deepEqual({ x: savedCalls[1].crops[0].x, y: savedCalls[1].crops[0].y, w: savedCalls[1].crops[0].width, h: savedCalls[1].crops[0].height }, { x: 15, y: 25, w: 40, h: 50 });
+
+  // Simulation run does not invoke saveCroppedImages.
+  savedCalls.length = 0;
+  const rSim = await eng.run(job.id, true);
+  assert.equal(rSim.judgement, 'OK');
+  assert.equal(savedCalls.length, 0);
+
+  // 0 detections -> clean 0-save result (no crash).
+  faceCount = 0;
+  const r0 = await eng.run(job.id, false);
+  const faceSave = r0.units.find((u) => u.unitName === '顔保存');
+  assert.equal(faceSave.outputs.count, 0);
+  assert.equal(faceSave.outputs.saved, false);
+});
+
+test('sample person-pass-crop-save.json validates cleanly and saves on right-to-left crossing', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const sysPkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'samples', 'person-pass-system.json'), 'utf8'));
+  const jobPkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'samples', 'person-pass-crop-save.json'), 'utf8'));
+  const vs = validatePackage(sysPkg);
+  assert.equal(vs.errors.length, 0, JSON.stringify(vs.errors));
+  assert.equal(vs.warnings.length, 0, JSON.stringify(vs.warnings));
+  assert.equal(vs.needsReassign.length, 0, JSON.stringify(vs.needsReassign));
+
+  const vj = validatePackage(jobPkg, { system: sysPkg.payload });
+  assert.equal(vj.errors.length, 0, JSON.stringify(vj.errors));
+  assert.equal(vj.warnings.length, 0, JSON.stringify(vj.warnings));
+  assert.equal(vj.needsReassign.length, 0, JSON.stringify(vj.needsReassign));
+
+  // Limit repeat count for the unit test so it ends after 3 frames.
+  const job = JSON.parse(JSON.stringify(jobPkg.payload));
+  job.units[0].params.count = 3;
+  job.units[0].params.maxCount = 3;
+
+  // Frame 1: x=700 (right of center 500) -> track
+  // Frame 2: x=400 (left of center 500)  -> crossing! saves once
+  // Frame 3: x=200 (still left)          -> track (no duplicate save)
+  const frames = [700, 400, 200];
+  let idx = 0;
+  const saves = [];
+  const eng = new ExecutionEngine(sysPkg.payload, [job], {
+    capture: async () => ({
+      id: `f${idx}`, sourceId: 'src-back-person', uri: `file:///frame_${idx}.jpg`,
+      width: 1000, height: 1000, timestamp: '2026-12-31T00:00:00+09:00', orientation: 0, mirrored: false,
+    }),
+    inspectNative: async (unit) => {
+      if (unit.inspectionType === 'pose-mlkit') {
+        const cx = frames[Math.min(idx++, frames.length - 1)];
+        return {
+          count: 2,
+          landmarks: [
+            { type: 11, name: 'leftShoulder', x: cx - 40, y: 200, z: 0, likelihood: 0.95 },
+            { type: 12, name: 'rightShoulder', x: cx + 40, y: 400, z: 0, likelihood: 0.95 },
+          ],
+        };
+      }
+      return null;
+    },
+    saveCroppedImages: async ({ blockName, crops, frame }) => {
+      saves.push({ blockName, frameId: frame.id, crop: crops[0] });
+      return ['file:///saved/person_pass.jpg'];
+    },
+  });
+  const res = await eng.run(job.id, false);
+  assert.equal(res.judgement, 'OK', JSON.stringify(res.judgementReasons));
+  assert.equal(saves.length, 1);
+  assert.equal(saves[0].blockName, '画像保存001');
+  assert.equal(saves[0].frameId, 'f1');
+  assert.equal(res.variables['job.savedCount'], 1);
+});

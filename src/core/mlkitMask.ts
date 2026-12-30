@@ -15,7 +15,7 @@
 // aggregate over mask pixels only in OpenCV.
 import type { FlowUnit, FrameRef, RunLengthRegion, Value } from './types';
 import { domainFromGroups, effectiveRegion, hasEnabledSteps } from './domain';
-import { regionContains, regionStats } from './region';
+import { regionContains, regionIntersection, regionStats } from './region';
 
 export const MLKIT_TYPES = ['ocr', 'barcode', 'object-mlkit', 'pose-mlkit', 'face'];
 
@@ -207,18 +207,27 @@ export function filterOnnxResult(
       (plan.bounds.x1 - plan.bounds.x0) * (plan.bounds.y1 - plan.bounds.y0),
     );
     const scale = plan.area > 0 ? cropArea / plan.area : 1;
-    const segments = (raw.segments as unknown as Row[])
-      .filter(
-        (row) =>
-          isRow(row) &&
-          regionContains(plan.region, Math.floor(num(row.centroidX)), Math.floor(num(row.centroidY))),
-      )
-      .map((row) => {
-        const ratio = Math.min(1, num(row.maskAreaRatio) * scale);
-        const next: Row = { ...row, maskAreaRatio: ratio };
-        if (num(row.score) === num(row.maskAreaRatio)) next.score = ratio;
-        return next;
-      });
+    const rawRegions = (raw as Record<string, unknown>).__regions as RunLengthRegion[] | undefined;
+    const keptRegions: RunLengthRegion[] = [];
+    const rawSegments = raw.segments as unknown as Row[];
+    const segments: Row[] = [];
+    for (let i = 0; i < rawSegments.length; i++) {
+      const row = rawSegments[i];
+      if (!isRow(row)) continue;
+      if (!regionContains(plan.region, Math.floor(num(row.centroidX)), Math.floor(num(row.centroidY)))) continue;
+      const ratio = Math.min(1, num(row.maskAreaRatio) * scale);
+      const next: Row = { ...row, maskAreaRatio: ratio };
+      if (num(row.score) === num(row.maskAreaRatio)) next.score = ratio;
+      segments.push(next);
+      if (rawRegions && rawRegions[i]) {
+        const reg = rawRegions[i];
+        keptRegions.push(
+          reg.width === plan.region.width && reg.height === plan.region.height
+            ? regionIntersection(reg, plan.region)
+            : reg,
+        );
+      }
+    }
     out.segments = segments as unknown as Value;
     out.count = segments.length;
     out.bestLabel = String(segments[0]?.label ?? '');
@@ -226,6 +235,9 @@ export function filterOnnxResult(
     out.maskAreaRatio = num(segments[0]?.maskAreaRatio);
     out.centroidX = num(segments[0]?.centroidX);
     out.centroidY = num(segments[0]?.centroidY);
+    if (rawRegions) {
+      (out as Record<string, unknown>).__regions = keptRegions;
+    }
   }
   return out;
 }

@@ -284,6 +284,8 @@ export async function inspectWithOnnx(
     offsetY: b.y0,
     inputWidth: size.width,
     inputHeight: size.height,
+    frameWidth: frame.width,
+    frameHeight: frame.height,
   };
   const decodedResult =
     type === 'onnx-detection'

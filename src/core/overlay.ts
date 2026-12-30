@@ -139,6 +139,10 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
     }
     return { items, truncated };
   }
+  if (unit.kind === 'image-save') {
+    rois.forEach((roi, i) => roiFrame(roi, `保存 #${i + 1}`));
+    return { items, truncated };
+  }
   if (unit.kind === 'mask-op' || (unit.kind === 'inspection' && (type === 'blob' || type === 'area'))) {
     for (const roi of rois) roiFrame(roi);
     const regions = input.regions ?? [];

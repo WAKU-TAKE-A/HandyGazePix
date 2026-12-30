@@ -1,0 +1,129 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 2,
+  "kind": "job",
+  "exportedAt": "2026-12-31T00:58:00+09:00",
+  "payload": {
+    "id": "job-person-pass-crop-save",
+    "name": "人通過切り抜き保存",
+    "version": 1,
+    "imageSave": "none",
+    "variables": [
+      {
+        "id": "var-prev-x",
+        "name": "prevX",
+        "scope": "job",
+        "type": "number",
+        "initial": [-1]
+      },
+      {
+        "id": "var-saved-count",
+        "name": "savedCount",
+        "scope": "job",
+        "type": "number",
+        "initial": [0]
+      }
+    ],
+    "finalJudgementExpression": "job.savedCount >= 1",
+    "units": [
+      {
+        "id": "u-repeat",
+        "name": "監視ループ001",
+        "kind": "repeat",
+        "params": {
+          "count": 1000,
+          "maxCount": 1000,
+          "timeoutSeconds": 300
+        },
+        "body": [
+          {
+            "id": "u-cap",
+            "name": "撮像001",
+            "kind": "capture",
+            "captureUnitId": "cap-back-continuous",
+            "captureUnitName": "背面常時AF"
+          },
+          {
+            "id": "u-pose",
+            "name": "姿勢検出001",
+            "kind": "inspection",
+            "inspectionType": "pose-mlkit",
+            "method": "mlkit",
+            "captureBlockName": "撮像001",
+            "roiRefs": ["全画面"],
+            "params": {},
+            "judgement": [{ "output": "count", "min": 1 }]
+          },
+          {
+            "id": "u-sw",
+            "name": "通過判定001",
+            "kind": "switch",
+            "cases": [
+              {
+                "id": "c-pass",
+                "label": "右から左へ通過",
+                "condition": "len(姿勢検出001.RetRoi) >= 1 and job.prevX >= 撮像001.width * 0.5 and 姿勢検出001.RetRoi[0].centroidX < 撮像001.width * 0.5",
+                "units": [
+                  {
+                    "id": "u-save",
+                    "name": "画像保存001",
+                    "kind": "image-save",
+                    "captureBlockName": "撮像001",
+                    "roiBlockName": "姿勢検出001",
+                    "params": {
+                      "target": "first",
+                      "padding": 16,
+                      "maskOutside": "none",
+                      "format": "jpg",
+                      "quality": 90,
+                      "prefix": "person_pass",
+                      "subdir": "person_pass",
+                      "maxCount": 1
+                    }
+                  },
+                  {
+                    "id": "u-inc",
+                    "name": "保存数更新001",
+                    "kind": "arithmetic",
+                    "params": {
+                      "expression": "job.savedCount = job.savedCount + 1\njob.prevX = 姿勢検出001.RetRoi[0].centroidX"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "c-track",
+                "label": "追跡中",
+                "condition": "len(姿勢検出001.RetRoi) >= 1",
+                "units": [
+                  {
+                    "id": "u-track",
+                    "name": "位置記録001",
+                    "kind": "arithmetic",
+                    "params": {
+                      "expression": "job.prevX = 姿勢検出001.RetRoi[0].centroidX"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "c-default",
+                "label": "未検出",
+                "units": [
+                  {
+                    "id": "u-reset",
+                    "name": "位置リセット001",
+                    "kind": "arithmetic",
+                    "params": {
+                      "expression": "job.prevX = -1"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

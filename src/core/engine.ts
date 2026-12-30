@@ -13,6 +13,8 @@ import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './ov
 import { resolveByNameOrId } from './captureRefs';
 import { findUnitType } from './unitCatalog';
 import { effectiveWaitButtons, resolveWaitOutcome, type WaitHookResult } from './waitPrompt';
+import { isDetectionRoiInspectionType, isRoiProducerUnit, regionsFromDetectionResult } from './detectionRegions';
+import { computeCropRects, type CropRectItem, type ImageSaveFormat, type ImageSaveMaskOutside, type ImageSaveTarget } from './imageSave';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<WaitHookResult>;
@@ -29,6 +31,8 @@ export interface EngineHooks{
   * Preferred over saveRegion when both are set; file reference shape
   * (one file per RetRoi[i]) is unchanged. */
  saveRegions?:(info:{runId:string;jobName:string;blockName:string;regions:RunLengthRegion[]})=>Promise<string[]>;
+ /** Save cropped images for an `image-save` block; returns saved file URIs. */
+ saveCroppedImages?:(info:{runId:string;jobName:string;blockName:string;frame:FrameRef;crops:CropRectItem[];preprocessGroups:PreprocessGroup[];maskOutside:ImageSaveMaskOutside;format:ImageSaveFormat;quality:number;prefix:string;subdir:string})=>Promise<string[]>;
  /** Load a system ROI of shape 'region' from its regionFile reference. */
  loadRegion?:(file:string)=>Promise<RunLengthRegion>;
  onUnit?:(result:UnitResult,unit:FlowUnit)=>void;
@@ -113,6 +117,7 @@ export class ExecutionEngine{
    else if(unit.kind==='position-correction'){outputs=await this.positionCorrection(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(outputs.positionCorrectionError&&unit.params?.allowFailure!==true)judgement='NG';if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='logic'){const targets=unit.targetBlockNames??[];if(!targets.length)throw new Error('AND/OR判定の対象ブロックが未設定です');let ok=0,ng=0;for(const name of targets){const out=ctx.outputs.get(name);if(!out)throw new Error(`対象ブロック「${name}」の判定がありません（先に実行してください）`);if(out.判定==='OK')ok++;else ng++}const op=String(unit.params?.operation??'and');let result=op==='or'?ok>0:op==='nand'?ng>0:op==='nor'?ok===0:op==='majority'?ok>ng:ng===0;if(unit.params?.invert===true)result=!result;outputs={okCount:ok,ngCount:ng,total:targets.length};judgement=result?'OK':'NG'}
    else if(unit.kind==='mask-op'){outputs=await this.runMaskOp(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
+   else if(unit.kind==='image-save'){outputs=await this.runImageSave(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='arithmetic'){const lines=String(unit.params?.expression??'').split('\n').filter(Boolean);for(const line of lines){const m=line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);if(!m)throw new Error(`代入式が不正です: ${line}`);const v=ctx.eval(m[2]);ctx.variables.set(m[1],v);outputs[m[1]]=v}}
    else if(unit.kind==='switch'){
@@ -371,6 +376,33 @@ export class ExecutionEngine{
   const areas=descriptors.map(d=>d.area);
   return{count:outRegions.length,area:areas[0]??0,areas,RetRoi:descriptors as unknown as Value,rois:descriptors as unknown as Value};
  }
+ private async runImageSave(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  if(!unit.captureBlockName)throw new Error('撮像ブロックが未設定です');
+  const frame=ctx.frameByBlock.get(unit.captureBlockName);
+  if(!frame)throw new Error(`撮像ブロック「${unit.captureBlockName}」の画像がありません`);
+  const rois=(unit.roiBlockName||unit.roiRefs?.length)?await this.resolveBlockRois(unit,ctx,frame):[];
+  if(unit.roiBlockName&&!rois.length)return{count:0,saved:false,file:'',files:[],width:0,height:0};
+  const p=unit.params??{};
+  const target=(p.target==='first'||p.target==='largest'?'first'===p.target?'first':'largest':'all') as ImageSaveTarget;
+  const padding=Number(p.padding??0);
+  const maxCount=Number(p.maxCount??10);
+  const maskOutside=(p.maskOutside==='darken'?'darken':'none') as ImageSaveMaskOutside;
+  const format=(p.format==='png'?'png':'jpg') as ImageSaveFormat;
+  const quality=Number(p.quality??90);
+  const prefix=typeof p.prefix==='string'?p.prefix:'';
+  const subdir=typeof p.subdir==='string'?p.subdir:'';
+  const crops=computeCropRects(rois,frame.width,frame.height,{target,padding,maxCount,domain:frame.domain});
+  ctx.lastRoisByBlock.set(unit.name,crops.map((c,i)=>({id:`crop-${i}`,name:c.roiName,shape:'rect',x:c.x,y:c.y,width:c.width,height:c.height,maskMode:'inside'})));
+  if(!crops.length)return{count:0,saved:false,file:'',files:[],width:0,height:0};
+  if(ctx.simulation){
+    return{simulated:true,count:crops.length,saved:true,file:'',files:[],width:crops[0].width,height:crops[0].height};
+  }
+  if(!this.hooks.saveCroppedImages)throw new Error('画像保存フック（saveCroppedImages）が未接続です');
+  if(!frame.uri)throw new Error('撮像画像URIがありません（画像保存には実画像ファイルが必要です）');
+  const preprocessGroups=ctx.preprocessByBlock.get(unit.captureBlockName)??[];
+  const files=await this.hooks.saveCroppedImages({runId:ctx.runId,jobName:ctx.job.name,blockName:unit.name,frame,crops,preprocessGroups,maskOutside,format,quality,prefix,subdir});
+  return{count:files.length,saved:files.length>0,file:files[0]??'',files,width:crops[0].width,height:crops[0].height};
+ }
  private async positionCorrection(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
   // The frame is registered as-is in every path below (success,
   // classified failure, allowFailure), so its domain/channels carry
@@ -464,8 +496,11 @@ export class ExecutionEngine{
     }
     const native=await this.hooks.inspectNative?.(unit,frame);
     const one=native??await this.inspectOne(unit,frame,roi);
-    const regions=(one as Record<string,unknown>).__regions as RunLengthRegion[]|undefined;
+    let regions=(one as Record<string,unknown>).__regions as RunLengthRegion[]|undefined;
     delete (one as Record<string,unknown>).__regions;
+    if(!regions&&isDetectionRoiInspectionType(rawUnit.inspectionType)){
+      regions=regionsFromDetectionResult(rawUnit.inspectionType!,one,frame.width,frame.height);
+    }
     if(regions){
       const base=produced.length;
       produced.push(...regions);
@@ -478,7 +513,7 @@ export class ExecutionEngine{
       if(list.length===1)out[k]=v;
     }
   }
-  if(produced.length||rawUnit.inspectionType==='area'||rawUnit.inspectionType==='blob'){
+  if(produced.length||isRoiProducerUnit(rawUnit)){
     ctx.regionsByBlock.set(rawUnit.name,produced);
     let files:string[]=produced.map(()=>'');
     if(!ctx.simulation&&this.hooks.saveRegions&&produced.length){

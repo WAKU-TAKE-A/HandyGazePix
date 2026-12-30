@@ -338,6 +338,124 @@
       ]
     },
     {
+      "kind": "image-save",
+      "label": "画像保存",
+      "implemented": "js",
+      "note": "captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentationのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。",
+      "params": [
+        {
+          "key": "target",
+          "label": "保存対象",
+          "type": "enum",
+          "options": [
+            "all",
+            "first",
+            "largest"
+          ],
+          "effect": "processing",
+          "default": "all"
+        },
+        {
+          "key": "padding",
+          "label": "余白（パディング）",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 500,
+          "default": 0,
+          "unit": "px"
+        },
+        {
+          "key": "maskOutside",
+          "label": "マスク外の処理",
+          "type": "enum",
+          "options": [
+            "none",
+            "darken"
+          ],
+          "effect": "processing",
+          "default": "none"
+        },
+        {
+          "key": "format",
+          "label": "画像形式",
+          "type": "enum",
+          "options": [
+            "jpg",
+            "png"
+          ],
+          "effect": "processing",
+          "default": "jpg"
+        },
+        {
+          "key": "quality",
+          "label": "JPEG品質",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 90
+        },
+        {
+          "key": "prefix",
+          "label": "ファイル名接頭辞（空ならブロック名）",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "subdir",
+          "label": "サブフォルダ名（任意）",
+          "type": "string",
+          "effect": "processing",
+          "default": ""
+        },
+        {
+          "key": "maxCount",
+          "label": "最大保存枚数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 10
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "保存枚数",
+          "type": "integer"
+        },
+        {
+          "key": "saved",
+          "label": "保存完了",
+          "type": "boolean"
+        },
+        {
+          "key": "file",
+          "label": "保存ファイル（先頭）",
+          "type": "string"
+        },
+        {
+          "key": "files",
+          "label": "保存ファイル一覧",
+          "type": "array"
+        },
+        {
+          "key": "width",
+          "label": "幅（先頭）",
+          "type": "integer",
+          "unit": "px"
+        },
+        {
+          "key": "height",
+          "label": "高さ（先頭）",
+          "type": "integer",
+          "unit": "px"
+        }
+      ]
+    },
+    {
       "kind": "switch",
       "label": "分岐",
       "implemented": "js",
@@ -1617,7 +1735,7 @@
       "inspectionType": "object-mlkit",
       "label": "物体検出（ML Kit）",
       "implemented": "native",
-      "note": "ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
+      "note": "ML Kitを使用（複数物体＋分類を有効化）。引数なし・固定。detectionsは{label,score,x,y,width,height}一覧（撮像画像ピクセル座標、labelは最良分類名で分類なしは空文字、scoreはその信頼度で分類なしは0）。labelsはdetectionsと同順のラベル一覧。labelsText/detectionsTextはCSV・判定式用の要約。検出矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。判定式では 物体検出001.detections[0].label や len(物体検出001.detections) が使える。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1644,6 +1762,16 @@
           "key": "detectionsText",
           "label": "検出要約（label:score;…）",
           "type": "string"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
+          "type": "array"
         }
       ]
     },
@@ -1652,7 +1780,7 @@
       "inspectionType": "pose-mlkit",
       "label": "姿勢検出（ML Kit）",
       "implemented": "native",
-      "note": "ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
+      "note": "ML Kitを使用。引数なし・固定。landmarksは{type,name,x,y,z,likelihood}一覧（撮像画像ピクセル座標、typeはML Kitのランドマーク番号0〜32）。ランドマークの外接矩形（8%パディング、likelihood>=0.3優先）をランレングスregionとしてRetRoi[0]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1664,6 +1792,16 @@
           "key": "landmarks",
           "label": "ランドマーク一覧（type/name/x/y/z/likelihood）",
           "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
+          "type": "array"
         }
       ]
     },
@@ -1672,7 +1810,7 @@
       "inspectionType": "face",
       "label": "顔検出",
       "implemented": "native",
-      "note": "ML Kitを使用（landmarks・contours・表情/開閉目分類・頭部角度をすべて有効化）。facesは顔ごとの矩形・頭部角度（headEulerAngleX/Y/Z）・表情/開閉目確率（smilingProbability/leftEyeOpenProbability/rightEyeOpenProbability）・ランドマーク（landmarks: 目・鼻・口・耳・頬）・輪郭点列（contours）を含む（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
+      "note": "ML Kitを使用（landmarks・contours・表情/開閉目分類・頭部角度をすべて有効化）。facesは顔ごとの矩形・頭部角度（headEulerAngleX/Y/Z）・表情/開閉目確率（smilingProbability/leftEyeOpenProbability/rightEyeOpenProbability）・ランドマーク（landmarks: 目・鼻・口・耳・頬）・輪郭点列（contours）を含む（撮像画像ピクセル座標）。顔矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。",
       "params": [],
       "outputs": [
         {
@@ -1683,6 +1821,16 @@
         {
           "key": "faces",
           "label": "顔一覧（x/y/width/height/headEulerAngle*/smilingProbability/*EyeOpenProbability/landmarks/contours）",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
           "type": "array"
         }
       ]
@@ -1858,7 +2006,7 @@
       "inspectionType": "onnx-detection",
       "label": "ONNX物体検出",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr: pred_logits[1,Q,C]+pred_boxes[1,Q,4]（cxcywh正規化、sigmoid、クラス別NMS、全クラスが実クラス前提）。yolox: [1,N,5+C]（デコード済みcxcywh入力ピクセル座標、objectness×class、クラス別NMS）。検出矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。マスク（計測ROI∩ドメイン）の外接矩形を切り出し、マスク外を25%暗転して入力サイズへリサイズし、検出座標は元画像座標で返す。中心がマスク外の検出は除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "scoreThreshold",
@@ -1915,6 +2063,16 @@
           "key": "detectionsText",
           "label": "検出要約（label:score;…）",
           "type": "string"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
+          "type": "array"
         }
       ]
     },
@@ -1923,7 +2081,7 @@
       "inspectionType": "onnx-segmentation",
       "label": "セグメンテーション",
       "implemented": "native",
-      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
+      "note": "推測契約・判断待ち（2026-12-19）。rf-detr-seg: pred_logits[1,Q,C]+pred_boxes[1,Q,4]+pred_masks[1,Q,H,W]（クエリごとに最良クラス、NMSなし）。generic: [1,C,H,W]のargmaxでクラス別面積比（この場合bestScoreは最大クラスの面積比）。maskAreaRatioはマスク（計測ROI∩ドメイン）面積に対する比、重心は元画像座標。各セグメントのピクセルマスクをランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算へ直接渡せる。scoreThreshold/maskThresholdはrf-detr-segのみ有効（genericはargmax面積比のため使わない）。入力はマスク外接矩形の切り取り＋マスク外25%暗転で、重心がマスク外のセグメントは除外する。前処理ブロックの手順を適用後にリサイズします。実機・実モデル未確認。",
       "params": [
         {
           "key": "scoreThreshold",
@@ -1982,6 +2140,16 @@
         {
           "key": "segments",
           "label": "セグメント一覧（label/score/maskAreaRatio/centroidX/centroidY等）",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
           "type": "array"
         }
       ]
@@ -3379,6 +3547,7 @@
             "logic",
             "inspection",
             "mask-op",
+            "image-save",
             "switch",
             "repeat",
             "break",

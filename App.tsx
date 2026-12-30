@@ -24,6 +24,7 @@ import { formatLocalIso } from './src/core/debugLog';
 import { StageTimer } from './src/core/timing';
 import { assertOrientationBaked, frameOrientation, photoOrientationToDisplayRotation } from './src/core/orientation';
 import { MLKIT_TYPES } from './src/core/mlkitMask';
+import { isRoiProducerUnit } from './src/core/detectionRegions';
 import { beginOpenCVRunScope, endOpenCVRunScope, preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { BottomPromptSheet } from './src/ui/BottomPromptSheet';
@@ -46,6 +47,7 @@ import { captureFromSource, resetFolderConsumed } from './src/platform/captureSo
 import { normalizeCapturedImage } from './src/platform/normalizeImage';
 import { saveCredential } from './src/platform/credentials';
 import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
+import { saveCroppedImages } from './src/platform/imageSave';
 import { addAdbRequestListener, copyFile, deletePath, ensureDir, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
 
 const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
@@ -62,6 +64,7 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'NCCマッチング',make:()=>({id:uid('unit'),name:'NCCマッチング',kind:'inspection',inspectionType:'matching-ncc',params:{},judgement:[{output:'score',min:0.8}]})},
   {label:'位置補正',make:()=>({id:uid('unit'),name:'位置補正',kind:'position-correction',params:{method:'orb'}})},
   {label:'マスク演算',make:()=>({id:uid('unit'),name:'マスク演算',kind:'mask-op',params:{operation:'union',connectivity:'8'}})},
+  {label:'画像保存',make:()=>({id:uid('unit'),name:'画像保存',kind:'image-save',params:{target:'all',padding:0,maskOutside:'none',format:'jpg',quality:90,prefix:'',subdir:'',maxCount:10}})},
   {label:'AND/OR判定',make:()=>({id:uid('unit'),name:'AND判定',kind:'logic',targetBlockNames:[],params:{operation:'and'}})},
   {label:'最小矩形・円（内接/外接）',make:()=>({id:uid('unit'),name:'最小矩形円',kind:'inspection',inspectionType:'geometry',params:{shape:'bounding-rect',target:'largest',thresholdMode:'auto',foreground:'dark',edgeMode:'none',minArea:10},judgement:[{output:'count',min:1}]})},
   {label:'アナログメーター',make:()=>({id:uid('unit'),name:'アナログメーター',kind:'inspection',inspectionType:'analog-meter',params:{},judgement:[]})},
@@ -90,7 +93,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.30';
+const JS_BUILD='2026-12-23.32';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -302,7 +305,7 @@ function AppInner(){
             <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}>
-            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={prior.filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={prior.map(u=>u.name)} roiBlockNames={prior.filter(u=>u.kind==='mask-op'||(u.kind==='inspection'&&['area','blob','geometry'].includes(u.inspectionType??''))).map(u=>u.name)} masters={(system.masterImages??[]).map(m=>({name:m.name,id:m.id}))} onApplyJson={next=>applyUnitJson(unit.id,next)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} jobNames={jobs.filter(j=>j.id!==job.id).map(j=>j.name)} priorBlocks={prior} variableNames={allVarNames} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={allUnits.filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
+            <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={prior.filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={prior.map(u=>u.name)} roiBlockNames={prior.filter(isRoiProducerUnit).map(u=>u.name)} masters={(system.masterImages??[]).map(m=>({name:m.name,id:m.id}))} onApplyJson={next=>applyUnitJson(unit.id,next)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} jobNames={jobs.filter(j=>j.id!==job.id).map(j=>j.name)} priorBlocks={prior} variableNames={allVarNames} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={allUnits.filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
               if(next.name!==unit.name){const staged:Job={...job,units:updateUnitById(job.units,unit.id,()=>({...next,name:unit.name}))};updateJob(renameBlockInJob(staged,unit.id,next.name));
               }else updateUnits(updateUnitById(job.units,unit.id,()=>next));
             }}/>
@@ -662,6 +665,7 @@ function AppInner(){
     inspectNative,
     saveRegion:saveRegionFile,
     saveRegions:saveRegionFiles,
+    saveCroppedImages,
     loadRegion:loadRegionFile,
     loadRaster:(frame,roi)=>frame.uri?rasterizePhotoRegion(frame.uri,frame.width,frame.height,roi):Promise.resolve(null),
     onUnitStart:(u)=>breadcrumb('job',`unit_start:${u.name}`,{kind:u.kind,inspectionType:u.inspectionType,method:u.method}),
@@ -745,6 +749,7 @@ function AppInner(){
         if(MLKIT_TYPES.includes(t)){needed.add('mlkit');needed.add('opencv')}
         else if(t.startsWith('onnx'))needed.add('onnx');
         else if(t==='feature-matching'||t==='shape-matching'){needed.add('hgp-vision');needed.add('opencv')}
+        else if(u.kind==='image-save'){needed.add('image-manipulator');if(u.params?.maskOutside==='darken')needed.add('opencv')}
         else if(u.kind==='inspection'||u.kind==='preprocess'||u.kind==='position-correction'||u.kind==='mask-op')needed.add('opencv');
       }
       for(const name of needed){

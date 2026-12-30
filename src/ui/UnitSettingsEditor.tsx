@@ -401,9 +401,9 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             />
           </View>
 
-          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'mask-op') ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'mask-op' || unit.kind === 'image-save') ? (
             <View style={styles.field}>
-              <Text style={styles.label}>{unit.kind === 'inspection' ? '撮像ブロック（必須）' : unit.kind === 'mask-op' ? '基準画像ブロック（システムROI使用時・任意）' : '入力画像ブロック（必須）'}</Text>
+              <Text style={styles.label}>{unit.kind === 'inspection' || unit.kind === 'image-save' ? '撮像ブロック（必須）' : unit.kind === 'mask-op' ? '基準画像ブロック（システムROI使用時・任意）' : '入力画像ブロック（必須）'}</Text>
               {unit.captureBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, captureBlockName: undefined })}><Text>{unit.captureBlockName} ×</Text></Pressable></View> : unit.kind === 'mask-op' ? <Text style={styles.meta}>未設定（マスクブロックのみなら不要）</Text> : <Text style={styles.error}>未設定です</Text>}
               <Button title="撮像ブロックを追加" onPress={() => setPickerKind('image')} />
             </View>
@@ -424,13 +424,15 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               ) : null}
             </>
           ) : null}
-          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'image-save') ? (
             <View style={styles.field}>
               <Text style={styles.label}>{unit.kind === 'inspection'
                 ? 'システムROI（選択すると参照します。必須、複数可）'
                 : unit.kind === 'preprocess'
                   ? 'システムROI（選択すると参照します。ROI内だけに前処理を適用、未設定は全画面）'
-                  : 'システムROI（選択すると参照します。探索範囲、未設定は全画面）'}</Text>
+                  : unit.kind === 'image-save'
+                    ? 'システムROI（任意・複数可。未設定は全画面）'
+                    : 'システムROI（選択すると参照します。探索範囲、未設定は全画面）'}</Text>
               <View style={{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'}}>{(unit.roiRefs ?? []).map((name) => <View key={name} style={{flexDirection:'row',alignItems:'center',gap:4}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiRefs: (unit.roiRefs ?? []).filter((x) => x !== name) })}><Text>{name} ×</Text></Pressable>{onEditRoi ? <Button title="ROIを編集" onPress={() => onEditRoi(name)} /> : null}</View>)}</View>
               {unit.kind === 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.error}>ROIが未設定です。ROIタブで定義して選択してください</Text> : null}
               {unit.kind !== 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.meta}>未設定です（全画面が対象）</Text> : null}
@@ -585,7 +587,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             />
             <Text style={styles.meta}>出力キーをそのまま参照できます。上下限と両方ある場合は両方成立でOKです。</Text>
           </View>
-          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction') ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'image-save') ? (
             <View style={styles.field}>
               <Text style={styles.label}>ROI出力ブロック（処理で追加されるROIを使う場合）</Text>
               {unit.roiBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiBlockName: undefined })}><Text>ROI出力: {unit.roiBlockName} ×</Text></Pressable></View> : null}
