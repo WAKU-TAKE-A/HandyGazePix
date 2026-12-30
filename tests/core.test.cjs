@@ -2985,6 +2985,14 @@ test('renameJob: empty intermediate name keeps references, name-first follow', (
   assert.equal(renamed[0].units[5].params.jobName, undefined);
 });
 
+test('decideJobNameEdit: blank edit restores the current name display', () => {
+  const { decideJobNameEdit } = require('../.test-build/renames.js');
+  assert.deepEqual(decideJobNameEdit('子ジョブ', ''), { kind: 'restore', name: '子ジョブ' });
+  assert.deepEqual(decideJobNameEdit('子ジョブ', '   '), { kind: 'restore', name: '子ジョブ' });
+  assert.deepEqual(decideJobNameEdit('子ジョブ', '子ジョブ'), { kind: 'unchanged', name: '子ジョブ' });
+  assert.deepEqual(decideJobNameEdit('子ジョブ', '子ジョブ改'), { kind: 'rename', name: '子ジョブ改' });
+});
+
 test('dead children of job-specified repeat/switch do not count as references', () => {
   const { collectReferences, isReferenced } = require('../.test-build/references.js');
   const { findJobCallCycle, collectJobRefsInUnits } = require('../.test-build/jobRefs.js');
@@ -3128,6 +3136,14 @@ test('expression input: token insertion padding and syntax-check false positives
   assert.equal(insertExpressionToken('abs()', 4, 4, '検査001.count').value, 'abs(検査001.count)');
   assert.equal(insertExpressionToken('検査001.ok', '検査001.ok'.length, '検査001.ok'.length, ')').value, '検査001.ok)');
   assert.equal(insertExpressionToken('検査001.count', '検査001.count'.length, '検査001.count'.length, '>=').value, '検査001.count >=');
+  // Quote chip (arithmetic): closing quote glues to the identifier
+  // before it, opening quote glues to the text after it, and a token
+  // inserted inside quotes is not padded away from the string.
+  assert.equal(insertExpressionToken('job.label = abc', 'job.label = abc'.length, 'job.label = abc'.length, '"').value, 'job.label = abc"');
+  assert.equal(insertExpressionToken('abc', 0, 0, '"').value, '"abc');
+  assert.equal(insertExpressionToken('job.label =', 'job.label ='.length, 'job.label ='.length, '"').value, 'job.label = "');
+  assert.equal(insertExpressionToken('""', 1, 1, 'abc').value, '"abc"');
+  assert.equal(insertExpressionToken('"abc"', 4, 4, 'def').value, '"abcdef"');
 
   const blocks = [
     { name: '検査001', kind: 'inspection', inspectionType: 'gray', roiRefs: ['ROI001'] },
