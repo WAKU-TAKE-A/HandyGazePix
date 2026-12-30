@@ -3294,3 +3294,46 @@ test('engine.cancel() aborts an in-flight job as NG before later units run', asy
   assert.equal(res.units.length, 1);
   assert.equal(eng.isBusy, false);
 });
+
+test('face detection: mask translation shifts landmarks/contours and overlay draws them', () => {
+  const { planMaskInput, localizeMlkitResult } = require('../.test-build/mlkitMask.js');
+  const { buildOverlay } = require('../.test-build/overlay.js');
+  const unit = {
+    id: 'u-face', name: '顔検出001', kind: 'inspection', inspectionType: 'face',
+    rois: [{ id: 'r1', name: 'ROI001', shape: 'rect', x: 50, y: 40, width: 200, height: 200 }],
+    params: {}, judgement: [],
+  };
+  const frame = { id: 'f1', sourceId: 's1', width: 400, height: 400, timestamp: '2026-12-30T00:00:00+09:00' };
+  const plan = planMaskInput(unit, frame);
+  const raw = {
+    count: 2,
+    faces: [
+      {
+        x: 20, y: 10, width: 100, height: 120,
+        smilingProbability: 0.84,
+        leftEyeOpenProbability: 0.95,
+        rightEyeOpenProbability: 0.92,
+        headEulerAngleY: 5,
+        landmarks: [{ type: 4, name: 'leftEye', x: 40, y: 50 }],
+        contours: [{ type: 6, name: 'leftEye', points: [{ x: 35, y: 50 }, { x: 45, y: 50 }, { x: 40, y: 55 }] }],
+      },
+      // Outside the mask after shift (x=350,y=350) -> dropped.
+      { x: 300, y: 310, width: 40, height: 40, landmarks: [], contours: [] },
+    ],
+  };
+  const loc = localizeMlkitResult('face', raw, plan, 50, 40);
+  assert.equal(loc.count, 1);
+  assert.equal(loc.faces.length, 1);
+  assert.equal(loc.faces[0].x, 70);
+  assert.equal(loc.faces[0].y, 50);
+  assert.equal(loc.faces[0].landmarks[0].x, 90);
+  assert.equal(loc.faces[0].landmarks[0].y, 90);
+  assert.equal(loc.faces[0].contours[0].points[0].x, 85);
+  assert.equal(loc.faces[0].contours[0].points[0].y, 90);
+
+  const ov = buildOverlay({ unit, outputs: loc, judgement: 'OK', rois: unit.rois });
+  assert.equal(ov.items.some((it) => it.kind === 'rect' && it.label === '顔 笑顔84%'), true);
+  assert.equal(ov.items.some((it) => it.kind === 'point' && it.x === 90 && it.y === 90), true);
+  // Closed leftEye contour with 3 points -> 3 line segments.
+  assert.equal(ov.items.filter((it) => it.kind === 'line').length, 3);
+});

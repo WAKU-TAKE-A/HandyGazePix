@@ -196,9 +196,9 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'face', label: '顔検出', implemented: 'native',
-    note: 'ML Kitを使用。引数なし・固定。facesは顔ごとの矩形（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
+    note: 'ML Kitを使用（landmarks・contours・表情/開閉目分類・頭部角度をすべて有効化）。facesは顔ごとの矩形・頭部角度（headEulerAngleX/Y/Z）・表情/開閉目確率（smilingProbability/leftEyeOpenProbability/rightEyeOpenProbability）・ランドマーク（landmarks: 目・鼻・口・耳・頬）・輪郭点列（contours）を含む（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
     params: [],
-    outputs: [out('count', '顔数', 'integer'), out('faces', '顔一覧（x/y/width/height）', 'array')],
+    outputs: [out('count', '顔数', 'integer'), out('faces', '顔一覧（x/y/width/height/headEulerAngle*/smilingProbability/*EyeOpenProbability/landmarks/contours）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'analog-meter', label: 'アナログメーター', implemented: 'native',

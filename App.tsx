@@ -90,7 +90,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.26';
+const JS_BUILD='2026-12-23.27';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -141,6 +141,7 @@ function AppInner(){
   const [promptState,setPromptState]=useState<PromptState|null>(null);
   const promptRef=useRef<PromptState|null>(null);
   const promptTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+  const promptResultsRef=useRef<Map<string,{pending:boolean;outcome?:WaitPromptOutcome}>>(new Map());
   const settlePrompt=(outcome:WaitPromptOutcome)=>{
     if(promptTimerRef.current){clearTimeout(promptTimerRef.current);promptTimerRef.current=null}
     const cur=promptRef.current;
@@ -182,6 +183,7 @@ function AppInner(){
   const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
   const [jobPicker,setJobPicker]=useState(false);
   const [jobNameFieldNonce,setJobNameFieldNonce]=useState(0);
+  const [roiDrawing,setRoiDrawing]=useState(false);
   // Capture-condition card: which condition's image-source picker is open.
   const [capSourcePickerId,setCapSourcePickerId]=useState<string|null>(null);
   // Camera settings currently applied to CameraPanel. null = follow the
@@ -771,6 +773,10 @@ function AppInner(){
               reply(200,{ok:true,jsBuild:JS_BUILD,adbEnabled:true,externalFilesDir:getExternalFilesDir(),jobs:cur.jobs.map(j=>({id:j.id,name:j.name}))});
               return;
             }
+            if(event.method==='GET'&&event.path==='/debug-log'){
+              reply(200,{ok:true,text:readDebugLogText(60000)});
+              return;
+            }
             if(event.method==='POST'&&event.path==='/import'){
               const raw=JSON.parse(event.body||'{}');
               const bytes=new TextEncoder().encode(JSON.stringify(raw));
@@ -821,12 +827,13 @@ function AppInner(){
               return;
             }
             if(event.method==='POST'&&event.path==='/run'){
-              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean;simulation?:boolean};
+              const req=JSON.parse(event.body||'{}') as {jobId?:string;jobName?:string;imagePath?:string;forceSaveLog?:boolean;simulation?:boolean;showResult?:boolean};
               // Name-first like every other reference; no silent
               // jobs[0] substitute when the named/selected job is gone.
               const resolvedTarget=(req.jobId||req.jobName)?resolveByNameOrId(cur.jobs,req.jobName,req.jobId,'ジョブ'):(()=>{const selected=cur.jobs.find(j=>j.id===cur.jobId);return selected?{ok:true as const,value:selected,via:'id' as const}:{ok:false as const,reason:'選択中のジョブがありません（jobName / jobIdを指定してください）'}})();
               if(!resolvedTarget.ok){reply(404,{ok:false,error:resolvedTarget.reason});return}
               const target=resolvedTarget.value;
+              if(req.showResult)setStatus('実行中…');
               const forceSaveLog=req.forceSaveLog!==false;
               const session=forceSaveLog||hasSaveLogUnit(target.units)||target.imageSave!=='none'?await createRunLogSession(target.name,cur.system.runLog,target.imageSave):null;
               const adbEngine=new ExecutionEngine(cur.system,cur.jobs,{
@@ -855,6 +862,7 @@ function AppInner(){
               if(session)r.logDir=await finalizeRunLog(session,r);
               await saveRun(r);
               if(!req.simulation)await storePersistentValues(cur.system,target,r.variables);
+              if(req.showResult){setJobId(target.id);setTab('run');setLastRun(r);setShowResult(true);setStatus(`${r.jobName}: ${r.judgement}`)}
               const totalMs=Math.max(0,Date.parse(r.finishedAt)-Date.parse(r.startedAt));
               reply(200,{
                 ok:true,
@@ -926,6 +934,8 @@ function AppInner(){
                 timeoutSeconds?:number;
                 tab?:'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings';
                 jobName?:string;
+                showResult?:boolean;
+                async?:boolean;
               };
               const validTabs=new Set(['jobs','sources','roi','preprocess','models','run','logs','settings']);
               if(req.tab&&validTabs.has(req.tab))setTab(req.tab);
@@ -936,15 +946,42 @@ function AppInner(){
                   stateRef.current={...cur,jobId:target.id};
                 }
               }
-              const outcome=await openPrompt({
+              if(typeof req.showResult==='boolean')setShowResult(req.showResult);
+              const promptOpts={
                 title:typeof req.title==='string'?req.title:undefined,
                 subtitle:typeof req.subtitle==='string'?req.subtitle:undefined,
                 message:String(req.message??'確認してください'),
                 buttons:effectiveWaitButtons(req.buttons),
                 showCancel:req.showCancel!==false,
                 timeoutSeconds:Number(req.timeoutSeconds??0),
-              });
+              };
+              if(req.async){
+                const promptId=uid('prompt');
+                promptResultsRef.current.set(promptId,{pending:true});
+                void openPrompt(promptOpts).then((outcome)=>{
+                  promptResultsRef.current.set(promptId,{pending:false,outcome});
+                });
+                reply(200,{ok:true,promptId});
+                return;
+              }
+              const outcome=await openPrompt(promptOpts);
               reply(200,{ok:true,action:outcome.action,button:outcome.button??'',buttonIndex:outcome.buttonIndex??-1});
+              return;
+            }
+            if(event.method==='POST'&&event.path==='/prompt-status'){
+              const req=JSON.parse(event.body||'{}') as {promptId?:string};
+              if(!req.promptId){reply(400,{ok:false,error:'promptId is required'});return}
+              const entry=promptResultsRef.current.get(req.promptId);
+              if(!entry){reply(404,{ok:false,error:'prompt not found'});return}
+              if(entry.pending){reply(200,{ok:true,pending:true});return}
+              promptResultsRef.current.delete(req.promptId);
+              reply(200,{
+                ok:true,
+                pending:false,
+                action:entry.outcome?.action??'cancelled',
+                button:entry.outcome?.button??'',
+                buttonIndex:entry.outcome?.buttonIndex??-1,
+              });
               return;
             }
             reply(404,{ok:false,error:`unknown endpoint: ${event.method} ${event.path}`});
@@ -1081,7 +1118,7 @@ function AppInner(){
   return <View style={styles.root}>
     <View style={[styles.header,landscape&&{paddingTop:8,paddingBottom:8,flexDirection:'row',alignItems:'baseline',gap:12}]}><Text style={[styles.title,landscape&&{fontSize:18}]}>HandyGazePix</Text><Text>{status}</Text></View>
     <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
-    <ScrollView ref={mainScrollRef} contentContainerStyle={styles.body}>
+    <ScrollView ref={mainScrollRef} scrollEnabled={!roiDrawing} contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
         <Text style={styles.cardTitle}>{job.name}</Text>
@@ -1196,9 +1233,20 @@ function AppInner(){
               <Text>幅</Text><TextInput style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(r.width)} onEndEditing={e=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,width:Math.max(1,Number(e.nativeEvent.text)||1)}:x)})}/>
               <Text>高さ</Text><TextInput style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(r.height)} onEndEditing={e=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,height:Math.max(1,Number(e.nativeEvent.text)||1)}:x)})}/>
             </View>}
-            {r.anchor==='arbitrary'&&<RoiEditor rois={[r]} imageWidth={640} imageHeight={480} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,anchor:'arbitrary'}:x)})}}/>}
+            {r.anchor==='arbitrary'&&(()=>{const cw=r.canvasWidth??640;const ch=r.canvasHeight??480;const setCanvas=(w:number,h:number)=>setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...x,canvasWidth:Math.max(16,Math.round(w)),canvasHeight:Math.max(16,Math.round(h))}:x)});return <>
+              <Text style={styles.label}>キャンバスサイズ（px）</Text>
+              <View style={styles.row}>
+                <Text>幅</Text><TextInput key={`cw-${r.id}-${cw}`} style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(cw)} onEndEditing={e=>{const v=Number(e.nativeEvent.text);if(Number.isFinite(v)&&v>0)setCanvas(v,ch)}}/>
+                <Text>高さ</Text><TextInput key={`ch-${r.id}-${ch}`} style={[styles.input,{flex:1}]} keyboardType="numeric" defaultValue={String(ch)} onEndEditing={e=>{const v=Number(e.nativeEvent.text);if(Number.isFinite(v)&&v>0)setCanvas(cw,v)}}/>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap:6,paddingVertical:2}}>
+                {([[640,480],[1280,720],[1920,1080],[3024,4032],[4032,3024]] as const).map(([pw,ph])=><Pressable key={`${pw}x${ph}`} style={[styles.chip,cw===pw&&ch===ph&&styles.chipActive]} onPress={()=>setCanvas(pw,ph)}><Text>{pw}×{ph}</Text></Pressable>)}
+                <Pressable style={styles.chip} onPress={()=>setCanvas(ch,cw)}><Text>縦横入替</Text></Pressable>
+              </ScrollView>
+              <RoiEditor rois={[r]} imageWidth={cw} imageHeight={ch} onDrawingChange={setRoiDrawing} onChange={rois=>{const next=rois[rois.length-1];if(next)setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...next,id:r.id,name:r.name,anchor:'arbitrary',canvasWidth:cw,canvasHeight:ch}:x)})}}/>
+            </>})()}
           </>}
-          {r.captureConditionName&&(()=>{const resolved=(r.masterImageName||r.masterImageId)?resolveByNameOrId(system.masterImages??[],r.masterImageName,r.masterImageId,'マスター画像'):null;const m=resolved?(resolved.ok?resolved.value:undefined):(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onChange={rois=>{if(rois[0])setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...rois[0],name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>{resolved&&!resolved.ok?resolved.reason:'マスター画像がありません'}</Text>})()}
+          {r.captureConditionName&&(()=>{const resolved=(r.masterImageName||r.masterImageId)?resolveByNameOrId(system.masterImages??[],r.masterImageName,r.masterImageId,'マスター画像'):null;const m=resolved?(resolved.ok?resolved.value:undefined):(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onDrawingChange={setRoiDrawing} onChange={rois=>{const next=rois[rois.length-1];if(next)setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...next,id:r.id,name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>{resolved&&!resolved.ok?resolved.reason:'マスター画像がありません'}</Text>})()}
           <Button title="削除" onPress={()=>deleteDefinition('roi',r.id)}/></>}
         </View>)}
         {focusRoiId&&<Button title="ジョブに戻る" onPress={()=>{setFocusRoiId(null);setTab('jobs')}}/>}

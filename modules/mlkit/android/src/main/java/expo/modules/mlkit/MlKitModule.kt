@@ -3,7 +3,10 @@ import android.graphics.Rect
 import android.net.Uri
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.google.mlkit.vision.pose.PoseDetection
@@ -37,6 +40,37 @@ private val POSE_LANDMARK_NAMES = listOf(
   "leftFootIndex", "rightFootIndex"
 )
 
+private val FACE_LANDMARK_NAMES = mapOf(
+  FaceLandmark.LEFT_EYE to "leftEye",
+  FaceLandmark.RIGHT_EYE to "rightEye",
+  FaceLandmark.NOSE_BASE to "noseBase",
+  FaceLandmark.MOUTH_LEFT to "mouthLeft",
+  FaceLandmark.MOUTH_RIGHT to "mouthRight",
+  FaceLandmark.MOUTH_BOTTOM to "mouthBottom",
+  FaceLandmark.LEFT_CHEEK to "leftCheek",
+  FaceLandmark.RIGHT_CHEEK to "rightCheek",
+  FaceLandmark.LEFT_EAR to "leftEar",
+  FaceLandmark.RIGHT_EAR to "rightEar"
+)
+
+private val FACE_CONTOUR_NAMES = mapOf(
+  FaceContour.FACE to "face",
+  FaceContour.LEFT_EYEBROW_TOP to "leftEyebrowTop",
+  FaceContour.LEFT_EYEBROW_BOTTOM to "leftEyebrowBottom",
+  FaceContour.RIGHT_EYEBROW_TOP to "rightEyebrowTop",
+  FaceContour.RIGHT_EYEBROW_BOTTOM to "rightEyebrowBottom",
+  FaceContour.LEFT_EYE to "leftEye",
+  FaceContour.RIGHT_EYE to "rightEye",
+  FaceContour.UPPER_LIP_TOP to "upperLipTop",
+  FaceContour.UPPER_LIP_BOTTOM to "upperLipBottom",
+  FaceContour.LOWER_LIP_TOP to "lowerLipTop",
+  FaceContour.LOWER_LIP_BOTTOM to "lowerLipBottom",
+  FaceContour.NOSE_BRIDGE to "noseBridge",
+  FaceContour.NOSE_BOTTOM to "noseBottom",
+  FaceContour.LEFT_CHEEK to "leftCheek",
+  FaceContour.RIGHT_CHEEK to "rightCheek"
+)
+
 class MlKitModule : Module() {
   // Clients are created once and reused (2026-12-25): getClient() per
   // analyze() call repeated client/model setup on every capture.
@@ -56,7 +90,16 @@ class MlKitModule : Module() {
   private val poseDetector by lazy {
     PoseDetection.getClient(PoseDetectorOptions.Builder().build())
   }
-  private val faceDetector by lazy { FaceDetection.getClient() }
+  private val faceDetector by lazy {
+    FaceDetection.getClient(
+      FaceDetectorOptions.Builder()
+        .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+        .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+        .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+        .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+        .build()
+    )
+  }
 
   override fun definition() = ModuleDefinition {
     Name("MlKit")
@@ -129,7 +172,38 @@ class MlKitModule : Module() {
             .addOnSuccessListener { list ->
               promise.resolve(mapOf(
                 "count" to list.size,
-                "faces" to list.map { rectMap(it.boundingBox) }
+                "faces" to list.map { face ->
+                  val row = mutableMapOf<String, Any?>(
+                    "x" to face.boundingBox.left,
+                    "y" to face.boundingBox.top,
+                    "width" to face.boundingBox.width(),
+                    "height" to face.boundingBox.height(),
+                    "headEulerAngleX" to face.headEulerAngleX.toDouble(),
+                    "headEulerAngleY" to face.headEulerAngleY.toDouble(),
+                    "headEulerAngleZ" to face.headEulerAngleZ.toDouble(),
+                    "smilingProbability" to face.smilingProbability?.toDouble(),
+                    "leftEyeOpenProbability" to face.leftEyeOpenProbability?.toDouble(),
+                    "rightEyeOpenProbability" to face.rightEyeOpenProbability?.toDouble(),
+                    "landmarks" to face.allLandmarks.map { lm ->
+                      mapOf(
+                        "type" to lm.landmarkType,
+                        "name" to (FACE_LANDMARK_NAMES[lm.landmarkType] ?: ""),
+                        "x" to lm.position.x.toDouble(),
+                        "y" to lm.position.y.toDouble()
+                      )
+                    },
+                    "contours" to face.allContours.map { c ->
+                      mapOf(
+                        "type" to c.faceContourType,
+                        "name" to (FACE_CONTOUR_NAMES[c.faceContourType] ?: ""),
+                        "points" to c.points.map { p ->
+                          mapOf("x" to p.x.toDouble(), "y" to p.y.toDouble())
+                        }
+                      )
+                    }
+                  )
+                  row
+                }
               ))
             }
             .addOnFailureListener { promise.reject("MLKIT_FACE", it.message, it) }

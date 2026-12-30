@@ -425,7 +425,7 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
         photo
         exposure={appliedSettings?.exposureBias}
         zoom={appliedSettings?.zoom}
-        torch={appliedSettings?.torch}
+        torch={appliedSettings?.torch === undefined ? undefined : appliedSettings.torch ? 'on' : 'off'}
         photoQualityBalance={appliedSettings?.photoQualityBalance}
         onInitialized={() =>
           logDebug('info', 'camera', 'camera_initialized', {

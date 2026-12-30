@@ -171,9 +171,45 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
       case 'onnx-detection':
         rectsFrom(pick(roi, 'detections'), detLabel);
         break;
-      case 'face':
-        rectsFrom(pick(roi, 'faces'), () => '顔');
+      case 'face': {
+        const faces = pick(roi, 'faces');
+        rectsFrom(faces, (f) => {
+          const sm = num(f?.smilingProbability);
+          return sm !== null ? `顔 笑顔${Math.round(sm * 100)}%` : '顔';
+        });
+        if (Array.isArray(faces)) {
+          const CLOSED_FACE_CONTOURS = new Set(['face', 'leftEye', 'rightEye']);
+          for (const f of faces as any[]) {
+            if (Array.isArray(f?.landmarks)) {
+              for (const lm of f.landmarks) {
+                const x = num(lm?.x), y = num(lm?.y);
+                if (x !== null && y !== null) push({ kind: 'point', x, y, color: main });
+              }
+            }
+            if (Array.isArray(f?.contours)) {
+              for (const c of f.contours) {
+                const pts = Array.isArray(c?.points) ? c.points : [];
+                if (pts.length < 2) continue;
+                for (let i = 1; i < pts.length; i++) {
+                  const x1 = num(pts[i - 1]?.x), y1 = num(pts[i - 1]?.y);
+                  const x2 = num(pts[i]?.x), y2 = num(pts[i]?.y);
+                  if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+                    push({ kind: 'line', x1, y1, x2, y2, color: main });
+                  }
+                }
+                if (CLOSED_FACE_CONTOURS.has(String(c?.name ?? '')) && pts.length >= 3) {
+                  const x1 = num(pts[pts.length - 1]?.x), y1 = num(pts[pts.length - 1]?.y);
+                  const x2 = num(pts[0]?.x), y2 = num(pts[0]?.y);
+                  if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+                    push({ kind: 'line', x1, y1, x2, y2, color: main });
+                  }
+                }
+              }
+            }
+          }
+        }
         break;
+      }
       case 'barcode':
         rectsFrom(pick(roi, 'codes'), (d) => (typeof d?.value === 'string' && d.value ? d.value : undefined));
         break;

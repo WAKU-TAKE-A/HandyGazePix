@@ -138,7 +138,27 @@ export function localizeMlkitResult(
     out.count = detections.length;
     out.labels = detections.map((d) => String(d.label ?? ''));
   } else if (type === 'face') {
-    const faces = keep(shiftRows(raw.faces, offsetX, offsetY));
+    const faces = keep(shiftRows(raw.faces, offsetX, offsetY)).map((face) => {
+      const next: Row = { ...face };
+      if (Array.isArray(face.landmarks)) {
+        next.landmarks = (face.landmarks as unknown[])
+          .filter(isRow)
+          .map((lm) => ({ ...lm, x: num(lm.x) + offsetX, y: num(lm.y) + offsetY }));
+      }
+      if (Array.isArray(face.contours)) {
+        next.contours = (face.contours as unknown[])
+          .filter(isRow)
+          .map((c) => ({
+            ...c,
+            points: Array.isArray(c.points)
+              ? (c.points as unknown[])
+                  .filter(isRow)
+                  .map((p) => ({ ...p, x: num(p.x) + offsetX, y: num(p.y) + offsetY }))
+              : [],
+          }));
+      }
+      return next;
+    });
     out.faces = faces as unknown as Value;
     out.count = faces.length;
   } else if (type === 'pose-mlkit') {

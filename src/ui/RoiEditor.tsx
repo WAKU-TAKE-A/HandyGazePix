@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   PanResponder,
@@ -34,17 +34,21 @@ export interface RoiEditorProps {
    * has no name and no mask mode; showing dead controls is forbidden). */
   hideIdentityFields?: boolean;
   initialSelectedId?: string;
+  /** Fires while a finger gesture (draw/move/resize/rotate) is active so
+   * parent ScrollViews can temporarily disable scrolling. */
+  onDrawingChange?: (drawing: boolean) => void;
 }
 
-type DrawMode = 'rect' | 'rotated-rect' | 'circle' | 'free' | 'line' | 'polyline';
+type DrawMode = 'select' | 'rect' | 'rotated-rect' | 'circle' | 'free' | 'line' | 'polyline';
 type Point = { x: number; y: number };
 type Corner = 'nw' | 'ne' | 'sw' | 'se';
 
 const MODES: { mode: DrawMode; label: string; hint: string }[] = [
-  { mode: 'rect', label: '矩形', hint: '空いている場所をドラッグして矩形を描きます' },
+  { mode: 'select', label: '選択/移動', hint: '既存ROIをタップで選択・ドラッグで移動できます' },
+  { mode: 'rect', label: '矩形', hint: 'ドラッグして矩形を描きます（既存ROIの上からも描けます）' },
   { mode: 'rotated-rect', label: '回転矩形', hint: 'ドラッグで矩形を作り、上の丸ハンドルで回転します' },
   { mode: 'circle', label: '円', hint: 'ドラッグして円（楕円）を描きます' },
-  { mode: 'free', label: 'フリーハンド', hint: '指でなぞった形がそのまま領域になります' },
+  { mode: 'free', label: 'フリーハンド', hint: '指でなぞった形がそのまま領域になります（既存ROIの上からも描けます）' },
   { mode: 'line', label: '直線', hint: '始点から終点へドラッグします。太さは下で調整できます' },
   { mode: 'polyline', label: 'フリーライン', hint: '指でなぞった軌跡が閉じない線になります。太さは下で調整できます' },
 ];
@@ -180,16 +184,66 @@ type Gesture =
   | { type: 'rotate'; roiId: string; orig: Roi }
   | null;
 
+function RepeatStepButton({ label, onTap, onRepeat }: { label: string; onTap: () => void; onRepeat: () => void }): React.JSX.Element {
+  const onTapRef = useRef(onTap);
+  const onRepeatRef = useRef(onRepeat);
+  onTapRef.current = onTap;
+  onRepeatRef.current = onRepeat;
+  const delayRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const repeatedRef = useRef(false);
+
+  const stop = () => {
+    if (delayRef.current) { clearTimeout(delayRef.current); delayRef.current = null; }
+    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
+  };
+
+  useEffect(() => stop, []);
+
+  return (
+    <Pressable
+      style={styles.stepButton}
+      onPressIn={() => {
+        stop();
+        repeatedRef.current = false;
+        delayRef.current = setTimeout(() => {
+          repeatedRef.current = true;
+          onRepeatRef.current();
+          intervalRef.current = setInterval(() => {
+            onRepeatRef.current();
+          }, 90);
+        }, 350);
+      }}
+      onPressOut={stop}
+      onPress={() => {
+        if (repeatedRef.current) {
+          repeatedRef.current = false;
+          return;
+        }
+        onTapRef.current();
+      }}
+    >
+      <Text style={styles.stepText}>{label}</Text>
+    </Pressable>
+  );
+}
+
 export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
   const imageWidth = props.imageWidth ?? 320;
   const imageHeight = props.imageHeight ?? 240;
   const allowedModes = props.allowedModes ?? MODES.map((m) => m.mode);
-  const [mode, setMode] = useState<DrawMode>(allowedModes[0] ?? 'rect');
+  const [mode, setMode] = useState<DrawMode>(allowedModes[0] ?? 'select');
   const [selectedId, setSelectedId] = useState<string | null>(props.initialSelectedId ?? null);
   const [canvasWidth, setCanvasWidth] = useState(320);
   const [draft, setDraft] = useState<Roi | null>(null);
   const [lineWidth, setLineWidth] = useState(8);
   const [zoom, setZoom] = useState(1);
+  const [drawing, setDrawing] = useState(false);
+
+  const setActiveDrawing = (active: boolean) => {
+    setDrawing(active);
+    latest.current.props.onDrawingChange?.(active);
+  };
 
   const scale = (canvasWidth / imageWidth) * zoom;
   const canvasHeight = imageHeight * scale;
@@ -240,26 +294,40 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
           if (sel && (sel.shape === 'rect' || sel.shape === 'circle' || sel.shape === 'rotated-rect')) {
             if (sel.shape === 'rotated-rect' && dist(pt, rotateHandlePos(sel, 28 / s)) <= hitTol) {
               gesture.current = { type: 'rotate', roiId: sel.id, orig: sel };
+              setActiveDrawing(true);
               return;
             }
             const corners = cornersOf(sel);
             for (const corner of Object.keys(corners) as Corner[]) {
               if (dist(pt, corners[corner]) <= hitTol) {
                 gesture.current = { type: 'resize', roiId: sel.id, corner, orig: sel };
+                setActiveDrawing(true);
                 return;
               }
             }
           }
-          // 2) Tap/drag inside an existing ROI selects and moves it.
-          for (let i = p.rois.length - 1; i >= 0; i--) {
-            if (hitRoi(p.rois[i], pt, 10 / s)) {
-              setSelectedId(p.rois[i].id);
-              gesture.current = { type: 'move', roiId: p.rois[i].id, start: pt, orig: p.rois[i] };
+          // 2) In 'select' mode (or single-mode editors like template range),
+          // tap/drag inside an existing ROI selects and moves it.
+          // In multi-mode draw tools (rect, free, ...), dragging anywhere
+          // starts drawing a new ROI -- even on top of a full-frame ROI.
+          const allowMove = m === 'select' || (p.allowedModes?.length === 1);
+          if (allowMove) {
+            for (let i = p.rois.length - 1; i >= 0; i--) {
+              if (hitRoi(p.rois[i], pt, 10 / s)) {
+                setSelectedId(p.rois[i].id);
+                gesture.current = { type: 'move', roiId: p.rois[i].id, start: pt, orig: p.rois[i] };
+                setActiveDrawing(true);
+                return;
+              }
+            }
+            if (m === 'select') {
+              setSelectedId(null);
               return;
             }
           }
-          // 3) Empty space: start drawing in the current mode.
+          // 3) Start drawing in the current mode.
           gesture.current = { type: 'draw', start: pt };
+          setActiveDrawing(true);
           const base: Roi = {
             id: uid(),
             name: uniqueName(m),
@@ -350,6 +418,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
         onPanResponderRelease: () => {
           const g = gesture.current;
           gesture.current = null;
+          setActiveDrawing(false);
           if (g?.type !== 'draw') return;
           const d = draftRef.current;
           draftRef.current = null;
@@ -375,6 +444,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
           gesture.current = null;
           draftRef.current = null;
           setDraft(null);
+          setActiveDrawing(false);
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -539,13 +609,9 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
   const numberRow = (label: string, value: number, onStep: (delta: number) => void, unit = 'px') => (
     <View style={styles.numberRow} key={label}>
       <Text style={styles.numberLabel}>{label}</Text>
-      <Pressable style={styles.stepButton} onPress={() => onStep(-1)} onLongPress={() => onStep(-10)}>
-        <Text style={styles.stepText}>−</Text>
-      </Pressable>
+      <RepeatStepButton label="−" onTap={() => onStep(-1)} onRepeat={() => onStep(-10)} />
       <Text style={styles.numberValue}>{Math.round(value * 10) / 10}{unit}</Text>
-      <Pressable style={styles.stepButton} onPress={() => onStep(1)} onLongPress={() => onStep(10)}>
-        <Text style={styles.stepText}>＋</Text>
-      </Pressable>
+      <RepeatStepButton label="＋" onTap={() => onStep(1)} onRepeat={() => onStep(10)} />
     </View>
   );
 
@@ -567,7 +633,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
         <Text style={styles.meta}>{Math.round(zoom * 100)}%</Text>
       </View>
 
-      <ScrollView horizontal nestedScrollEnabled onLayout={(e) => setCanvasWidth(e.nativeEvent.layout.width)}>
+      <ScrollView horizontal scrollEnabled={!drawing} nestedScrollEnabled onLayout={(e) => setCanvasWidth(e.nativeEvent.layout.width)}>
       <View
         style={[styles.canvas, { height: canvasHeight, width: canvasWidth * zoom }]}
         {...panResponder.panHandlers}
@@ -669,7 +735,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
           )}
           {selected.shape === 'rotated-rect' &&
             numberRow('角度', selected.angle ?? 0, (d) => adjust({ angle: ((selected.angle ?? 0) + d + 540) % 360 - 180 }), '°')}
-          <Text style={styles.meta}>微調整はボタン、長押しで10ずつ動きます。</Text>
+          <Text style={styles.meta}>微調整はボタン（タップで1、長押しで連続10ずつ）で動きます。</Text>
         </View>
       ) : (
         <Text style={styles.meta}>{props.emptyText ?? 'ROIが選択されていません。描くか、一覧から選んでください。'}</Text>

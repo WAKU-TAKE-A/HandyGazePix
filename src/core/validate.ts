@@ -716,7 +716,7 @@ export function validateSystem(system: any): ValidationResult {
   }
   const roiNames = new Set<string>();
   for (const [i, r] of (system.rois ?? []).entries()) {
-    checkUnknownKeys(c, `system.rois[${i}]`, r, ['id', 'name', 'shape', 'regionFile', 'region', 'x', 'y', 'width', 'height', 'angle', 'points', 'lineWidth', 'innerRadius', 'maskMode', 'masterImageId', 'masterImageName', 'captureConditionName', 'anchor']);
+    checkUnknownKeys(c, `system.rois[${i}]`, r, ['id', 'name', 'shape', 'regionFile', 'region', 'x', 'y', 'width', 'height', 'angle', 'points', 'lineWidth', 'innerRadius', 'maskMode', 'masterImageId', 'masterImageName', 'captureConditionName', 'anchor', 'canvasWidth', 'canvasHeight']);
     for (const field of ['x', 'y', 'width', 'height'] as const) {
       if (typeof r[field] !== 'number' || !Number.isFinite(r[field])) {
         c.error(`system.rois[${i}].${field}`, `ROIの${field}は有限の数値でなければなりません（現在: ${describeValue(r[field])}）`);
@@ -746,6 +746,11 @@ export function validateSystem(system: any): ValidationResult {
       if (r.lineWidth !== undefined && !(r.lineWidth > 0)) c.error(`system.rois[${i}].lineWidth`, 'lineWidth（線の太さ）は正の数でなければなりません');
       if (!(r.width >= 0) || !(r.height >= 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは0以上でなければなりません');
     } else if (!(r.width > 0) || !(r.height > 0)) c.error(`system.rois[${i}]`, 'ROIの幅・高さは正の数でなければなりません');
+    for (const field of ['canvasWidth', 'canvasHeight'] as const) {
+      if (r[field] !== undefined && (typeof r[field] !== 'number' || !Number.isFinite(r[field]) || !(r[field] > 0))) {
+        c.error(`system.rois[${i}].${field}`, `ROIの${field}は正の有限数値でなければなりません（現在: ${describeValue(r[field])}）`);
+      }
+    }
     if (r.anchor && !['full','center','top-left','top-right','bottom-right','bottom-left','arbitrary'].includes(r.anchor)) c.error(`system.rois[${i}].anchor`, `未知の決め方です: ${String(r.anchor)}`);
     if (r.captureConditionName && !(system.captureUnits ?? []).some((cu: any) => cu.name === r.captureConditionName)) c.error(`system.rois[${i}]`, `撮像条件「${r.captureConditionName}」がありません`, 'broken-reference');
     if (r.shape === 'region' && !r.regionFile) c.error(`system.rois[${i}].regionFile`, 'region形状のシステムROIにはregionFile（保存済みランレングスファイルへの参照）が必要です');
