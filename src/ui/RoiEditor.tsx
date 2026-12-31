@@ -710,7 +710,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
                 setSelectedId(null);
               }}
             >
-              <Text style={styles.deleteButtonText}>削除</Text>
+              <Text style={styles.deleteButtonText}>❌</Text>
             </Pressable>
           </View>
           {!props.hideIdentityFields && <View style={styles.row}>
