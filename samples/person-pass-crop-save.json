@@ -31,9 +31,10 @@
         "name": "監視ループ001",
         "kind": "repeat",
         "params": {
-          "count": 1000,
-          "maxCount": 1000,
-          "timeoutSeconds": 300
+          "count": 200,
+          "maxCount": 200,
+          "timeoutSeconds": 60,
+          "until": "job.savedCount >= 1"
         },
         "body": [
           {

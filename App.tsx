@@ -93,7 +93,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.33';
+const JS_BUILD='2026-12-23.34';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -661,7 +661,7 @@ function AppInner(){
   };
   const captureRef=useRef(capture);captureRef.current=capture;
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
-    capture,
+    capture:(id,unit,opts)=>captureRef.current(id,unit,opts),
     wait:(unit)=>openWaitPrompt(unit),
     communicate:(unit)=>communicate(unit),
     inspectNative,
@@ -675,7 +675,7 @@ function AppInner(){
     onRunStart:beginOpenCVRunScope,
     onRunEnd:endOpenCVRunScope,
     onUnit:(r,u)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});if(u.kind==='image-save'&&Number(r.outputs.count??0)>0){const added=Number(r.outputs.count??0);const fileUri=String(r.outputs.file??'');setLiveSaved(prev=>({count:(prev?.count??0)+added,lastUri:fileUri,blockName:r.unitName}))}setStatus(`${r.unitName}: ${r.judgement}`)},
-  }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize,lastFrameOrientation]);
+  }),[system,jobs]);
 
   // Persistent variables (persist:true): start from the saved value,
   // write back after a real run. Simulation expands the saved value

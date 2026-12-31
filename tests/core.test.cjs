@@ -3591,14 +3591,13 @@ test('sample person-pass-crop-save.json validates cleanly and saves on right-to-
   assert.equal(vj.warnings.length, 0, JSON.stringify(vj.warnings));
   assert.equal(vj.needsReassign.length, 0, JSON.stringify(vj.needsReassign));
 
-  // Limit repeat count for the unit test so it ends after 3 frames.
+  // Run the sample job as-is (count: 200); `until: "job.savedCount >= 1"` must
+  // exit the loop immediately after Frame 2 triggers the save.
   const job = JSON.parse(JSON.stringify(jobPkg.payload));
-  job.units[0].params.count = 3;
-  job.units[0].params.maxCount = 3;
 
   // Frame 1: x=700 (right of center 500) -> track
-  // Frame 2: x=400 (left of center 500)  -> crossing! saves once
-  // Frame 3: x=200 (still left)          -> track (no duplicate save)
+  // Frame 2: x=400 (left of center 500)  -> crossing! saves once and exits loop
+  // Frame 3: x=200 (must never be captured)
   const frames = [700, 400, 200];
   let idx = 0;
   const saves = [];
@@ -3631,6 +3630,8 @@ test('sample person-pass-crop-save.json validates cleanly and saves on right-to-
   assert.equal(saves[0].blockName, '画像保存001');
   assert.equal(saves[0].frameId, 'f1');
   assert.equal(res.variables['job.savedCount'], 1);
+  const repeatUnit = res.units.find((u) => u.unitName === '監視ループ001');
+  assert.equal(repeatUnit.outputs.iterations, 2);
 });
 
 test('engine.cancel() aborts a repeat loop immediately after current iteration', async () => {
