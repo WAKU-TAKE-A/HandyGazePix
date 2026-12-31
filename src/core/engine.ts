@@ -135,6 +135,7 @@ export class ExecutionEngine{
     const maxDepth=Number(unit.params?.maxDepth??10);
     let iterations=0;let lastJudgement:Judgement|undefined;
     for(let i=0;i<Math.min(count,max);i++){
+     if(ctx.cancelled)throw new EndSignal('NG');
      if(timeout&&Date.now()-start>timeout){judgement='NG';outputs.timeout=true;break}
      if(targetJob){
       try{const r=await this.callSubJob(targetJob,undefined,maxDepth,ctx);iterations++;lastJudgement=r.judgement;if(stopOn==='ok'&&r.judgement==='OK'){judgement='OK';break}if(stopOn==='ng'&&r.judgement!=='OK'){judgement='NG';break}}catch(e){blockError=e instanceof Error?e.message:String(e);outputs.error=blockError;outputs.judgementReasons=[blockError] as unknown as Value;judgement='NG';break}

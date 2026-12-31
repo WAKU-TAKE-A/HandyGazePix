@@ -93,7 +93,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.32';
+const JS_BUILD='2026-12-23.33';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -145,6 +145,8 @@ function AppInner(){
   const promptRef=useRef<PromptState|null>(null);
   const promptTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
   const promptResultsRef=useRef<Map<string,{pending:boolean;outcome?:WaitPromptOutcome}>>(new Map());
+  const activeEngineRef=useRef<ExecutionEngine|null>(null);
+  const [liveSaved,setLiveSaved]=useState<{count:number;lastUri:string;blockName:string}|null>(null);
   const settlePrompt=(outcome:WaitPromptOutcome)=>{
     if(promptTimerRef.current){clearTimeout(promptTimerRef.current);promptTimerRef.current=null}
     const cur=promptRef.current;
@@ -672,7 +674,7 @@ function AppInner(){
     onUnitLog:async(info)=>{const session=activeLogSessionRef.current??await activeLogSessionPromiseRef.current;if(session)await saveUnitLog(session,info)},
     onRunStart:beginOpenCVRunScope,
     onRunEnd:endOpenCVRunScope,
-    onUnit:(r)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});setStatus(`${r.unitName}: ${r.judgement}`)},
+    onUnit:(r,u)=>{const scalars=Object.fromEntries(Object.entries(r.outputs).filter(([,v])=>v===null||['number','string','boolean'].includes(typeof v)));logDebug(r.error?'error':'info','job','unit_done',{unit:r.unitName,judgement:r.judgement,ms:Date.parse(r.finishedAt)-Date.parse(r.startedAt),error:r.error,outputs:scalars});if(u.kind==='image-save'&&Number(r.outputs.count??0)>0){const added=Number(r.outputs.count??0);const fileUri=String(r.outputs.file??'');setLiveSaved(prev=>({count:(prev?.count??0)+added,lastUri:fileUri,blockName:r.unitName}))}setStatus(`${r.unitName}: ${r.judgement}`)},
   }),[system,jobs,hasPermission,cameraPosition,lastFrameUri,lastFrameSize,lastFrameOrientation]);
 
   // Persistent variables (persist:true): start from the saved value,
@@ -687,13 +689,15 @@ function AppInner(){
 
   const cancelRun=()=>{
     runCancelledRef.current=true;
+    activeEngineRef.current?.cancel();
     engine.cancel();
     if(promptRef.current)settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1});
-    setStatus('途中終了しました');
+    setStatus('途中終了を要求しました…');
   };
   const run=async(simulation=false,count=1)=>{
     if(running)return;
     runCancelledRef.current=false;
+    setLiveSaved(null);
     setRunning(true);
     let completed=false;
     logDebug('info','job','run_start',{job:job.name,simulation,count});
@@ -718,6 +722,7 @@ function AppInner(){
         pressTimer.mark('press_to_engine');
         logDebug('info','job','run_timing',{job:job.name,iteration:i,...pressTimer.summary()});
         try{
+          activeEngineRef.current=engine;
           const r=await engine.run(job.id,simulation,{forceSaveLog:needLog,initialVariables});
           const session=await sessionPromise.catch(()=>null);
           if(session)r.logDir=await finalizeRunLog(session,r);
@@ -728,6 +733,7 @@ function AppInner(){
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
           if(r.judgement==='BUSY'||runCancelledRef.current)break;
         }finally{
+          activeEngineRef.current=null;
           activeLogSessionRef.current=null;
           activeLogSessionPromiseRef.current=null;
         }
@@ -1375,6 +1381,10 @@ function AppInner(){
             </View>}
         {runPreview.needsCameraPreview&&runPreview.hasUnresolved&&runPreview.entries.filter(e=>e.unresolvedReason).map((entry,i)=><Text key={`unresolved-${i}`} style={{color:'red'}}>{entry.blockName}: 撮像先が解決できません: {entry.unresolvedReason}</Text>)}
         <Text style={styles.section}>{job.name}</Text>
+        {liveSaved&&<View style={styles.card}>
+          <Text style={styles.cardTitle}>画像保存済み: {liveSaved.count}枚（{liveSaved.blockName}）</Text>
+          {liveSaved.lastUri?<Image source={{uri:liveSaved.lastUri}} style={{width:'100%',height:140,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
+        </View>}
         <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>
         <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
         <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>

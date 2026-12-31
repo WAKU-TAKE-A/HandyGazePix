@@ -3632,3 +3632,33 @@ test('sample person-pass-crop-save.json validates cleanly and saves on right-to-
   assert.equal(saves[0].frameId, 'f1');
   assert.equal(res.variables['job.savedCount'], 1);
 });
+
+test('engine.cancel() aborts a repeat loop immediately after current iteration', async () => {
+  const system = defaultSystem();
+  const job = {
+    id: 'j-rep-cancel', name: '繰り返し中断テスト', version: 1, imageSave: 'none',
+    variables: [{ id: 'v1', name: 'n', scope: 'job', type: 'number', initial: [0] }],
+    finalJudgementExpression: 'job.n >= 1',
+    units: [
+      {
+        id: 'u-rep', name: 'ループ001', kind: 'repeat',
+        params: { count: 100, maxCount: 100, timeoutSeconds: 60 },
+        body: [
+          { id: 'u-inc', name: '加算001', kind: 'arithmetic', params: { expression: 'job.n = job.n + 1' } },
+        ],
+      },
+    ],
+  };
+  let calls = 0;
+  const eng = new ExecutionEngine(system, [job], {
+    capture: async () => ({ id: 'f1', sourceId: 'src-back', width: 100, height: 100, timestamp: '2026-12-31T00:00:00+09:00', orientation: 0, mirrored: false }),
+    onUnit: () => {
+      calls++;
+      if (calls === 2) eng.cancel();
+    },
+  });
+  const res = await eng.run(job.id, false);
+  assert.equal(res.judgement, 'NG');
+  assert.equal(res.variables['job.n'], 2);
+  assert.equal(eng.isBusy, false);
+});
