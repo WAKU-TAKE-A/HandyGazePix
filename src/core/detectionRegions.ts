@@ -9,6 +9,8 @@ export const ROI_PRODUCER_INSPECTION_TYPES = [
   'area',
   'blob',
   'geometry',
+  'ocr',
+  'barcode',
   'pose-mlkit',
   'face',
   'object-mlkit',
@@ -17,6 +19,8 @@ export const ROI_PRODUCER_INSPECTION_TYPES = [
 ] as const;
 
 export const DETECTION_ROI_INSPECTION_TYPES = [
+  'ocr',
+  'barcode',
   'pose-mlkit',
   'face',
   'object-mlkit',
@@ -149,6 +153,20 @@ export function regionsFromDetectionResult(
   const fw = Math.max(0, Math.round(frameWidth));
   const fh = Math.max(0, Math.round(frameHeight));
   if (fw <= 0 || fh <= 0) return [];
+
+  if (inspectionType === 'barcode' && Array.isArray(result.codes)) {
+    return (result.codes as unknown[])
+      .filter(isRow)
+      .filter((c) => num(c.width) > 0 && num(c.height) > 0)
+      .map((c) => rectToRunLengthRegion(num(c.x), num(c.y), num(c.width), num(c.height), fw, fh));
+  }
+
+  if (inspectionType === 'ocr' && Array.isArray(result.blocks)) {
+    return (result.blocks as unknown[])
+      .filter(isRow)
+      .filter((b) => num(b.width) > 0 && num(b.height) > 0)
+      .map((b) => rectToRunLengthRegion(num(b.x), num(b.y), num(b.width), num(b.height), fw, fh));
+  }
 
   if (inspectionType === 'face' && Array.isArray(result.faces)) {
     return (result.faces as unknown[])

@@ -13,7 +13,7 @@ export interface ImageSource { id:string; name:string; kind:SourceKind; uri?:str
  * silently ignored setting. */
 export interface CaptureSettings {
   // phone-front / phone-back / usb-uvc (VisionCamera)
-  exposureBias?:number; zoom?:number; flash?:'off'|'on'|'auto'; torch?:boolean; photoQualityBalance?:'speed'|'balanced'|'quality';
+  captureMode?:'photo'|'snapshot'; exposureBias?:number; zoom?:number; flash?:'off'|'on'|'auto'; torch?:boolean; photoQualityBalance?:'speed'|'balanced'|'quality';
   // Lock / manual: unsupported on phone / UVC (VisionCamera has no
   // AE/AWB lock, ISO, or shutter-speed manual API). On Axis, aeLock /
   // awbLock map to Exposure=hold / WhiteBalance=hold (false = auto).

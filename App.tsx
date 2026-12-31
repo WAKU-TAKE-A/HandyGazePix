@@ -93,7 +93,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.34';
+const JS_BUILD='2026-12-23.35';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -633,27 +633,38 @@ function AppInner(){
       timer.mark('focus');
       // tap: focus point is set by tapping the preview (CameraPanel).
       // continuous: no one-shot focus call; the device keeps autofocusing.
-      const photo=await cameraRef.current?.takePhoto();
-      timer.mark('take_photo');
-      // FrameRef.orientation = clockwise degrees turning the stored
-      // pixels into display orientation (core/orientation). Stored
-      // width/height are kept as-is. An unrecognised orientation
-      // string is logged and recorded as 0 rather than guessed.
-      const displayRotation=photo?photoOrientationToDisplayRotation(photo.orientation):null;
-      if(photo&&displayRotation===null)logDebug('warn','camera','photo_orientation_unknown',{source:source.name,orientation:photo.orientation??null,width:photo.width,height:photo.height});
-      if(photo){
-        // Bake EXIF rotation into the pixels (2026-12-27): from here
-        // on, display / ML Kit / OpenCV / ONNX / overlay / log images
-        // share the normalized coordinate system, FrameRef dimensions
-        // are the normalized ones and orientation is 0. Only the
-        // old-APK fallback (orientationBaked=false) keeps the old
-        // stored dimensions + displayRotation.
-        const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,`${source.name}（${source.kind}）`);
-        timer.mark('normalize');
-        if(norm.orientationBaked&&displayRotation!==null&&norm.rotationDeg!==undefined&&norm.rotationDeg!==displayRotation)logDebug('warn','camera','orientation_exif_mismatch',{source:source.name,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,exifRotationDeg:norm.rotationDeg});
-        logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,focusMode:cap.focusMode,focusSource:focusResult?.source??null,prefocusAgeMs:focusResult?.prefocusAgeMs??null,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
-        const orientation=frameOrientation(norm.orientationBaked,displayRotation,`${source.name}（${source.kind}）`);if(!norm.orientationBaked)logDebug('warn','camera','orientation_fallback_old_apk',{source:source.name,displayRotation});setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(orientation);
-        return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation,mirrored:photo.isMirrored??pos==='front'};
+      if(cap.settings?.captureMode==='snapshot'){
+        const snap=await cameraRef.current?.takeSnapshot({quality:85});
+        timer.mark('take_snapshot');
+        if(snap){
+          const snapUri=snap.path.startsWith('file://')?snap.path:`file://${snap.path}`;
+          logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,captureMode:'snapshot',focusMode:cap.focusMode,focusSource:focusResult?.source??null,prefocusAgeMs:focusResult?.prefocusAgeMs??null,positionSwitched,width:snap.width,height:snap.height,normalized:true,isMirrored:snap.isMirrored??null,...timer.summary()});
+          setLastFrameUri(snapUri);setLastFrameSize({width:snap.width,height:snap.height});setLastFrameOrientation(0);
+          return{id:uid('frame'),sourceId:source.id,uri:snapUri,width:snap.width,height:snap.height,timestamp:formatLocalIso(new Date()),orientation:0,mirrored:snap.isMirrored??pos==='front'};
+        }
+      }else{
+        const photo=await cameraRef.current?.takePhoto();
+        timer.mark('take_photo');
+        // FrameRef.orientation = clockwise degrees turning the stored
+        // pixels into display orientation (core/orientation). Stored
+        // width/height are kept as-is. An unrecognised orientation
+        // string is logged and recorded as 0 rather than guessed.
+        const displayRotation=photo?photoOrientationToDisplayRotation(photo.orientation):null;
+        if(photo&&displayRotation===null)logDebug('warn','camera','photo_orientation_unknown',{source:source.name,orientation:photo.orientation??null,width:photo.width,height:photo.height});
+        if(photo){
+          // Bake EXIF rotation into the pixels (2026-12-27): from here
+          // on, display / ML Kit / OpenCV / ONNX / overlay / log images
+          // share the normalized coordinate system, FrameRef dimensions
+          // are the normalized ones and orientation is 0. Only the
+          // old-APK fallback (orientationBaked=false) keeps the old
+          // stored dimensions + displayRotation.
+          const norm=await normalizeCapturedImage(`file://${photo.path}`,photo.width,photo.height,`${source.name}（${source.kind}）`);
+          timer.mark('normalize');
+          if(norm.orientationBaked&&displayRotation!==null&&norm.rotationDeg!==undefined&&norm.rotationDeg!==displayRotation)logDebug('warn','camera','orientation_exif_mismatch',{source:source.name,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,exifRotationDeg:norm.rotationDeg});
+          logDebug('info','camera','capture_timing',{source:source.name,kind:source.kind,captureMode:'photo',focusMode:cap.focusMode,focusSource:focusResult?.source??null,prefocusAgeMs:focusResult?.prefocusAgeMs??null,positionSwitched,photoOrientation:photo.orientation??null,displayRotation,exifOrientation:norm.exifOrientation??null,normalized:norm.orientationBaked,width:norm.width,height:norm.height,isMirrored:photo.isMirrored??null,...timer.summary()});
+          const orientation=frameOrientation(norm.orientationBaked,displayRotation,`${source.name}（${source.kind}）`);if(!norm.orientationBaked)logDebug('warn','camera','orientation_fallback_old_apk',{source:source.name,displayRotation});setLastFrameUri(norm.uri);setLastFrameSize({width:norm.width,height:norm.height});setLastFrameOrientation(orientation);
+          return{id:uid('frame'),sourceId:source.id,uri:norm.uri,width:norm.width,height:norm.height,timestamp:formatLocalIso(new Date()),orientation,mirrored:photo.isMirrored??pos==='front'};
+        }
       }
     }
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});

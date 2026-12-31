@@ -15,6 +15,7 @@ import type { CaptureSettings, SourceKind } from './types';
 //   every axis* key. iso / shutterSpeedUs stay unsupported.
 // - onvif / image-file / folder: no settings at all; any key errors.
 
+export const CAPTURE_MODE_VALUES = ['photo', 'snapshot'] as const;
 export const FLASH_VALUES = ['off', 'on', 'auto'] as const;
 export const PHOTO_QUALITY_BALANCE_VALUES = ['speed', 'balanced', 'quality'] as const;
 export const AXIS_EXPOSURE_MODE_VALUES = ['auto', 'hold', 'flickerfree50', 'flickerfree60'] as const;
@@ -23,7 +24,7 @@ export const AXIS_WHITE_BALANCE_MODE_VALUES = [
   'fixed_outdoor1', 'fixed_outdoor2', 'fixed_indoor', 'fixed_fluor1', 'fixed_fluor2',
 ] as const;
 
-const VISION_CAMERA_KEYS = ['exposureBias', 'zoom', 'flash', 'torch', 'photoQualityBalance'] as const;
+const VISION_CAMERA_KEYS = ['captureMode', 'exposureBias', 'zoom', 'flash', 'torch', 'photoQualityBalance'] as const;
 const AXIS_KEYS = [
   'aeLock', 'awbLock',
   'axisExposureMode', 'axisWhiteBalanceMode',
@@ -61,6 +62,7 @@ export interface CaptureSettingsIssue {
 
 const BOOLEAN_KEYS = new Set(['torch', 'aeLock', 'awbLock']);
 const ENUM_KEYS: Record<string, readonly string[]> = {
+  captureMode: CAPTURE_MODE_VALUES,
   flash: FLASH_VALUES,
   photoQualityBalance: PHOTO_QUALITY_BALANCE_VALUES,
   axisExposureMode: AXIS_EXPOSURE_MODE_VALUES,

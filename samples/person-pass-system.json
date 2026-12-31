@@ -19,7 +19,10 @@
         "name": "背面常時AF",
         "sourceId": "src-back-person",
         "sourceName": "背面カメラ",
-        "focusMode": "continuous"
+        "focusMode": "continuous",
+        "settings": {
+          "captureMode": "snapshot"
+        }
       }
     ],
     "rois": [

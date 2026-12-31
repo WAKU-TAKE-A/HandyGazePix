@@ -172,15 +172,15 @@ export const INSPECTION_TYPES: UnitTypeDef[] = [
   },
   {
     kind: 'inspection', inspectionType: 'ocr', label: '文字認識', implemented: 'native',
-    note: 'ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。blocksはテキストブロックごとの文字列と矩形（撮像画像ピクセル座標）。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
+    note: 'ML Kit（日本語）を使用。引数なし・固定（ML Kit側が受け付けないため）。blocksはテキストブロックごとの文字列と矩形（撮像画像ピクセル座標）。テキストブロック矩形をランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算・画像保存へ直接渡せる。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
     params: [],
-    outputs: [out('text', '認識文字列', 'string'), out('count', 'テキストブロック数', 'integer'), out('blocks', 'テキストブロック一覧（text/x/y/width/height）', 'array')],
+    outputs: [out('text', '認識文字列', 'string'), out('count', 'テキストブロック数', 'integer'), out('blocks', 'テキストブロック一覧（text/x/y/width/height）', 'array'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'barcode', label: 'コード読取', implemented: 'native',
-    note: 'ML Kitバーコードスキャンを使用。引数なし・固定。codesは値と矩形（撮像画像ピクセル座標、矩形が取れない場合はwidth/height=0）。valuesTextはCSV・判定式用のカンマ区切り要約。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
+    note: 'ML Kitバーコードスキャンを使用（1D/2Dコード両対応）。引数なし・固定。codesは値と矩形（撮像画像ピクセル座標、矩形が取れない場合はwidth/height=0）。valuesTextはCSV・判定式用のカンマ区切り要約。矩形が取得できたコードをランレングスregionとしてRetRoi[i]（rois）にも出力し、後続のROI入力・マスク演算・画像保存へ直接渡せる。入力は計測ROI∩ドメインのマスクで制限される（外接矩形で切り取り、マスク外は25%暗転した非処理エリア。前処理も適用される）。矩形・座標は撮像画像ピクセル座標へ戻して返す。',
     params: [],
-    outputs: [out('count', '読取数', 'integer'), out('values', '読取値一覧', 'array'), out('valuesText', '読取値（カンマ区切り）', 'string'), out('codes', 'コード一覧（value/format/x/y/width/height）', 'array')],
+    outputs: [out('count', '読取数', 'integer'), out('values', '読取値一覧', 'array'), out('valuesText', '読取値（カンマ区切り）', 'string'), out('codes', 'コード一覧（value/format/x/y/width/height）', 'array'), out('RetRoi', 'region一覧（RetRoi[i]）', 'array'), out('rois', 'region一覧（RetRoiと同じ）', 'array')],
   },
   {
     kind: 'inspection', inspectionType: 'object-mlkit', label: '物体検出（ML Kit）', implemented: 'native',

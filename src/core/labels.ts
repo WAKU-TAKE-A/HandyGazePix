@@ -34,6 +34,7 @@ export function focusModeLabel(mode: string): string {
 // Capture-condition settings (CaptureUnit.settings). Field labels for
 // the GUI plus the enum values; JSON keys/values never change.
 export const CAPTURE_SETTING_LABELS: Record<string, string> = {
+  captureMode: '撮像方式',
   exposureBias: '露出補正',
   zoom: 'ズーム',
   flash: 'フラッシュ',
@@ -62,6 +63,11 @@ export const CAPTURE_SETTING_LABELS: Record<string, string> = {
 export function captureSettingLabel(key: string): string {
   return CAPTURE_SETTING_LABELS[key] ?? key;
 }
+
+export const CAPTURE_MODE_LABELS: Record<string, string> = {
+  photo: '静止画（高解像度）',
+  snapshot: 'プレビュー（高速・低解像度）',
+};
 
 export const FLASH_LABELS: Record<string, string> = {
   off: 'オフ',
@@ -108,6 +114,8 @@ export const AUTH_MODE_LABELS: Record<string, string> = {
 const ENUM_OPTION_LABELS: Record<string, string> = {
   auto: '自動',
   fixed: '固定',
+  photo: '静止画（高解像度）',
+  snapshot: 'プレビュー（高速・低解像度）',
   // capture settings enum values (flash / photoQualityBalance / Axis modes)
   off: 'オフ',
   on: 'オン',

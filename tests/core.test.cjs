@@ -2573,7 +2573,7 @@ test('capture settings: backward compatible, applicability, locks, contradiction
   assert.ok(brokenErrors.some(e=>e.path.endsWith('.settings.aeLock')&&/真偽値/.test(e.message)));
   assert.ok(!brokenErrors.some(e=>e.path.endsWith('.settings.zoom')));
   // Prune for GUI source switching.
-  assert.deepEqual(applicableSettingKeys('phone-back'),['exposureBias','zoom','flash','torch','photoQualityBalance']);
+  assert.deepEqual(applicableSettingKeys('phone-back'),['captureMode','exposureBias','zoom','flash','torch','photoQualityBalance']);
   assert.deepEqual(applicableSettingKeys('folder'),[]);
   assert.deepEqual(pruneCaptureSettings('axis-vapix',{zoom:2,flash:'on',aeLock:true,axisBrightness:50,iso:400}),{aeLock:true,axisBrightness:50});
   assert.deepEqual(pruneCaptureSettings('phone-back',{zoom:2,axisBrightness:50,aeLock:true}),{zoom:2});
@@ -3344,9 +3344,11 @@ test('unified RetRoi: detection blocks emit run-length regions and connect downs
   const system = defaultSystem();
   system.rois = [{ id: 'roi-full', name: '全画面', shape: 'rect', x: 0, y: 0, width: 100, height: 100, maskMode: 'inside', anchor: 'full' }];
 
-  for (const t of ['area', 'blob', 'geometry', 'pose-mlkit', 'face', 'object-mlkit', 'onnx-detection', 'onnx-segmentation']) {
+  for (const t of ['area', 'blob', 'geometry', 'ocr', 'barcode', 'pose-mlkit', 'face', 'object-mlkit', 'onnx-detection', 'onnx-segmentation']) {
     assert.equal(isRoiProducerUnit({ kind: 'inspection', inspectionType: t }), true, t);
   }
+  assert.equal(regionsFromDetectionResult('barcode', { codes: [{ x: 10, y: 10, width: 20, height: 15 }, { x: 0, y: 0, width: 0, height: 0 }] }, 100, 100).length, 1);
+  assert.equal(regionsFromDetectionResult('ocr', { blocks: [{ x: 5, y: 8, width: 40, height: 12 }] }, 100, 100).length, 1);
   assert.equal(isRoiProducerUnit({ kind: 'mask-op' }), true);
   assert.equal(isRoiProducerUnit({ kind: 'inspection', inspectionType: 'gray' }), false);
 
@@ -3662,4 +3664,16 @@ test('engine.cancel() aborts a repeat loop immediately after current iteration',
   assert.equal(res.judgement, 'NG');
   assert.equal(res.variables['job.n'], 2);
   assert.equal(eng.isBusy, false);
+});
+
+test('captureMode setting: valid on phone/uvc, rejected on invalid value or non-camera source', () => {
+  const { validateCaptureSettings } = require('../.test-build/captureSettings.js');
+  for (const kind of ['phone-back', 'phone-front', 'usb-uvc']) {
+    assert.deepEqual(validateCaptureSettings(kind, { captureMode: 'photo' }, 's'), []);
+    assert.deepEqual(validateCaptureSettings(kind, { captureMode: 'snapshot' }, 's'), []);
+    assert.ok(validateCaptureSettings(kind, { captureMode: 'video' }, 's').length > 0);
+  }
+  for (const kind of ['axis-vapix', 'onvif', 'image-file', 'folder']) {
+    assert.ok(validateCaptureSettings(kind, { captureMode: 'snapshot' }, 's').length > 0);
+  }
 });

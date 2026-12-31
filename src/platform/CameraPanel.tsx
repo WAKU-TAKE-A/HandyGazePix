@@ -37,6 +37,7 @@ export interface CameraPanelHandle {
    * settings.flash for this shot only. Unsupported / out-of-range
    * settings throw before the shutter, never silently ignored. */
   takePhoto: (options?: { flash?: 'off' | 'on' | 'auto' }) => Promise<CapturedPhoto | null>;
+  takeSnapshot: (options?: { quality?: number }) => Promise<CapturedPhoto | null>;
   focusCenter: () => Promise<void>;
   /** Center AF for a capture: uses the preview prefocus when it is
    * still in effect instead of paying the AF wait after the press
@@ -81,7 +82,7 @@ interface Props {
 // exposure must not quietly shoot unlocked.
 const UNSUPPORTED_SETTING_KEYS = ['aeLock', 'awbLock', 'iso', 'shutterSpeedUs'] as const;
 const PHONE_SETTING_KEYS = [
-  'exposureBias', 'zoom', 'flash', 'torch', 'photoQualityBalance',
+  'captureMode', 'exposureBias', 'zoom', 'flash', 'torch', 'photoQualityBalance',
   ...UNSUPPORTED_SETTING_KEYS,
 ] as const;
 
@@ -160,6 +161,14 @@ function assertCameraSettings(
   }
   if (flash !== 'off' && !device.hasFlash) {
     throw new Error('このカメラにはフラッシュがありません（hasFlash=false）。flash=offにしてください');
+  }
+  if (
+    settings.captureMode !== undefined &&
+    !['photo', 'snapshot'].includes(settings.captureMode as string)
+  ) {
+    throw new Error(
+      `captureModeの値が不正です: ${String(settings.captureMode)}（photo/snapshot）`,
+    );
   }
   if (
     settings.photoQualityBalance !== undefined &&
@@ -347,6 +356,32 @@ const CameraPanelInner = forwardRef<CameraPanelHandle, Props & { vc: any }>(func
         height: photo.height,
         orientation: photo.orientation,
         isMirrored: photo.isMirrored,
+      };
+    },
+    takeSnapshot: async (options?: { quality?: number }) => {
+      assertCameraSettings(device, settings, 'off');
+      if (!cameraRef.current) {
+        logDebug('warn', 'camera', 'take_snapshot_without_camera');
+        return null;
+      }
+      const quality = Math.max(1, Math.min(100, Math.round(options?.quality ?? 85)));
+      const started = Date.now();
+      logDebug('info', 'camera', 'take_snapshot_start', { position, ready: readyRef.current, quality });
+      const snap = await cameraRef.current.takeSnapshot({ quality });
+      logDebug('info', 'camera', 'take_snapshot_ok', {
+        width: snap.width,
+        height: snap.height,
+        orientation: snap.orientation,
+        isMirrored: snap.isMirrored,
+        quality,
+        ms: Date.now() - started,
+      });
+      return {
+        path: snap.path,
+        width: snap.width,
+        height: snap.height,
+        orientation: snap.orientation,
+        isMirrored: snap.isMirrored,
       };
     },
     focusCenter: focusCenterNow,

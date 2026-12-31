@@ -4,6 +4,7 @@ import { AppButton as Button } from './AppButton';
 import {
   AXIS_EXPOSURE_MODE_LABELS,
   AXIS_WHITE_BALANCE_MODE_LABELS,
+  CAPTURE_MODE_LABELS,
   FLASH_LABELS,
   FOCUS_MODE_LABELS,
   PHOTO_QUALITY_BALANCE_LABELS,
@@ -256,6 +257,15 @@ export function CaptureConditionEditor({
               </Pressable>
             ))}
           </View>
+          <ChipRow
+            label={captureSettingLabel('captureMode')}
+            value={settings.captureMode}
+            options={[
+              { value: undefined, label: '未設定（静止画）' },
+              ...(['photo', 'snapshot'] as const).map((v) => ({ value: v, label: CAPTURE_MODE_LABELS[v] })),
+            ]}
+            onPick={(v) => patchSettings({ captureMode: v })}
+          />
           <NumericField
             label={captureSettingLabel('exposureBias')}
             value={settings.exposureBias}
