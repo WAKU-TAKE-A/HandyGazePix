@@ -94,7 +94,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.41';
+const JS_BUILD='2026-12-23.43';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -221,7 +221,8 @@ function AppInner(){
   const openAllIds=(ids:string[])=>setOpenIds(prev=>{const n=new Set(prev);for(const id of ids)n.add(id);return n});
   const closeAllIds=(ids:string[],onClose?:()=>void)=>{onClose?.();setOpenIds(prev=>{const n=new Set(prev);for(const id of ids)n.delete(id);return n})};
   const collapseControls=(ids:string[],onClose?:()=>void)=>ids.length>1?<View style={styles.row}><Button title="すべて開く" onPress={()=>openAllIds(ids)}/><Button title="すべて閉じる" onPress={()=>closeAllIds(ids,onClose)}/></View>:null;
-  const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
+  const confirmDelete=(label:string,name:string,fn:()=>void)=>Alert.alert(`${label}削除`,`「${name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:fn}]);
+  const header=(id:string,title:string,onDelete?:()=>void)=><View style={{flexDirection:'row',alignItems:'center',gap:8}}><Pressable style={{flex:1}} onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>{onDelete?<Button title="❌" onPress={onDelete}/>:null}</View>;
   const cameraRef=useRef<CameraPanelHandle>(null);
   const mainScrollRef=useRef<ScrollView>(null);
   const logListRef=useRef<FlatList<string>>(null);
@@ -307,6 +308,7 @@ function AppInner(){
               <Text style={[styles.cardTitle,{flex:1}]}>{depth===0?`${index+1}. `:''}{unit.name}</Text>
               <Button title="↑" disabled={index===0} onPress={()=>moveUnitInParent(parent,index,-1)}/>
               <Button title="↓" disabled={index>=list.length-1} onPress={()=>moveUnitInParent(parent,index,1)}/>
+              <Button title="❌" onPress={()=>Alert.alert('ブロック削除',`「${unit.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>{updateUnits(deleteUnitById(job.units,unit.id));if(selectedUnit===unit.id)setSelectedUnit(null)}}])}/>
             </View>
             <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
           </Pressable>
@@ -315,7 +317,6 @@ function AppInner(){
               if(next.name!==unit.name){const staged:Job={...job,units:updateUnitById(job.units,unit.id,()=>({...next,name:unit.name}))};updateJob(renameBlockInJob(staged,unit.id,next.name));
               }else updateUnits(updateUnitById(job.units,unit.id,()=>next));
             }}/>
-            <Button title="ブロック削除" onPress={()=>{updateUnits(deleteUnitById(job.units,unit.id));setSelectedUnit(null)}}/>
           </View>}
           {unit.kind==='switch'&&<View style={styles.branchFrame}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.branchTabRow}>
@@ -344,7 +345,7 @@ function AppInner(){
             {activeCase&&<View style={styles.branchBody}>
               <View style={styles.row}>
                 <TextInput style={[styles.input,{flex:1}]} placeholder="ケース名" value={activeCase.label} onChangeText={label=>updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).map(c=>c.id===activeCase.id?{...c,label}:c)})))}/>
-                {switchCases.length>1&&<Button title="ケース削除" onPress={()=>{
+                {switchCases.length>1&&<Button title="❌" onPress={()=>{
                   const remaining=switchCases.filter(c=>c.id!==activeCase.id);
                   updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).filter(c=>c.id!==activeCase.id)})));
                   if(remaining[0])setActiveSwitchCase(prev=>({...prev,[unit.id]:remaining[0].id}));
@@ -1147,7 +1148,7 @@ function AppInner(){
     <ScrollView ref={mainScrollRef} scrollEnabled={!roiDrawing} contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
-        <Text style={styles.cardTitle}>{job.name}</Text>
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text style={[styles.cardTitle,{flex:1}]}>{job.name}</Text><Button title="❌" onPress={()=>confirmDelete('ジョブ',job.name,()=>deleteDefinition('job',job.id))}/></View>
         <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
         <Text style={styles.label}>ジョブ名</Text><TextInput key={`job-name-${job.id}-${job.name}-${jobNameFieldNonce}`} style={styles.input} defaultValue={job.name} onEndEditing={e=>{const decision=decideJobNameEdit(job.name,e.nativeEvent.text);if(decision.kind==='rename')setJobs(prev=>renameJob(prev,job.id,decision.name));else if(decision.kind==='restore')setJobNameFieldNonce(n=>n+1)}}/>
         <Text style={styles.meta}>改名の確定は入力欄を離れたときです。空欄では確定しません（参照は壊れません）。</Text>
@@ -1169,12 +1170,11 @@ function AppInner(){
         </>}
         {renderUnitList(job.units,{kind:'root'},[],0)}
         <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
-        <Button title="ジョブ削除" onPress={()=>deleteDefinition('job',job.id)}/>
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
         {collapseControls(system.sources.map(s=>s.id))}
-        {system.sources.map(source=><View key={source.id} style={styles.card}>{header(source.id,source.name)}{openIds.has(source.id)&&<>
+        {system.sources.map(source=><View key={source.id} style={styles.card}>{header(source.id,source.name,()=>confirmDelete('画像ソース',source.name,()=>deleteDefinition('source',source.id)))}{openIds.has(source.id)&&<>
           {system.sources.filter(x=>x.name===source.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem(prev=>renameImageSource(prev,source.id,name))}/>
           <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}>{sourceKinds.map(kind=><Pressable key={kind} style={[styles.chip,source.kind===kind&&styles.chipActive]} onPress={()=>setSystem({...system,sources:system.sources.map(s=>s.id===source.id?{...s,kind}:s)})}><Text>{SOURCE_KIND_LABELS[kind]}</Text></Pressable>)}</View>
@@ -1222,32 +1222,32 @@ function AppInner(){
             <Button title="処理済みリストのリセット" onPress={async()=>{try{await resetFolderConsumed(source);Alert.alert('フォルダ','処理済みリストをリセットしました')}catch(e){Alert.alert('フォルダ',String(e))}}}/>
           </>}
           {source.kind==='usb-uvc'&&<Text>USB UVCカメラを接続し、実行タブで撮像します（撮像のみ）。外部カメラが見つからない場合はその旨表示されます。</Text>}
-          <Button title="削除" onPress={()=>deleteDefinition('source',source.id)}/></>}
+</>}
         </View>)}
         <Text style={styles.section}>撮像条件</Text>
         <Button title="撮像条件追加" onPress={()=>{let n=1;while(system.captureUnits.some(c=>c.name===`撮像条件${String(n).padStart(3,'0')}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像条件${String(n).padStart(3,'0')}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center'}]})}}/>
         {collapseControls(system.captureUnits.map(c=>c.id))}
-        {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>{header(cap.id,cap.name)}{openIds.has(cap.id)&&<>
+        {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>{header(cap.id,cap.name,()=>confirmDelete('撮像条件',cap.name,()=>deleteDefinition('captureCondition',cap.id)))}{openIds.has(cap.id)&&<>
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;const r=renameCaptureUnit(system,jobs,cap.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
           {(()=>{const resolved=resolveImageSource(system.sources,cap);return <CaptureConditionEditor cap={cap} source={resolved.ok?resolved.value:undefined} sourceError={resolved.ok?undefined:resolved.reason} onPickSource={()=>setCapSourcePickerId(cap.id)} onChange={patch=>setSystem(prev=>({...prev,captureUnits:prev.captureUnits.map(c=>c.id===cap.id?{...c,...patch}:c)}))}/>})()}
-          <Button title="削除" onPress={()=>deleteDefinition('captureCondition',cap.id)}/></>}
+</>}
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
         <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
         {collapseControls((system.masterImages??[]).map(m=>m.id))}
-        {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>{header(m.id,m.name)}{openIds.has(m.id)&&<>
+        {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>{header(m.id,m.name,()=>confirmDelete('マスター画像',m.name,()=>deleteDefinition('master',m.id)))}{openIds.has(m.id)&&<>
           {(system.masterImages??[]).filter(x=>x.name===m.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={m.name} onChangeText={name=>{const r=renameMasterImage(system,jobs,m.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
           <Text>{m.width}×{m.height} / {m.origin==='capture'?'撮像':'画像読み込み'} / {m.sourceName??'-'}</Text>
-          <Button title="削除" onPress={()=>deleteDefinition('master',m.id)}/></>}
+</>}
         </View>)}
       </>}
       {tab==='roi'&&<>
         <Text style={styles.section}>ROI</Text>
         {!focusRoiId&&<Button title="ROI追加" onPress={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;setSystem({...system,rois:[...system.rois,{id:uid('roi'),name:`ROI${String(n).padStart(3,'0')}`,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]})}}/>}
         {!focusRoiId&&collapseControls(system.rois.map(r=>r.id))}
-        {system.rois.filter(r=>!focusRoiId||r.id===focusRoiId).map((r,idx)=><View key={r.id} style={styles.card}>{header(r.id,r.name)}{openIds.has(r.id)&&<>
+        {system.rois.filter(r=>!focusRoiId||r.id===focusRoiId).map((r,idx)=><View key={r.id} style={styles.card}>{header(r.id,r.name,()=>confirmDelete('ROI',r.name,()=>deleteDefinition('roi',r.id)))}{openIds.has(r.id)&&<>
           {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
           <TextInput style={styles.input} defaultValue={r.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===r.name)return;const res=renameRoi(system,jobs,r.id,name);setSystem(res.system);setJobs(res.jobs)}}/>
@@ -1277,7 +1277,7 @@ function AppInner(){
             </>})()}
           </>}
           {r.captureConditionName&&(()=>{const resolved=(r.masterImageName||r.masterImageId)?resolveByNameOrId(system.masterImages??[],r.masterImageName,r.masterImageId,'マスター画像'):null;const m=resolved?(resolved.ok?resolved.value:undefined):(system.masterImages??[]).find(x=>x.captureConditionName===r.captureConditionName);return m?<RoiEditor rois={[r]} imageWidth={m.width} imageHeight={m.height} imageUri={m.uri} onDrawingChange={setRoiDrawing} onChange={rois=>{const next=rois[rois.length-1];if(next)setSystem({...system,rois:system.rois.map(x=>x.id===r.id?{...next,id:r.id,name:r.name,captureConditionName:r.captureConditionName,masterImageId:m.id,masterImageName:m.name}:x)})}}/>:<Text>{resolved&&!resolved.ok?resolved.reason:'マスター画像がありません'}</Text>})()}
-          <Button title="削除" onPress={()=>deleteDefinition('roi',r.id)}/></>}
+</>}
         </View>)}
         {focusRoiId&&<Button title="ジョブに戻る" onPress={()=>{setFocusRoiId(null);setTab('jobs')}}/>}
       </>}
@@ -1285,12 +1285,12 @@ function AppInner(){
         <Text style={styles.section}>前処理</Text>
         {!focusPreprocessId&&<Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>}
         {!focusPreprocessId&&collapseControls((system.preprocessDefs??[]).map(d=>d.id))}
-        {(system.preprocessDefs??[]).filter(d=>!focusPreprocessId||d.id===focusPreprocessId).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
+        {(system.preprocessDefs??[]).filter(d=>!focusPreprocessId||d.id===focusPreprocessId).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name,()=>confirmDelete('前処理',d.name,()=>deleteDefinition('preprocess',d.id)))}{openIds.has(d.id)&&<>
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;const res=renamePreprocessDef(system,jobs,d.id,name);setSystem(res.system);setJobs(res.jobs)}}/>
           <PreprocessStepsEditor steps={d.steps} onChange={steps=>setSystem({...system,preprocessDefs:(system.preprocessDefs??[]).map(x=>x.id===d.id?{...x,steps}:x)})}/>
           <Button title="処理後画像を確認" onPress={async()=>{if(focusPreprocessId){const uri=lastFrameUri??(system.masterImages??[])[0]?.uri;if(!uri){Alert.alert('処理後画像','マスター画像を登録するか、実行タブで撮像してください');return}try{setPreviewUri(await preprocessPreview(uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}return}const masters=system.masterImages??[];if(!masters.length){Alert.alert('処理後画像','マスター画像を登録してください');return}setPicker({title:'マスター画像を選択',items:masters.map(m=>({label:m.name,value:m.name,deletable:deletableNames.master.has(m.name)})),deleteNoun:'マスター画像',onDelete:(name)=>deleteDefinition('master',name),onPick:async(name)=>{const m=masters.find(x=>x.name===name);if(!m)return;try{setPreviewUri(await preprocessPreview(m.uri,d.steps,loadNativeModule('opencv')))}catch(e){Alert.alert('処理後画像',String(e))}}})}}/>
-          <Button title="削除" onPress={()=>deleteDefinition('preprocess',d.id)}/></>}
+</>}
         </View>)}
         {focusPreprocessId&&<Button title="ジョブに戻る" onPress={()=>{setFocusPreprocessId(null);setTab('jobs')}}/>}
       </>}
@@ -1305,7 +1305,7 @@ function AppInner(){
         </View>
         {collapseControls((system.models??[]).map(m=>m.id),()=>setFocusModelId(null))}
         {(system.models??[]).map(model=>{const open=openIds.has(model.id)||model.id===focusModelId;const refs=references.get(`model:${model.name}`)??[];return <View key={model.id} style={styles.card}>
-          <Pressable onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable>
+          <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Pressable style={{flex:1}} onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable><Button title="❌" onPress={()=>confirmDelete('モデル',model.name,()=>deleteDefinition('model',model.name))}/></View>
           <Text style={styles.meta}>{model.file||'ファイル未設定'}{refs.length?` ／ 参照: ${refs.join('、')}`:' ／ 未参照'}</Text>
           {model.templateSource&&<Text style={styles.meta}>元画像 {model.templateSource.width}×{model.templateSource.height}（{model.templateSource.origin==='capture'?`撮像${model.templateSource.captureConditionName?`: ${model.templateSource.captureConditionName}`:''}`:'ファイル'}）／ 範囲 x={model.templateSource.rect.x} y={model.templateSource.rect.y} {model.templateSource.rect.width}×{model.templateSource.rect.height}px</Text>}
           {isTemplateKind(model.kind)&&model.file?<Image source={{uri:model.file}} style={{width:'100%',height:96,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
@@ -1315,7 +1315,6 @@ function AppInner(){
               {isTemplateKind(model.kind)&&<Button title="画像からテンプレート作成" onPress={()=>setTemplateFlow({modelId:model.id,step:'method'})}/>}
               {isTemplateKind(model.kind)&&model.templateSource&&<Button title="範囲を編集" onPress={()=>templateReEdit(model)}/>}
               <Button title={isTemplateKind(model.kind)?'ファイル選択（切り取りなし）':'ファイル選択'} onPress={()=>{if(model.templateSource)Alert.alert('ファイル選択','選択したファイルをそのままテンプレートにし、保持中の元画像・範囲情報は破棄します。よろしいですか？',[{text:'キャンセル',style:'cancel'},{text:'ファイル選択へ',onPress:()=>void pickDirectModelFile(model)}]);else void pickDirectModelFile(model)}}/>
-              {refs.length===0?<Pressable style={styles.deleteButton} onPress={()=>Alert.alert('モデルの削除',`「${model.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>deleteDefinition('model',model.name)}])}><Text style={styles.deleteButtonText}>モデル削除</Text></Pressable>:null}
             </View>
             {(MODEL_PARAM_DEFS[model.kind]??[]).map(def=>{
               // ONNX input size: a static model dimension is shown

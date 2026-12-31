@@ -285,7 +285,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             value={draftValue('max')}
             onChangeText={(text) => updateBound('max', text)}
           />
-          <Button title="削除" onPress={() => setJudgement(judgement.filter((_, i) => i !== index))} />
+          <Button title="❌" onPress={() => setJudgement(judgement.filter((_, i) => i !== index))} />
         </View>
         <View style={styles.row}>
           <Text style={styles.meta}>一致条件（任意）</Text>
@@ -566,7 +566,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                   : '未知のキー（無視されます）'}
                 {' = '}{JSON.stringify(params[key])}
               </Text>
-              <Button title="削除" onPress={() => setParam(key, undefined)} />
+              <Button title="❌" onPress={() => setParam(key, undefined)} />
             </View>
           ))}
 
