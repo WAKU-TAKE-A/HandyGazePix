@@ -94,7 +94,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.36';
+const JS_BUILD='2026-12-23.37';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -218,6 +218,9 @@ function AppInner(){
   const onnxProbeStartedRef=useRef<Set<string>>(new Set());
   const [logTo,setLogTo]=useState('');
   const toggleOpen=(id:string)=>{if(id===focusPreprocessId&&openIds.has(id))setFocusPreprocessId(null);if(id===focusRoiId&&openIds.has(id))setFocusRoiId(null);setOpenIds(prev=>{const n=new Set(prev);if(n.has(id))n.delete(id);else n.add(id);return n})};
+  const openAllIds=(ids:string[])=>setOpenIds(prev=>{const n=new Set(prev);for(const id of ids)n.add(id);return n});
+  const closeAllIds=(ids:string[],onClose?:()=>void)=>{onClose?.();setOpenIds(prev=>{const n=new Set(prev);for(const id of ids)n.delete(id);return n})};
+  const collapseControls=(ids:string[],onClose?:()=>void)=>ids.length>1?<View style={styles.row}><Button title="すべて開く" onPress={()=>openAllIds(ids)}/><Button title="すべて閉じる" onPress={()=>closeAllIds(ids,onClose)}/></View>:null;
   const header=(id:string,title:string)=><Pressable onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>;
   const cameraRef=useRef<CameraPanelHandle>(null);
   const mainScrollRef=useRef<ScrollView>(null);
@@ -1170,6 +1173,7 @@ function AppInner(){
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
+        {collapseControls(system.sources.map(s=>s.id))}
         {system.sources.map(source=><View key={source.id} style={styles.card}>{header(source.id,source.name)}{openIds.has(source.id)&&<>
           {system.sources.filter(x=>x.name===source.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={source.name} onChangeText={name=>setSystem(prev=>renameImageSource(prev,source.id,name))}/>
@@ -1222,6 +1226,7 @@ function AppInner(){
         </View>)}
         <Text style={styles.section}>撮像条件</Text>
         <Button title="撮像条件追加" onPress={()=>{let n=1;while(system.captureUnits.some(c=>c.name===`撮像条件${String(n).padStart(3,'0')}`))n++;setSystem({...system,captureUnits:[...system.captureUnits,{id:uid('cap'),name:`撮像条件${String(n).padStart(3,'0')}`,sourceId:system.sources[0]?.id??'',sourceName:system.sources[0]?.name,focusMode:'center'}]})}}/>
+        {collapseControls(system.captureUnits.map(c=>c.id))}
         {system.captureUnits.map(cap=><View key={cap.id} style={styles.card}>{header(cap.id,cap.name)}{openIds.has(cap.id)&&<>
           {system.captureUnits.filter(x=>x.name===cap.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={cap.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===cap.name)return;const r=renameCaptureUnit(system,jobs,cap.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
@@ -1230,6 +1235,7 @@ function AppInner(){
         </View>)}
         <Text style={styles.section}>マスター画像</Text>
         <View style={styles.row}><Button title="撮像から登録" onPress={()=>void addMasterFromCapture()}/><Button title="画像読み込み" onPress={()=>void addMasterFromFile()}/></View>
+        {collapseControls((system.masterImages??[]).map(m=>m.id))}
         {(system.masterImages??[]).map(m=><View key={m.id} style={styles.card}>{header(m.id,m.name)}{openIds.has(m.id)&&<>
           {(system.masterImages??[]).filter(x=>x.name===m.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} value={m.name} onChangeText={name=>{const r=renameMasterImage(system,jobs,m.id,name);setSystem(r.system);setJobs(r.jobs)}}/>
@@ -1240,6 +1246,7 @@ function AppInner(){
       {tab==='roi'&&<>
         <Text style={styles.section}>ROI</Text>
         {!focusRoiId&&<Button title="ROI追加" onPress={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;setSystem({...system,rois:[...system.rois,{id:uid('roi'),name:`ROI${String(n).padStart(3,'0')}`,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]})}}/>}
+        {!focusRoiId&&collapseControls(system.rois.map(r=>r.id))}
         {system.rois.filter(r=>!focusRoiId||r.id===focusRoiId).map((r,idx)=><View key={r.id} style={styles.card}>{header(r.id,r.name)}{openIds.has(r.id)&&<>
           {system.rois.filter(x=>x.name===r.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <Text><Text style={{color:['#1976d2','#d32f2f','#388e3c','#f57c00','#7b1fa2','#0097a7','#c2185b','#5d4037'][idx%8]}}>■</Text> {r.name}</Text>
@@ -1277,6 +1284,7 @@ function AppInner(){
       {tab==='preprocess'&&<>
         <Text style={styles.section}>前処理</Text>
         {!focusPreprocessId&&<Button title="前処理追加" onPress={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;setSystem({...system,preprocessDefs:[...(system.preprocessDefs??[]),{id:uid('predef'),name:`前処理定義${String(n).padStart(3,'0')}`,steps:[]}]})}}/>}
+        {!focusPreprocessId&&collapseControls((system.preprocessDefs??[]).map(d=>d.id))}
         {(system.preprocessDefs??[]).filter(d=>!focusPreprocessId||d.id===focusPreprocessId).map(d=><View key={d.id} style={styles.card}>{header(d.id,d.name)}{openIds.has(d.id)&&<>
           {(system.preprocessDefs??[]).filter(x=>x.name===d.name).length>1&&<Text style={{color:'red'}}>名前が重複しています</Text>}
           <TextInput style={styles.input} defaultValue={d.name} onEndEditing={e=>{const name=e.nativeEvent.text;if(!name||name===d.name)return;const res=renamePreprocessDef(system,jobs,d.id,name);setSystem(res.system);setJobs(res.jobs)}}/>
@@ -1295,6 +1303,7 @@ function AppInner(){
         <View style={{flexDirection:'row',alignItems:'stretch',gap:8}}>
           {(Object.keys(MODEL_KIND_LABELS) as ModelKind[]).map(kind=><Button key={kind} style={{flex:1}} title={`${MODEL_KIND_LABELS[kind]}追加`} onPress={()=>{const name=addModel(kind);setTab('models')}}/>)}
         </View>
+        {collapseControls((system.models??[]).map(m=>m.id),()=>setFocusModelId(null))}
         {(system.models??[]).map(model=>{const open=openIds.has(model.id)||model.id===focusModelId;const refs=references.get(`model:${model.name}`)??[];return <View key={model.id} style={styles.card}>
           <Pressable onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable>
           <Text style={styles.meta}>{model.file||'ファイル未設定'}{refs.length?` ／ 参照: ${refs.join('、')}`:' ／ 未参照'}</Text>
@@ -1409,6 +1418,7 @@ function AppInner(){
         <Text>{job.name}: 全{stats.total}件 / OK {stats.ok} / NG {stats.ng}{stats.busy?` / BUSY ${stats.busy}`:''}</Text>
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
+        {collapseControls(runCards.map(r=>r.runId))}
         {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>

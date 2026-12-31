@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { coalesceRuns, formatOutputsSummary } from '../core/overlay';
 import { profileGraphsFromOutputs, type ProfileGraph } from '../core/profile';
@@ -311,6 +311,15 @@ export function ResultView({
   maxHeight?: number;
 }) {
   const [highlight, setHighlight] = useState<string | null>(null);
+  const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setOpenKeys(new Set());
+    setHighlight(null);
+  }, [run.runId]);
+  const allUnitKeys = useMemo(
+    () => run.units.map((u, i) => `${u.unitId}-${i}`),
+    [run.units],
+  );
   const frame = displayFrame(run, highlight);
   const placed: PlacedItem[] = useMemo(() => {
     const out: PlacedItem[] = [];
@@ -351,23 +360,58 @@ export function ResultView({
       ) : (
         <Text>撮像画像がないため、結果テキストのみ表示します</Text>
       )}
+      {onRecapture && (
+        <AppButton title="再撮像（プレビューに戻る）" variant="cancel" onPress={onRecapture} />
+      )}
       {highlight && (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
           <Text style={{ flex: 1 }}>「{highlight}」のオーバーレイを強調中</Text>
           <AppButton title="全表示" variant="cancel" onPress={() => setHighlight(null)} />
         </View>
       )}
+      {run.units.length > 0 && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Text style={{ flex: 1, fontSize: 13, color: '#555', fontWeight: '600' }}>
+            ブロック結果（{run.units.length}件）
+          </Text>
+          <Pressable
+            style={styles.smallChip}
+            onPress={() => setOpenKeys(new Set(allUnitKeys))}
+          >
+            <Text style={styles.smallChipText}>すべて開く</Text>
+          </Pressable>
+          <Pressable
+            style={styles.smallChip}
+            onPress={() => { setOpenKeys(new Set()); setHighlight(null); }}
+          >
+            <Text style={styles.smallChipText}>すべて閉じる</Text>
+          </Pressable>
+        </View>
+      )}
       {run.units.map((u: UnitResult, i: number) => {
-        const lines = formatOutputsSummary(u.outputs);
+        const key = `${u.unitId}-${i}`;
+        const isOpen = openKeys.has(key);
+        const lines = isOpen ? formatOutputsSummary(u.outputs) : [];
         const active = highlight === u.unitName;
+        const toggle = () => {
+          setOpenKeys((prev) => {
+            const next = new Set(prev);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+          });
+          setHighlight(isOpen ? (active ? null : highlight) : u.unitName);
+        };
         return (
           <Pressable
-            key={`${u.unitId}-${i}`}
-            onPress={() => setHighlight(active ? null : u.unitName)}
+            key={key}
+            onPress={toggle}
             style={[styles.row, active && styles.rowActive]}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={{ flex: 1, fontSize: 16, fontWeight: '700' }}>{u.unitName}</Text>
+              <Text style={{ flex: 1, fontSize: 16, fontWeight: '700' }}>
+                {isOpen ? '▼' : '▶'} {u.unitName}
+              </Text>
               <View style={{
                 backgroundColor: judgementColor(u.judgement), borderRadius: 6,
                 paddingHorizontal: 10, paddingVertical: 3,
@@ -375,24 +419,28 @@ export function ResultView({
                 <Text style={{ color: '#fff', fontWeight: '800' }}>{u.judgement}</Text>
               </View>
             </View>
-            {u.error ? <Text style={{ color: '#c62828' }}>エラー: {u.error}</Text> : null}
-            {lines.map((line, li) => (
-              <Text key={li} style={{ color: '#333' }}>{line}</Text>
-            ))}
-            {profileGraphsFromOutputs(u.outputs as Record<string, unknown>).map((g, gi) => (
-              <ProfileGraphView key={`profile-${gi}`} graph={g} />
-            ))}
-            {u.overlayTruncated ? (
-              <Text style={{ color: '#ef6c00' }}>
-                オーバーレイは上限のため他{u.overlayTruncated}件を省略（数値は上記・ログ参照）
-              </Text>
+            {!isOpen && u.error ? (
+              <Text numberOfLines={1} style={{ color: '#c62828', fontSize: 12 }}>エラー: {u.error}</Text>
             ) : null}
+            {isOpen && (
+              <>
+                {u.error ? <Text style={{ color: '#c62828' }}>エラー: {u.error}</Text> : null}
+                {lines.map((line, li) => (
+                  <Text key={li} style={{ color: '#333' }}>{line}</Text>
+                ))}
+                {profileGraphsFromOutputs(u.outputs as Record<string, unknown>).map((g, gi) => (
+                  <ProfileGraphView key={`profile-${gi}`} graph={g} />
+                ))}
+                {u.overlayTruncated ? (
+                  <Text style={{ color: '#ef6c00' }}>
+                    オーバーレイは上限のため他{u.overlayTruncated}件を省略（数値は上記・ログ参照）
+                  </Text>
+                ) : null}
+              </>
+            )}
           </Pressable>
         );
       })}
-      {onRecapture && (
-        <AppButton title="再撮像（プレビューに戻る）" variant="cancel" onPress={onRecapture} />
-      )}
     </View>
   );
 }
@@ -402,4 +450,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff', borderRadius: 12, padding: 12, gap: 4, elevation: 2,
   },
   rowActive: { borderWidth: 2, borderColor: '#1976d2' },
+  smallChip: {
+    backgroundColor: '#e3edf7', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5,
+  },
+  smallChipText: { fontSize: 12, color: '#123c5a', fontWeight: '600' },
 });
