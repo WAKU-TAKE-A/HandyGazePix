@@ -193,7 +193,7 @@ const schema = {
         maskInput2: { $ref: '#/$defs/name', description: 'マスク演算ブロックの第2入力（先行マスクブロック名またはシステムROI名）。差分演算では減数。' },
         maskBlockNames: { type: 'array', items: { $ref: '#/$defs/name' }, description: 'マスク演算ブロックの入力マスクブロック名一覧（複数指定可）。先行ブロックのみ。' },
         rois: { type: 'array', items: { $ref: '#/$defs/roi' }, description: '廃止。旧形式のブロック内ROIで、読み込み・インポート時にシステムROIへ移行されroiRefs参照に付け替えられる。新規作成では書かない（検証器がエラーにする）。' },
-        roiBlockName: { $ref: '#/$defs/name', description: 'ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円のみ）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正ブロック）。全regionが対象で、個別選択は未対応。' },
+        roiBlockName: { $ref: '#/$defs/name', description: 'ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円・OCR・コード読取・検出/セグメンテーション・マスク演算・track）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正・マスク演算・track・画像保存ブロック）。全regionが対象で、個別選択は未対応。' },
         roiRefs: { type: 'array', items: { $ref: '#/$defs/name' }, description: 'システムROIへの名前参照（初期名ROI001形式）。編集はROIタブのみで、ジョブのブロックでは選択（参照）だけ。参照先を直すと全ジョブに効く。検査ブロックは必須でROI内を計測、前処理ブロックは任意でROI内だけに適用（未設定は全画面、複数指定時は順に適用）、位置補正ブロックは任意で探索範囲（未設定は全画面）。撮像・非画像ブロックでは使えない（検証器がエラー）。' },
         masterImageId: { type: 'string' },
         masterImageName: { $ref: '#/$defs/name', description: 'マスター画像名での参照。ROIはこのマスター画像に対して定義される。' },

@@ -315,7 +315,7 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   },
   {
     kind: 'image-save', label: '画像保存', implemented: 'js',
-    note: 'captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentationのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。',
+    note: 'captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・OCR・コード読取・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentation・trackのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。',
     params: [
       en('target', '保存対象', ['all', 'first', 'largest'], { default: 'all' }),
       int('padding', '余白（パディング）', { min: 0, max: 500, default: 0, unit: 'px' }),

@@ -1,6 +1,7 @@
 // Pure crop-rect and filename helpers for the general-purpose `image-save` block.
 // Works with full-frame, system ROIs, or any RetRoi-producing block (area, blob,
-// geometry, mask-op, pose-mlkit, face, object-mlkit, onnx-detection, onnx-segmentation).
+// geometry, mask-op, ocr, barcode, pose-mlkit, face, object-mlkit,
+// onnx-detection, onnx-segmentation, track).
 import { effectiveRegion } from './domain';
 import { regionStats } from './region';
 import type { Roi, RunLengthRegion } from './types';

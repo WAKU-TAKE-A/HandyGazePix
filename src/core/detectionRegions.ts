@@ -1,6 +1,6 @@
 // Unified run-length RetRoi conversion for detection/segmentation blocks.
-// Produces RunLengthRegion[] in captured-frame coordinates so pose-mlkit,
-// face, object-mlkit, onnx-detection, and onnx-segmentation can connect
+// Produces RunLengthRegion[] in captured-frame coordinates so ocr, barcode,
+// pose-mlkit, face, object-mlkit, onnx-detection, and onnx-segmentation can connect
 // directly to downstream roiBlockName and mask-op inputs.
 import { emptyRegion, regionFromSortedRuns, roiToRegion } from './region';
 import type { RunLengthRegion, Value } from './types';
