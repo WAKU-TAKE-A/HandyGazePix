@@ -94,7 +94,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.41';
+const JS_BUILD='2026-12-23.42';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -307,6 +307,7 @@ function AppInner(){
               <Text style={[styles.cardTitle,{flex:1}]}>{depth===0?`${index+1}. `:''}{unit.name}</Text>
               <Button title="↑" disabled={index===0} onPress={()=>moveUnitInParent(parent,index,-1)}/>
               <Button title="↓" disabled={index>=list.length-1} onPress={()=>moveUnitInParent(parent,index,1)}/>
+              <Button title="❌" onPress={()=>Alert.alert('ブロック削除',`「${unit.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>{updateUnits(deleteUnitById(job.units,unit.id));if(selectedUnit===unit.id)setSelectedUnit(null)}}])}/>
             </View>
             <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
           </Pressable>
@@ -315,7 +316,6 @@ function AppInner(){
               if(next.name!==unit.name){const staged:Job={...job,units:updateUnitById(job.units,unit.id,()=>({...next,name:unit.name}))};updateJob(renameBlockInJob(staged,unit.id,next.name));
               }else updateUnits(updateUnitById(job.units,unit.id,()=>next));
             }}/>
-            <Button title="ブロック削除" onPress={()=>{updateUnits(deleteUnitById(job.units,unit.id));setSelectedUnit(null)}}/>
           </View>}
           {unit.kind==='switch'&&<View style={styles.branchFrame}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.branchTabRow}>
