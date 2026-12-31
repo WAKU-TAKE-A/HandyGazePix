@@ -94,7 +94,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.43';
+const JS_BUILD='2026-12-23.44';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -222,7 +222,7 @@ function AppInner(){
   const closeAllIds=(ids:string[],onClose?:()=>void)=>{onClose?.();setOpenIds(prev=>{const n=new Set(prev);for(const id of ids)n.delete(id);return n})};
   const collapseControls=(ids:string[],onClose?:()=>void)=>ids.length>1?<View style={styles.row}><Button title="すべて開く" onPress={()=>openAllIds(ids)}/><Button title="すべて閉じる" onPress={()=>closeAllIds(ids,onClose)}/></View>:null;
   const confirmDelete=(label:string,name:string,fn:()=>void)=>Alert.alert(`${label}削除`,`「${name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:fn}]);
-  const header=(id:string,title:string,onDelete?:()=>void)=><View style={{flexDirection:'row',alignItems:'center',gap:8}}><Pressable style={{flex:1}} onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>{onDelete?<Button title="❌" onPress={onDelete}/>:null}</View>;
+  const header=(id:string,title:string,onDelete?:()=>void)=><View style={{flexDirection:'row',alignItems:'center',gap:8}}><Pressable style={{flex:1}} onPress={()=>toggleOpen(id)}><Text style={styles.cardTitle}>{openIds.has(id)?'▼':'▶'} {title}</Text></Pressable>{onDelete?<Button title="✕" onPress={onDelete}/>:null}</View>;
   const cameraRef=useRef<CameraPanelHandle>(null);
   const mainScrollRef=useRef<ScrollView>(null);
   const logListRef=useRef<FlatList<string>>(null);
@@ -308,7 +308,7 @@ function AppInner(){
               <Text style={[styles.cardTitle,{flex:1}]}>{depth===0?`${index+1}. `:''}{unit.name}</Text>
               <Button title="↑" disabled={index===0} onPress={()=>moveUnitInParent(parent,index,-1)}/>
               <Button title="↓" disabled={index>=list.length-1} onPress={()=>moveUnitInParent(parent,index,1)}/>
-              <Button title="❌" onPress={()=>Alert.alert('ブロック削除',`「${unit.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>{updateUnits(deleteUnitById(job.units,unit.id));if(selectedUnit===unit.id)setSelectedUnit(null)}}])}/>
+              <Button title="✕" onPress={()=>Alert.alert('ブロック削除',`「${unit.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>{updateUnits(deleteUnitById(job.units,unit.id));if(selectedUnit===unit.id)setSelectedUnit(null)}}])}/>
             </View>
             <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
           </Pressable>
@@ -345,7 +345,7 @@ function AppInner(){
             {activeCase&&<View style={styles.branchBody}>
               <View style={styles.row}>
                 <TextInput style={[styles.input,{flex:1}]} placeholder="ケース名" value={activeCase.label} onChangeText={label=>updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).map(c=>c.id===activeCase.id?{...c,label}:c)})))}/>
-                {switchCases.length>1&&<Button title="❌" onPress={()=>{
+                {switchCases.length>1&&<Button title="✕" onPress={()=>{
                   const remaining=switchCases.filter(c=>c.id!==activeCase.id);
                   updateUnits(updateUnitById(job.units,unit.id,u=>({...u,cases:(u.cases??[]).filter(c=>c.id!==activeCase.id)})));
                   if(remaining[0])setActiveSwitchCase(prev=>({...prev,[unit.id]:remaining[0].id}));
@@ -1148,7 +1148,7 @@ function AppInner(){
     <ScrollView ref={mainScrollRef} scrollEnabled={!roiDrawing} contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
-        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text style={[styles.cardTitle,{flex:1}]}>{job.name}</Text><Button title="❌" onPress={()=>confirmDelete('ジョブ',job.name,()=>deleteDefinition('job',job.id))}/></View>
+        <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Text style={[styles.cardTitle,{flex:1}]}>{job.name}</Text><Button title="✕" onPress={()=>confirmDelete('ジョブ',job.name,()=>deleteDefinition('job',job.id))}/></View>
         <View style={{flexDirection:'row',gap:6}}><Button title="ジョブを選択" onPress={()=>setJobPicker(true)}/><Button title="ジョブ追加" onPress={addJob}/></View>
         <Text style={styles.label}>ジョブ名</Text><TextInput key={`job-name-${job.id}-${job.name}-${jobNameFieldNonce}`} style={styles.input} defaultValue={job.name} onEndEditing={e=>{const decision=decideJobNameEdit(job.name,e.nativeEvent.text);if(decision.kind==='rename')setJobs(prev=>renameJob(prev,job.id,decision.name));else if(decision.kind==='restore')setJobNameFieldNonce(n=>n+1)}}/>
         <Text style={styles.meta}>改名の確定は入力欄を離れたときです。空欄では確定しません（参照は壊れません）。</Text>
@@ -1305,7 +1305,7 @@ function AppInner(){
         </View>
         {collapseControls((system.models??[]).map(m=>m.id),()=>setFocusModelId(null))}
         {(system.models??[]).map(model=>{const open=openIds.has(model.id)||model.id===focusModelId;const refs=references.get(`model:${model.name}`)??[];return <View key={model.id} style={styles.card}>
-          <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Pressable style={{flex:1}} onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable><Button title="❌" onPress={()=>confirmDelete('モデル',model.name,()=>deleteDefinition('model',model.name))}/></View>
+          <View style={{flexDirection:'row',alignItems:'center',gap:8}}><Pressable style={{flex:1}} onPress={()=>{setFocusModelId(null);toggleOpen(model.id)}}><Text style={styles.cardTitle}>{model.name}（{MODEL_KIND_LABELS[model.kind]}）{open?'▲':'▼'}</Text></Pressable><Button title="✕" onPress={()=>confirmDelete('モデル',model.name,()=>deleteDefinition('model',model.name))}/></View>
           <Text style={styles.meta}>{model.file||'ファイル未設定'}{refs.length?` ／ 参照: ${refs.join('、')}`:' ／ 未参照'}</Text>
           {model.templateSource&&<Text style={styles.meta}>元画像 {model.templateSource.width}×{model.templateSource.height}（{model.templateSource.origin==='capture'?`撮像${model.templateSource.captureConditionName?`: ${model.templateSource.captureConditionName}`:''}`:'ファイル'}）／ 範囲 x={model.templateSource.rect.x} y={model.templateSource.rect.y} {model.templateSource.rect.width}×{model.templateSource.rect.height}px</Text>}
           {isTemplateKind(model.kind)&&model.file?<Image source={{uri:model.file}} style={{width:'100%',height:96,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
