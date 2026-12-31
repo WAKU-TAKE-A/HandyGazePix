@@ -290,6 +290,30 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     outputs: [out('count', 'マスク数', 'integer'), out('area', '面積', 'integer', 'px'), out('areas', '面積一覧', 'array'), out('RetRoi', 'マスク一覧（RetRoi[i]）', 'array'), out('rois', 'マスク一覧（RetRoiと同じ）', 'array')],
   },
   {
+    kind: 'track', label: '追跡（エンティティ管理）', implemented: 'js',
+    note: 'roiBlockName（必須）で指定した任意のRetRoi出力ブロックのregionをフレーム間で追跡し、ID付きエンティティ管理（見失い猶予maxMissed）とライン通過判定を行う。outputMode="crossed"にするとラインを通過した瞬間のエンティティだけをRetRoiへ出力し、後続のimage-save等へ直結できる。',
+    params: [
+      num('iouThreshold', 'IoUしきい値', { min: 0, max: 1, default: 0.2 }),
+      num('maxDistanceRatio', '最大移動距離比（対角比）', { min: 0, max: 2, default: 0.35 }),
+      int('maxMissed', '見失い猶予フレーム数', { min: 0, max: 100, default: 3 }),
+      int('minHits', '確定ヒット数', { min: 1, max: 100, default: 1 }),
+      en('crossLine', '通過ライン判定', ['none', 'vertical-right-to-left', 'vertical-left-to-right', 'horizontal-top-to-bottom', 'horizontal-bottom-to-top'], { default: 'none' }),
+      num('linePosition', 'ライン位置（0〜1）', { min: 0, max: 1, default: 0.5 }),
+      en('outputMode', 'RetRoi出力対象', ['active', 'crossed'], { default: 'active' }),
+    ],
+    outputs: [
+      out('count', '追跡中エンティティ数', 'integer'),
+      out('crossedCount', '今フレーム通過数', 'integer'),
+      out('totalCrossed', '累計通過数', 'integer'),
+      out('enteredCount', '新規出現数', 'integer'),
+      out('exitedCount', '消失数', 'integer'),
+      out('tracks', '追跡エンティティ一覧', 'array'),
+      out('crossedTracks', '今フレーム通過一覧', 'array'),
+      out('RetRoi', 'region一覧（RetRoi[i]）', 'array'),
+      out('rois', 'region一覧（RetRoiと同じ）', 'array'),
+    ],
+  },
+  {
     kind: 'image-save', label: '画像保存', implemented: 'js',
     note: 'captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentationのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。',
     params: [

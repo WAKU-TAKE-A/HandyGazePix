@@ -383,6 +383,9 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           new Set([...exprFirst, ...(unit.roiRefs ?? []), 'RetRoi']),
           new Set([...outputKeys, '判定', 'judgementReasons']));
       }
+      if (unit.kind === 'track' && !unit.roiBlockName) {
+        c.error(p, '追跡ブロックには入力ROI出力ブロック（roiBlockName）が必要です');
+      }
       if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'image-save') {
         if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
         else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');
@@ -491,7 +494,7 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       // frame); position-correction searches inside it (unset = full frame).
       // Capture and non-image blocks have no region to act on, so an ROI
       // there would silently do nothing and is an error.
-      const roiKinds = ['inspection', 'preprocess', 'position-correction', 'mask-op', 'image-save'];
+      const roiKinds = ['inspection', 'preprocess', 'position-correction', 'mask-op', 'track', 'image-save'];
       if ((unit.roiRefs?.length || unit.roiBlockName || unit.maskBlockNames?.length) && !roiKinds.includes(unit.kind)) {
         c.error(p, `ROI設定（roiRefs / roiBlockName / maskBlockNames）は検査・前処理・位置補正・マスク演算ブロックでのみ使えます（kind: ${unit.kind}）`);
       }

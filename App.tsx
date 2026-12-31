@@ -64,6 +64,7 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'NCCマッチング',make:()=>({id:uid('unit'),name:'NCCマッチング',kind:'inspection',inspectionType:'matching-ncc',params:{},judgement:[{output:'score',min:0.8}]})},
   {label:'位置補正',make:()=>({id:uid('unit'),name:'位置補正',kind:'position-correction',params:{method:'orb'}})},
   {label:'マスク演算',make:()=>({id:uid('unit'),name:'マスク演算',kind:'mask-op',params:{operation:'union',connectivity:'8'}})},
+  {label:'追跡（エンティティ管理）',make:()=>({id:uid('unit'),name:'追跡',kind:'track',params:{iouThreshold:0.2,maxDistanceRatio:0.35,maxMissed:3,minHits:1,crossLine:'none',linePosition:0.5,outputMode:'active'}})},
   {label:'画像保存',make:()=>({id:uid('unit'),name:'画像保存',kind:'image-save',params:{target:'all',padding:0,maskOutside:'none',format:'jpg',quality:90,prefix:'',subdir:'',maxCount:10}})},
   {label:'AND/OR判定',make:()=>({id:uid('unit'),name:'AND判定',kind:'logic',targetBlockNames:[],params:{operation:'and'}})},
   {label:'最小矩形・円（内接/外接）',make:()=>({id:uid('unit'),name:'最小矩形円',kind:'inspection',inspectionType:'geometry',params:{shape:'bounding-rect',target:'largest',thresholdMode:'auto',foreground:'dark',edgeMode:'none',minArea:10},judgement:[{output:'count',min:1}]})},
@@ -93,7 +94,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.35';
+const JS_BUILD='2026-12-23.36';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){

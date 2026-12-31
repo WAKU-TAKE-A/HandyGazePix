@@ -74,7 +74,7 @@ export interface ModelDef { id:string; name:string; kind:ModelKind; file:string;
  * resolved system ROIs they apply inside (undefined = full frame).
  * Never written to setting JSON; blocks carry roiRefs names instead. */
 export interface PreprocessGroup { steps:PreprocessStep[]; rois?:Roi[]; }
-export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'inspection'|'image-save'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
+export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'track'|'inspection'|'image-save'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
 export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }
 /** Job block. ROI/preprocess editing lives only in the system tabs: blocks
  * reference system definitions by name (roiRefs / preprocessRefName).

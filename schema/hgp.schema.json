@@ -338,6 +338,131 @@
       ]
     },
     {
+      "kind": "track",
+      "label": "追跡（エンティティ管理）",
+      "implemented": "js",
+      "note": "roiBlockName（必須）で指定した任意のRetRoi出力ブロックのregionをフレーム間で追跡し、ID付きエンティティ管理（見失い猶予maxMissed）とライン通過判定を行う。outputMode=\"crossed\"にするとラインを通過した瞬間のエンティティだけをRetRoiへ出力し、後続のimage-save等へ直結できる。",
+      "params": [
+        {
+          "key": "iouThreshold",
+          "label": "IoUしきい値",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.2
+        },
+        {
+          "key": "maxDistanceRatio",
+          "label": "最大移動距離比（対角比）",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 2,
+          "default": 0.35
+        },
+        {
+          "key": "maxMissed",
+          "label": "見失い猶予フレーム数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 0,
+          "max": 100,
+          "default": 3
+        },
+        {
+          "key": "minHits",
+          "label": "確定ヒット数",
+          "type": "integer",
+          "effect": "processing",
+          "min": 1,
+          "max": 100,
+          "default": 1
+        },
+        {
+          "key": "crossLine",
+          "label": "通過ライン判定",
+          "type": "enum",
+          "options": [
+            "none",
+            "vertical-right-to-left",
+            "vertical-left-to-right",
+            "horizontal-top-to-bottom",
+            "horizontal-bottom-to-top"
+          ],
+          "effect": "processing",
+          "default": "none"
+        },
+        {
+          "key": "linePosition",
+          "label": "ライン位置（0〜1）",
+          "type": "number",
+          "effect": "processing",
+          "min": 0,
+          "max": 1,
+          "default": 0.5
+        },
+        {
+          "key": "outputMode",
+          "label": "RetRoi出力対象",
+          "type": "enum",
+          "options": [
+            "active",
+            "crossed"
+          ],
+          "effect": "processing",
+          "default": "active"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "count",
+          "label": "追跡中エンティティ数",
+          "type": "integer"
+        },
+        {
+          "key": "crossedCount",
+          "label": "今フレーム通過数",
+          "type": "integer"
+        },
+        {
+          "key": "totalCrossed",
+          "label": "累計通過数",
+          "type": "integer"
+        },
+        {
+          "key": "enteredCount",
+          "label": "新規出現数",
+          "type": "integer"
+        },
+        {
+          "key": "exitedCount",
+          "label": "消失数",
+          "type": "integer"
+        },
+        {
+          "key": "tracks",
+          "label": "追跡エンティティ一覧",
+          "type": "array"
+        },
+        {
+          "key": "crossedTracks",
+          "label": "今フレーム通過一覧",
+          "type": "array"
+        },
+        {
+          "key": "RetRoi",
+          "label": "region一覧（RetRoi[i]）",
+          "type": "array"
+        },
+        {
+          "key": "rois",
+          "label": "region一覧（RetRoiと同じ）",
+          "type": "array"
+        }
+      ]
+    },
+    {
       "kind": "image-save",
       "label": "画像保存",
       "implemented": "js",
@@ -3570,6 +3695,7 @@
             "logic",
             "inspection",
             "mask-op",
+            "track",
             "image-save",
             "switch",
             "repeat",

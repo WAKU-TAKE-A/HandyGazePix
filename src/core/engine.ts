@@ -15,6 +15,7 @@ import { findUnitType } from './unitCatalog';
 import { effectiveWaitButtons, resolveWaitOutcome, type WaitHookResult } from './waitPrompt';
 import { isDetectionRoiInspectionType, isRoiProducerUnit, regionsFromDetectionResult } from './detectionRegions';
 import { computeCropRects, type CropRectItem, type ImageSaveFormat, type ImageSaveMaskOutside, type ImageSaveTarget } from './imageSave';
+import { EntityTracker, type CrossLineMode, type TrackOutputMode } from './tracker';
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<WaitHookResult>;
@@ -42,7 +43,7 @@ export interface EngineHooks{
  onRunEnd?:()=>void;
 }
 export class RunContext{
- variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); runId=''; cancelled=false; depth=0; callStack:string[]=[]; callStackNames:string[]=[]; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
+ variables=new Map<string,Value>(); outputs=new Map<string,Record<string,Value>>(); frames:FrameRef[]=[]; currentFrame?:FrameRef; frameByBlock=new Map<string,FrameRef>();preprocessByBlock=new Map<string,PreprocessGroup[]>();correctionByBlock=new Map<string,SimilarityTransform|null>(); regionsByBlock=new Map<string,RunLengthRegion[]>(); trackersByBlock=new Map<string,EntityTracker>(); runId=''; cancelled=false; depth=0; callStack:string[]=[]; callStackNames:string[]=[]; chainUnitNames:string[][]=[]; forceSaveLog=false; stepCounter=0; lastRoisByBlock=new Map<string,Roi[]>();
  constructor(public system:SystemDef,public job:Job,public simulation=false,initialVariables?:Record<string,Value>){for(const v of [...system.variables,...job.variables])this.variables.set(`${v.scope}.${v.name}`,v.initial.length===1?v.initial[0]:[...v.initial]);for(const [k,v] of Object.entries(initialVariables??{}))if(this.variables.has(k))this.variables.set(k,v)}
  resolve=(name:string):Value=>{if(this.variables.has(name))return this.variables.get(name)!;
   // Longest unit-name prefix wins: multi-ROI outputs are stored under
@@ -117,6 +118,7 @@ export class ExecutionEngine{
    else if(unit.kind==='position-correction'){outputs=await this.positionCorrection(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(outputs.positionCorrectionError&&unit.params?.allowFailure!==true)judgement='NG';if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='logic'){const targets=unit.targetBlockNames??[];if(!targets.length)throw new Error('AND/OR判定の対象ブロックが未設定です');let ok=0,ng=0;for(const name of targets){const out=ctx.outputs.get(name);if(!out)throw new Error(`対象ブロック「${name}」の判定がありません（先に実行してください）`);if(out.判定==='OK')ok++;else ng++}const op=String(unit.params?.operation??'and');let result=op==='or'?ok>0:op==='nand'?ng>0:op==='nor'?ok===0:op==='majority'?ok>ng:ng===0;if(unit.params?.invert===true)result=!result;outputs={okCount:ok,ngCount:ng,total:targets.length};judgement=result?'OK':'NG'}
    else if(unit.kind==='mask-op'){outputs=await this.runMaskOp(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
+   else if(unit.kind==='track'){outputs=await this.runTrack(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='image-save'){outputs=await this.runImageSave(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='inspection'){outputs=await this.inspect(unit,ctx);const j=this.judge(unit,outputs,ctx);judgement=j.judgement;if(j.reasons.length)outputs.judgementReasons=j.reasons as unknown as Value}
    else if(unit.kind==='arithmetic'){const lines=String(unit.params?.expression??'').split('\n').filter(Boolean);for(const line of lines){const m=line.match(/^\s*([\w\u3040-\u30ff\u3400-\u9fff.]+)\s*=\s*(.+)$/);if(!m)throw new Error(`代入式が不正です: ${line}`);const v=ctx.eval(m[2]);ctx.variables.set(m[1],v);outputs[m[1]]=v}}
@@ -403,6 +405,48 @@ export class ExecutionEngine{
   const preprocessGroups=ctx.preprocessByBlock.get(unit.captureBlockName)??[];
   const files=await this.hooks.saveCroppedImages({runId:ctx.runId,jobName:ctx.job.name,blockName:unit.name,frame,crops,preprocessGroups,maskOutside,format,quality,prefix,subdir});
   return{count:files.length,saved:files.length>0,file:files[0]??'',files,width:crops[0].width,height:crops[0].height};
+ }
+ private async runTrack(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
+  if(!unit.roiBlockName)throw new Error('追跡ブロックには入力ROI出力ブロック（roiBlockName）が必要です');
+  const inputRegions=ctx.regionsByBlock.get(unit.roiBlockName)??[];
+  const frameRef=unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
+  const frameW=frameRef?.width||inputRegions[0]?.width||0;
+  const frameH=frameRef?.height||inputRegions[0]?.height||0;
+  let tracker=ctx.trackersByBlock.get(unit.name);
+  if(!tracker){tracker=new EntityTracker();ctx.trackersByBlock.set(unit.name,tracker)}
+  const p=unit.params??{};
+  const res=tracker.update(inputRegions,frameW,frameH,{
+    iouThreshold:Number(p.iouThreshold??0.2),
+    maxDistanceRatio:Number(p.maxDistanceRatio??0.35),
+    maxMissed:Number(p.maxMissed??3),
+    minHits:Number(p.minHits??1),
+    crossLine:String(p.crossLine??'none') as CrossLineMode,
+    linePosition:Number(p.linePosition??0.5),
+    outputMode:(p.outputMode==='crossed'?'crossed':'active') as TrackOutputMode,
+  });
+  ctx.regionsByBlock.set(unit.name,res.outputRegions);
+  let files:string[]=res.outputRegions.map(()=>'');
+  if(!ctx.simulation&&this.hooks.saveRegions&&res.outputRegions.length){
+    files=await this.hooks.saveRegions({runId:ctx.runId,jobName:ctx.job.name,blockName:unit.name,regions:res.outputRegions});
+  }else if(!ctx.simulation&&this.hooks.saveRegion){
+    const saveOne=this.hooks.saveRegion;let next=0;
+    const workers=Array.from({length:Math.min(8,res.outputRegions.length)},async()=>{
+      while(next<res.outputRegions.length){const i=next++;files[i]=await saveOne({runId:ctx.runId,jobName:ctx.job.name,blockName:unit.name,index:i,region:res.outputRegions[i]})}
+    });
+    await Promise.all(workers);
+  }
+  const descriptors=res.outputRegions.map((region,i)=>regionDescriptor(region,i,files[i]??''));
+  return{
+    count:res.tracks.length,
+    crossedCount:res.crossedTracks.length,
+    totalCrossed:res.totalCrossed,
+    enteredCount:res.enteredIds.length,
+    exitedCount:res.exitedIds.length,
+    tracks:res.tracks as unknown as Value,
+    crossedTracks:res.crossedTracks as unknown as Value,
+    RetRoi:descriptors as unknown as Value,
+    rois:descriptors as unknown as Value,
+  };
  }
  private async positionCorrection(unit:FlowUnit,ctx:RunContext):Promise<Record<string,Value>>{
   // The frame is registered as-is in every path below (success,

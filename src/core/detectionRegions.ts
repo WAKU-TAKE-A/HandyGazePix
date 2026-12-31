@@ -29,7 +29,7 @@ export const DETECTION_ROI_INSPECTION_TYPES = [
 ] as const;
 
 export function isRoiProducerUnit(unit: { kind: string; inspectionType?: string }): boolean {
-  if (unit.kind === 'mask-op') return true;
+  if (unit.kind === 'mask-op' || unit.kind === 'track') return true;
   if (unit.kind !== 'inspection') return false;
   return (ROI_PRODUCER_INSPECTION_TYPES as readonly string[]).includes(String(unit.inspectionType ?? ''));
 }

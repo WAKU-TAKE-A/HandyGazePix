@@ -116,6 +116,12 @@ const ENUM_OPTION_LABELS: Record<string, string> = {
   fixed: '固定',
   photo: '静止画（高解像度）',
   snapshot: 'プレビュー（高速・低解像度）',
+  'vertical-right-to-left': '縦線（右→左）',
+  'vertical-left-to-right': '縦線（左→右）',
+  'horizontal-top-to-bottom': '横線（上→下）',
+  'horizontal-bottom-to-top': '横線（下→上）',
+  active: '追跡中のすべて',
+  crossed: 'ライン通過のみ',
   // capture settings enum values (flash / photoQualityBalance / Axis modes)
   off: 'オフ',
   on: 'オン',

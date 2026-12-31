@@ -143,6 +143,26 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
     rois.forEach((roi, i) => roiFrame(roi, `保存 #${i + 1}`));
     return { items, truncated };
   }
+  if (unit.kind === 'track') {
+    const crossLine = String(unit.params?.crossLine ?? 'none');
+    const linePos = num(unit.params?.linePosition) ?? 0.5;
+    if (crossLine.startsWith('vertical') && input.frameWidth && input.frameHeight) {
+      const lx = input.frameWidth * linePos;
+      push({ kind: 'line', x1: lx, y1: 0, x2: lx, y2: input.frameHeight, color: '#ff9800' });
+    } else if (crossLine.startsWith('horizontal') && input.frameWidth && input.frameHeight) {
+      const ly = input.frameHeight * linePos;
+      push({ kind: 'line', x1: 0, y1: ly, x2: input.frameWidth, y2: ly, color: '#ff9800' });
+    }
+    const tracks = Array.isArray(outputs.tracks) ? (outputs.tracks as any[]) : [];
+    for (const t of tracks) {
+      if (!t || typeof t !== 'object') continue;
+      const w = num(t.width), h = num(t.height);
+      if (!w || !h) continue;
+      const lbl = t.crossedFrame ? `#${t.id} 通過` : `#${t.id}`;
+      push({ kind: 'rect', x: num(t.x) ?? 0, y: num(t.y) ?? 0, width: w, height: h, label: lbl, color: t.crossedFrame ? '#ff5722' : main });
+    }
+    return { items, truncated };
+  }
   if (unit.kind === 'mask-op' || (unit.kind === 'inspection' && (type === 'blob' || type === 'area'))) {
     for (const roi of rois) roiFrame(roi);
     const regions = input.regions ?? [];

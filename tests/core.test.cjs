@@ -3593,14 +3593,12 @@ test('sample person-pass-crop-save.json validates cleanly and saves on right-to-
   assert.equal(vj.warnings.length, 0, JSON.stringify(vj.warnings));
   assert.equal(vj.needsReassign.length, 0, JSON.stringify(vj.needsReassign));
 
-  // Run the sample job as-is (count: 200); `until: "job.savedCount >= 1"` must
-  // exit the loop immediately after Frame 2 triggers the save.
+  // Run the sample job as-is (4-block loop using `track` with maxMissed=3):
+  // Frame 1: x=700 (right of center 500) -> ID #1 entered
+  // Frame 2: count=0 (missed detection)   -> ID #1 kept alive by maxMissed=3
+  // Frame 3: x=400 (left of center 500)   -> ID #1 crosses right->left, saves once, exits loop!
   const job = JSON.parse(JSON.stringify(jobPkg.payload));
-
-  // Frame 1: x=700 (right of center 500) -> track
-  // Frame 2: x=400 (left of center 500)  -> crossing! saves once and exits loop
-  // Frame 3: x=200 (must never be captured)
-  const frames = [700, 400, 200];
+  const frames = [700, null, 400];
   let idx = 0;
   const saves = [];
   const eng = new ExecutionEngine(sysPkg.payload, [job], {
@@ -3611,6 +3609,7 @@ test('sample person-pass-crop-save.json validates cleanly and saves on right-to-
     inspectNative: async (unit) => {
       if (unit.inspectionType === 'pose-mlkit') {
         const cx = frames[Math.min(idx++, frames.length - 1)];
+        if (cx === null) return { count: 0, landmarks: [] };
         return {
           count: 2,
           landmarks: [
@@ -3630,10 +3629,65 @@ test('sample person-pass-crop-save.json validates cleanly and saves on right-to-
   assert.equal(res.judgement, 'OK', JSON.stringify(res.judgementReasons));
   assert.equal(saves.length, 1);
   assert.equal(saves[0].blockName, '画像保存001');
-  assert.equal(saves[0].frameId, 'f1');
-  assert.equal(res.variables['job.savedCount'], 1);
+  assert.equal(saves[0].frameId, 'f2');
   const repeatUnit = res.units.find((u) => u.unitName === '監視ループ001');
-  assert.equal(repeatUnit.outputs.iterations, 2);
+  assert.equal(repeatUnit.outputs.iterations, 3);
+});
+
+test('EntityTracker: multi-object IDs, maxMissed tolerance, exit, and directional crossing', () => {
+  const { EntityTracker } = require('../.test-build/tracker.js');
+  const { rectToRunLengthRegion } = require('../.test-build/detectionRegions.js');
+  const tracker = new EntityTracker();
+  const opts = {
+    iouThreshold: 0.2,
+    maxDistanceRatio: 0.35,
+    maxMissed: 2,
+    minHits: 1,
+    crossLine: 'vertical-right-to-left',
+    linePosition: 0.5,
+    outputMode: 'crossed',
+  };
+
+  // Frame 1: two objects — A at right (x=600), B at left (x=300)
+  const r1 = tracker.update([
+    rectToRunLengthRegion(560, 100, 80, 100, 1000, 500),
+    rectToRunLengthRegion(260, 100, 80, 100, 1000, 500),
+  ], 1000, 500, opts);
+  assert.equal(r1.enteredIds.length, 2);
+  assert.equal(r1.crossedTracks.length, 0);
+  const idA = r1.tracks.find((t) => t.centroidX > 500).id;
+  const idB = r1.tracks.find((t) => t.centroidX < 500).id;
+
+  // Frame 2: A missed (missed=1), B moves left->right across 500 (must NOT trigger right-to-left)
+  const r2 = tracker.update([
+    rectToRunLengthRegion(560, 100, 80, 100, 1000, 500),
+  ], 1000, 500, opts);
+  assert.equal(r2.crossedTracks.length, 0);
+  assert.equal(r2.exitedIds.length, 0);
+
+  // Use a fresh tracker to test missed tolerance + crossing + exit cleanly.
+  const t2 = new EntityTracker();
+  const f1 = t2.update([rectToRunLengthRegion(560, 100, 80, 100, 1000, 500)], 1000, 500, opts);
+  const pid = f1.enteredIds[0];
+  t2.update([], 1000, 500, opts); // missed=1
+  t2.update([], 1000, 500, opts); // missed=2 (still alive)
+  const f4 = t2.update([rectToRunLengthRegion(360, 100, 80, 100, 1000, 500)], 1000, 500, opts);
+  assert.equal(f4.crossedTracks.length, 1);
+  assert.equal(f4.crossedTracks[0].id, pid);
+  assert.equal(f4.outputRegions.length, 1);
+  assert.equal(f4.totalCrossed, 1);
+
+  // Stay left -> must NOT double-trigger.
+  const f5 = t2.update([rectToRunLengthRegion(200, 100, 80, 100, 1000, 500)], 1000, 500, opts);
+  assert.equal(f5.crossedTracks.length, 0);
+  assert.equal(f5.totalCrossed, 1);
+
+  // Exceed maxMissed (2) -> exited.
+  t2.update([], 1000, 500, opts); // missed=1
+  t2.update([], 1000, 500, opts); // missed=2
+  const f8 = t2.update([], 1000, 500, opts); // missed=3 -> exit
+  assert.deepEqual(f8.exitedIds, [pid]);
+  assert.ok(idA !== idB);
 });
 
 test('engine.cancel() aborts a repeat loop immediately after current iteration', async () => {
