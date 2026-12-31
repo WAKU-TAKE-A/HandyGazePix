@@ -11,6 +11,7 @@ import { PreprocessStepsEditor } from './PreprocessStepsEditor';
 import { SelectionPicker, type SelectionItem } from './SelectionPicker';
 import { ExpressionInput, type ExpressionBlockSource } from './ExpressionInput';
 import { repeatUntilBlocks } from '../core/unitTree';
+import { isRoiProducerUnit } from '../core/detectionRegions';
 
 // Settings editor generated from the unit catalog (src/core/unitCatalog.ts).
 // JSON is the source of truth: this form edits the same FlowUnit object, and
@@ -474,7 +475,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           ) : null}
           <SelectionPicker
             visible={pickerKind !== null}
-            title={pickerKind === 'job' ? '実行ジョブを選択' : pickerKind === 'model' ? 'モデルを選択' : pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? 'ROI出力ブロックを選択' : pickerKind === 'maskInput1' ? '第1入力（マスクブロック / ROI）を選択' : pickerKind === 'maskInput2' ? '第2入力（マスクブロック / ROI）を選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
+            title={pickerKind === 'job' ? '実行ジョブを選択' : pickerKind === 'model' ? 'モデルを選択' : pickerKind === 'roi' ? 'システムROIを選択' : pickerKind === 'preprocessRef' ? 'システム前処理を選択' : pickerKind === 'logic' ? '対象ブロックを選択' : pickerKind === 'master' ? 'マスター画像を選択' : pickerKind === 'roiBlock' ? '先行ブロックのROI出力を選択' : pickerKind === 'maskInput1' ? '第1入力（マスクブロック / ROI）を選択' : pickerKind === 'maskInput2' ? '第2入力（マスクブロック / ROI）を選択' : pickerKind === 'captureCondition' ? '撮像条件を選択' : '撮像ブロックを選択'}
             items={pickerKind === 'job' ? [
               ...(unit.kind === 'repeat' ? [{ label: '未選択（本体ブロックを実行）', value: '' }] : []),
               ...jobNames.map((name) => ({ label: name, value: name })),
@@ -592,9 +593,10 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
           </View>
           {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'track' || unit.kind === 'image-save') ? (
             <View style={styles.field}>
-              <Text style={styles.label}>{unit.kind === 'track' ? '追跡対象のROI出力ブロック（必須）' : 'ROI出力ブロック（処理で追加されるROIを使う場合）'}</Text>
-              {unit.roiBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiBlockName: undefined })}><Text>ROI出力: {unit.roiBlockName} ×</Text></Pressable></View> : unit.kind === 'track' ? <Text style={styles.error}>未設定です</Text> : null}
-              <Button title="ROI出力ブロックを選択" onPress={() => setPickerKind('roiBlock')} />
+              <Text style={styles.label}>{unit.kind === 'track' ? '追跡対象（先行ブロックのROI出力、必須）' : 'ROI入力（先行ブロックのROI出力を使う場合）'}</Text>
+              {isRoiProducerUnit(unit) ? <Text style={styles.meta}>このブロックはROI（RetRoi）を出力します。使う側の後続ブロックで「ROI入力」からこのブロックを選択してください。ここでの選択は、このブロックへの入力ROIです。</Text> : null}
+              {unit.roiBlockName ? <View style={{flexDirection:'row',flexWrap:'wrap',gap:6}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiBlockName: undefined })}><Text>ROI入力: {unit.roiBlockName} ×</Text></Pressable></View> : unit.kind === 'track' ? <Text style={styles.error}>未設定です</Text> : null}
+              <Button title="先行ブロックのROI出力を選択" onPress={() => setPickerKind('roiBlock')} />
             </View>
           ) : null}
           <Text style={styles.meta}>判定式以外の設定はこのフォームで完結します。JSONモードはエージェント向けの確認・一括編集用です。</Text>
