@@ -144,6 +144,7 @@ export function buildOverlay(input: OverlayInput): { items: OverlayItem[]; trunc
     return { items, truncated };
   }
   if (unit.kind === 'track') {
+    for (const roi of rois) roiFrame(roi, roi.name);
     const crossLine = String(unit.params?.crossLine ?? 'none');
     const linePos = num(unit.params?.linePosition) ?? 0.5;
     if (crossLine.startsWith('vertical') && input.frameWidth && input.frameHeight) {

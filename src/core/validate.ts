@@ -386,6 +386,12 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
       if (unit.kind === 'track' && !unit.roiBlockName) {
         c.error(p, '追跡ブロックには入力ROI出力ブロック（roiBlockName）が必要です');
       }
+      if (unit.kind === 'track') {
+        const cl = String(unit.params?.crossLine ?? 'none');
+        if ((cl === 'roi-enter' || cl.startsWith('roi-line')) && !(unit.roiRefs?.length)) {
+          c.error(p, `追跡ブロックの判定「${cl}」にはシステムROI（roiRefs）が必要です`);
+        }
+      }
       if (unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'image-save') {
         if (!unit.captureBlockName) c.error(p, '撮像ブロック（captureBlockName）が必要です');
         else if (unit.captureBlockName === unit.name || !unitNames.has(unit.captureBlockName)) c.error(p, `撮像ブロック「${unit.captureBlockName}」がジョブ内にありません`, 'broken-reference');

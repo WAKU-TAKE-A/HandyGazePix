@@ -424,18 +424,21 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               ) : null}
             </>
           ) : null}
-          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'image-save') ? (
+          {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'track' || unit.kind === 'image-save') ? (
             <View style={styles.field}>
               <Text style={styles.label}>{unit.kind === 'inspection'
                 ? 'システムROI（選択すると参照します。必須、複数可）'
                 : unit.kind === 'preprocess'
                   ? 'システムROI（選択すると参照します。ROI内だけに前処理を適用、未設定は全画面）'
-                  : unit.kind === 'image-save'
-                    ? 'システムROI（任意・複数可。未設定は全画面）'
-                    : 'システムROI（選択すると参照します。探索範囲、未設定は全画面）'}</Text>
+                  : unit.kind === 'track'
+                    ? '判定用システムROI（ROI進入・ROI線通過で使用。任意）'
+                    : unit.kind === 'image-save'
+                      ? 'システムROI（任意・複数可。未設定は全画面）'
+                      : 'システムROI（選択すると参照します。探索範囲、未設定は全画面）'}</Text>
               <View style={{flexDirection:'row',flexWrap:'wrap',gap:6,alignItems:'center'}}>{(unit.roiRefs ?? []).map((name) => <View key={name} style={{flexDirection:'row',alignItems:'center',gap:4}}><Pressable style={[styles.chip,styles.chipActive]} onPress={() => onChange({ ...unit, roiRefs: (unit.roiRefs ?? []).filter((x) => x !== name) })}><Text>{name} ×</Text></Pressable>{onEditRoi ? <Button title="ROIを編集" onPress={() => onEditRoi(name)} /> : null}</View>)}</View>
               {unit.kind === 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.error}>ROIが未設定です。ROIタブで定義して選択してください</Text> : null}
-              {unit.kind !== 'inspection' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.meta}>未設定です（全画面が対象）</Text> : null}
+              {unit.kind === 'track' && (String(params.crossLine ?? '') === 'roi-enter' || String(params.crossLine ?? '').startsWith('roi-line')) && !(unit.roiRefs?.length) ? <Text style={styles.error}>この判定モードにはシステムROI（roiRefs）が必要です</Text> : null}
+              {unit.kind !== 'inspection' && unit.kind !== 'track' && !(unit.roiRefs?.length) && !unit.roiBlockName ? <Text style={styles.meta}>未設定です（全画面が対象）</Text> : null}
               <Button title="システムROIを選択" onPress={() => setPickerKind('roi')} />
             </View>
           ) : null}

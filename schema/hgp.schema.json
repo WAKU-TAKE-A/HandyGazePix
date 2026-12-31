@@ -341,7 +341,7 @@
       "kind": "track",
       "label": "追跡（エンティティ管理）",
       "implemented": "js",
-      "note": "roiBlockName（必須）で指定した任意のRetRoi出力ブロックのregionをフレーム間で追跡し、ID付きエンティティ管理（見失い猶予maxMissed）とライン通過判定を行う。outputMode=\"crossed\"にするとラインを通過した瞬間のエンティティだけをRetRoiへ出力し、後続のimage-save等へ直結できる。",
+      "note": "roiBlockName（必須）で指定した任意のRetRoi出力ブロックのregionをフレーム間で追跡し、ID付きエンティティ管理（見失い猶予maxMissed）とライン通過・ROI進入判定を行う。roi-enter / roi-line* では roiRefs でシステムROI（矩形・フリーハンド・直線・フリーライン）を指定する。outputMode=\"crossed\"にすると条件成立した瞬間のエンティティだけをRetRoiへ出力し、後続のimage-save等へ直結できる。",
       "params": [
         {
           "key": "iouThreshold",
@@ -381,14 +381,18 @@
         },
         {
           "key": "crossLine",
-          "label": "通過ライン判定",
+          "label": "通過ライン / ROI判定",
           "type": "enum",
           "options": [
             "none",
             "vertical-right-to-left",
             "vertical-left-to-right",
             "horizontal-top-to-bottom",
-            "horizontal-bottom-to-top"
+            "horizontal-bottom-to-top",
+            "roi-enter",
+            "roi-line",
+            "roi-line-left-to-right",
+            "roi-line-right-to-left"
           ],
           "effect": "processing",
           "default": "none"

@@ -412,6 +412,10 @@ export class ExecutionEngine{
   const frameRef=unit.captureBlockName?ctx.frameByBlock.get(unit.captureBlockName):ctx.currentFrame;
   const frameW=frameRef?.width||inputRegions[0]?.width||0;
   const frameH=frameRef?.height||inputRegions[0]?.height||0;
+  const triggerRois=unit.roiRefs?.length
+    ? await this.resolveBlockRois({...unit,roiBlockName:undefined},ctx,frameRef??{id:'track-frame',sourceId:'track',width:frameW,height:frameH,timestamp:'',orientation:0,mirrored:false})
+    : [];
+  ctx.lastRoisByBlock.set(unit.name,triggerRois);
   let tracker=ctx.trackersByBlock.get(unit.name);
   if(!tracker){tracker=new EntityTracker();ctx.trackersByBlock.set(unit.name,tracker)}
   const p=unit.params??{};
@@ -423,6 +427,7 @@ export class ExecutionEngine{
     crossLine:String(p.crossLine??'none') as CrossLineMode,
     linePosition:Number(p.linePosition??0.5),
     outputMode:(p.outputMode==='crossed'?'crossed':'active') as TrackOutputMode,
+    triggerRois,
   });
   ctx.regionsByBlock.set(unit.name,res.outputRegions);
   let files:string[]=res.outputRegions.map(()=>'');

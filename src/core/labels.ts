@@ -120,6 +120,10 @@ const ENUM_OPTION_LABELS: Record<string, string> = {
   'vertical-left-to-right': '縦線（左→右）',
   'horizontal-top-to-bottom': '横線（上→下）',
   'horizontal-bottom-to-top': '横線（下→上）',
+  'roi-enter': 'ROI進入（システムROI内）',
+  'roi-line': 'ROI線通過（直線/フリーライン・両方向）',
+  'roi-line-left-to-right': 'ROI線通過（線の向き左→右）',
+  'roi-line-right-to-left': 'ROI線通過（線の向き右→左）',
   active: '追跡中のすべて',
   crossed: 'ライン通過のみ',
   // capture settings enum values (flash / photoQualityBalance / Axis modes)

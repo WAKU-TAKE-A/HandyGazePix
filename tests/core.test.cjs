@@ -3690,6 +3690,93 @@ test('EntityTracker: multi-object IDs, maxMissed tolerance, exit, and directiona
   assert.ok(idA !== idB);
 });
 
+test('EntityTracker: roi-enter and freehand roi-line crossing + validator + engine', async () => {
+  const { EntityTracker } = require('../.test-build/tracker.js');
+  const { rectToRunLengthRegion } = require('../.test-build/detectionRegions.js');
+
+  // 1) roi-enter with rect zone: triggers once on entry, no double-trigger while staying inside.
+  const zoneRoi = { id: 'z1', name: '進入エリア', shape: 'rect', x: 300, y: 100, width: 200, height: 200, maskMode: 'inside' };
+  const tEnter = new EntityTracker();
+  const eOpts = { iouThreshold: 0.2, maxDistanceRatio: 0.5, maxMissed: 2, minHits: 1, crossLine: 'roi-enter', linePosition: 0.5, outputMode: 'crossed', triggerRois: [zoneRoi] };
+  assert.equal(tEnter.update([rectToRunLengthRegion(100, 150, 60, 60, 1000, 500)], 1000, 500, eOpts).crossedTracks.length, 0);
+  assert.equal(tEnter.update([rectToRunLengthRegion(370, 150, 60, 60, 1000, 500)], 1000, 500, eOpts).crossedTracks.length, 1);
+  assert.equal(tEnter.update([rectToRunLengthRegion(380, 150, 60, 60, 1000, 500)], 1000, 500, eOpts).totalCrossed, 1);
+
+  // 2) roi-line with freehand polyline (downward vertical zigzag near x=500).
+  const polyLine = {
+    id: 'l1', name: '通過ライン', shape: 'polyline', x: 480, y: 0, width: 40, height: 500, maskMode: 'inside', lineWidth: 6,
+    points: [{ x: 500, y: 0 }, { x: 480, y: 250 }, { x: 520, y: 500 }],
+  };
+  const tLine = new EntityTracker();
+  const lOpts = { iouThreshold: 0.2, maxDistanceRatio: 0.5, maxMissed: 2, minHits: 1, crossLine: 'roi-line', linePosition: 0.5, outputMode: 'crossed', triggerRois: [polyLine] };
+  assert.equal(tLine.update([rectToRunLengthRegion(600, 100, 60, 60, 1000, 500)], 1000, 500, lOpts).crossedTracks.length, 0);
+  assert.equal(tLine.update([rectToRunLengthRegion(350, 100, 60, 60, 1000, 500)], 1000, 500, lOpts).crossedTracks.length, 1);
+
+  // Facing along downward vector P=(500,0)->Q=(500,500), +x is left (side < 0) and -x is right (side > 0),
+  // so x=600 -> x=350 crosses left-to-right relative to the line direction.
+  const vLine = {
+    id: 'v1', name: '縦フリー線', shape: 'line', x: 500, y: 0, width: 1, height: 500, maskMode: 'inside', lineWidth: 4,
+    points: [{ x: 500, y: 0 }, { x: 500, y: 500 }],
+  };
+  const tDir = new EntityTracker();
+  const dirOpts = { iouThreshold: 0.2, maxDistanceRatio: 0.5, maxMissed: 2, minHits: 1, crossLine: 'roi-line-left-to-right', linePosition: 0.5, outputMode: 'crossed', triggerRois: [vLine] };
+  tDir.update([rectToRunLengthRegion(600, 100, 60, 60, 1000, 500)], 1000, 500, dirOpts);
+  assert.equal(tDir.update([rectToRunLengthRegion(350, 100, 60, 60, 1000, 500)], 1000, 500, dirOpts).crossedTracks.length, 1);
+
+  const tDirRev = new EntityTracker();
+  const revOpts = { ...dirOpts, crossLine: 'roi-line-right-to-left' };
+  tDirRev.update([rectToRunLengthRegion(600, 100, 60, 60, 1000, 500)], 1000, 500, revOpts);
+  assert.equal(tDirRev.update([rectToRunLengthRegion(350, 100, 60, 60, 1000, 500)], 1000, 500, revOpts).crossedTracks.length, 0);
+
+  // 3) Validator requires roiRefs for roi-enter / roi-line*.
+  const system = defaultSystem();
+  system.rois = [
+    { id: 'roi-full', name: '全画面', shape: 'rect', x: 0, y: 0, width: 1000, height: 500, maskMode: 'inside', anchor: 'full' },
+    polyLine,
+  ];
+  const baseJob = {
+    id: 'j-track-roi', name: 'ROI線テスト', version: 1, imageSave: 'none', variables: [],
+    finalJudgementExpression: '追跡001.totalCrossed >= 1',
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: system.captureUnits[0].name },
+      { id: 'u2', name: '姿勢001', kind: 'inspection', inspectionType: 'pose-mlkit', captureBlockName: '撮像001', roiRefs: ['全画面'], params: {}, judgement: [] },
+      { id: 'u3', name: '追跡001', kind: 'track', captureBlockName: '撮像001', roiBlockName: '姿勢001', params: { crossLine: 'roi-line', outputMode: 'crossed' } },
+      { id: 'u4', name: '保存001', kind: 'image-save', captureBlockName: '撮像001', roiBlockName: '追跡001', params: { target: 'first', format: 'jpg' } },
+    ],
+  };
+  assert.ok(validateJob(baseJob, { system, jobs: [baseJob] }).errors.some((e) => /roiRefs/.test(e.message)));
+
+  const okJob = JSON.parse(JSON.stringify(baseJob));
+  okJob.units[2].roiRefs = ['通過ライン'];
+  okJob.units = [
+    {
+      id: 'u-rep', name: 'ループ', kind: 'repeat',
+      params: { count: 2, maxCount: 2, timeoutSeconds: 10, until: '追跡001.totalCrossed >= 1' },
+      body: okJob.units,
+    },
+  ];
+  assert.equal(validateJob(okJob, { system, jobs: [okJob] }).errors.length, 0);
+
+  // 4) Engine end-to-end with polyline crossing.
+  const xs = [650, 350];
+  let i = 0;
+  let saveCount = 0;
+  const eng = new ExecutionEngine(system, [okJob], {
+    capture: async () => ({ id: `f${i}`, sourceId: 'src-back', uri: 'file:///f.jpg', width: 1000, height: 500, timestamp: '2026-12-31T00:00:00+09:00', orientation: 0, mirrored: false }),
+    inspectNative: async (unit) => {
+      if (unit.inspectionType === 'pose-mlkit') {
+        const cx = xs[Math.min(i++, xs.length - 1)];
+        return { count: 2, landmarks: [{ x: cx - 30, y: 120, likelihood: 0.9 }, { x: cx + 30, y: 200, likelihood: 0.9 }] };
+      }
+      return null;
+    },
+    saveCroppedImages: async () => { saveCount++; return ['file:///saved/line.jpg']; },
+  });
+  const res = await eng.run(okJob.id, false);
+  assert.equal(res.judgement, 'OK', JSON.stringify(res.judgementReasons));
+  assert.equal(saveCount, 1);
+});
+
 test('engine.cancel() aborts a repeat loop immediately after current iteration', async () => {
   const system = defaultSystem();
   const job = {

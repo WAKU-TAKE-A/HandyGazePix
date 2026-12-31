@@ -291,13 +291,13 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   },
   {
     kind: 'track', label: '追跡（エンティティ管理）', implemented: 'js',
-    note: 'roiBlockName（必須）で指定した任意のRetRoi出力ブロックのregionをフレーム間で追跡し、ID付きエンティティ管理（見失い猶予maxMissed）とライン通過判定を行う。outputMode="crossed"にするとラインを通過した瞬間のエンティティだけをRetRoiへ出力し、後続のimage-save等へ直結できる。',
+    note: 'roiBlockName（必須）で指定した任意のRetRoi出力ブロックのregionをフレーム間で追跡し、ID付きエンティティ管理（見失い猶予maxMissed）とライン通過・ROI進入判定を行う。roi-enter / roi-line* では roiRefs でシステムROI（矩形・フリーハンド・直線・フリーライン）を指定する。outputMode="crossed"にすると条件成立した瞬間のエンティティだけをRetRoiへ出力し、後続のimage-save等へ直結できる。',
     params: [
       num('iouThreshold', 'IoUしきい値', { min: 0, max: 1, default: 0.2 }),
       num('maxDistanceRatio', '最大移動距離比（対角比）', { min: 0, max: 2, default: 0.35 }),
       int('maxMissed', '見失い猶予フレーム数', { min: 0, max: 100, default: 3 }),
       int('minHits', '確定ヒット数', { min: 1, max: 100, default: 1 }),
-      en('crossLine', '通過ライン判定', ['none', 'vertical-right-to-left', 'vertical-left-to-right', 'horizontal-top-to-bottom', 'horizontal-bottom-to-top'], { default: 'none' }),
+      en('crossLine', '通過ライン / ROI判定', ['none', 'vertical-right-to-left', 'vertical-left-to-right', 'horizontal-top-to-bottom', 'horizontal-bottom-to-top', 'roi-enter', 'roi-line', 'roi-line-left-to-right', 'roi-line-right-to-left'], { default: 'none' }),
       num('linePosition', 'ライン位置（0〜1）', { min: 0, max: 1, default: 0.5 }),
       en('outputMode', 'RetRoi出力対象', ['active', 'crossed'], { default: 'active' }),
     ],
