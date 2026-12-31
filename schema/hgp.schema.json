@@ -470,7 +470,7 @@
       "kind": "image-save",
       "label": "画像保存",
       "implemented": "js",
-      "note": "captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentationのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。",
+      "note": "captureBlockName（必須）の画像を全画面またはROI範囲で切り抜いて保存する。roiRefs（システムROI）またはroiBlockName（エリア抽出・ブロブ・最小矩形/円・マスク演算・OCR・コード読取・pose-mlkit・face・object-mlkit・onnx-detection・onnx-segmentation・trackのRetRoi）を指定でき、未設定なら全画面を保存する。保存先はアプリ外部フォルダの saved_images/<subdir>/。",
       "params": [
         {
           "key": "target",
@@ -3789,7 +3789,7 @@
         },
         "roiBlockName": {
           "$ref": "#/$defs/name",
-          "description": "ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円のみ）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正ブロック）。全regionが対象で、個別選択は未対応。"
+          "description": "ROIを出力する先行ブロック名（エリア抽出・ブロブ・最小矩形/円・OCR・コード読取・検出/セグメンテーション・マスク演算・track）。そのRetRoi[i]（ランレングスregion）出力をこのブロックの入力ROIとして使う（検査・前処理・位置補正・マスク演算・track・画像保存ブロック）。全regionが対象で、個別選択は未対応。"
         },
         "roiRefs": {
           "type": "array",

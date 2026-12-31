@@ -3417,6 +3417,47 @@ test('unified RetRoi: detection blocks emit run-length regions and connect downs
   assert.equal(res.units.find((u) => u.unitName === '濃淡直接001').judgement, 'OK');
 });
 
+test('unified RetRoi: barcode rectangle connects downstream as roiBlockName', async () => {
+  const system = defaultSystem();
+  system.rois = [{ id: 'roi-full', name: '全画面', shape: 'rect', x: 0, y: 0, width: 100, height: 100, maskMode: 'inside', anchor: 'full' }];
+  const job = {
+    id: 'j-barcode-roi',
+    name: 'コードROI連携',
+    version: 1,
+    imageSave: 'none',
+    variables: [],
+    finalJudgementExpression: '濃淡検査001.判定 = OK',
+    units: [
+      { id: 'u1', name: '撮像001', kind: 'capture', captureUnitName: system.captureUnits[0].name },
+      { id: 'u2', name: 'コード読取001', kind: 'inspection', inspectionType: 'barcode', method: 'mlkit', captureBlockName: '撮像001', roiRefs: ['全画面'], params: {}, judgement: [{ output: 'count', min: 1 }] },
+      { id: 'u3', name: '濃淡検査001', kind: 'inspection', inspectionType: 'gray', captureBlockName: '撮像001', roiBlockName: 'コード読取001', params: {}, judgement: [{ output: 'mean', min: 0, max: 255 }] },
+    ],
+  };
+  const v = validateJob(job, { system, jobs: [job] });
+  assert.equal(v.errors.length, 0, JSON.stringify(v.errors));
+
+  const eng = new ExecutionEngine(system, [job], {
+    capture: async () => ({ id: 'f1', sourceId: 'src-back', width: 100, height: 100, timestamp: '2026-12-31T00:00:00+09:00', raster: demoRaster(100, 100) }),
+    inspectNative: async (unit) => {
+      if (unit.inspectionType === 'barcode') {
+        return {
+          count: 1,
+          values: ['ABC123'],
+          valuesText: 'ABC123',
+          codes: [{ value: 'ABC123', format: 'qr', x: 10, y: 15, width: 20, height: 25 }],
+        };
+      }
+      return null;
+    },
+  });
+  const res = await eng.run(job.id, false);
+  assert.equal(res.judgement, 'OK', JSON.stringify(res.judgementReasons));
+  const codeUnit = res.units.find((u) => u.unitName === 'コード読取001');
+  assert.equal(codeUnit.outputs.RetRoi.length, 1);
+  assert.equal(codeUnit.outputs.RetRoi[0].area, 20 * 25);
+  assert.equal(res.units.find((u) => u.unitName === '濃淡検査001').judgement, 'OK');
+});
+
 test('unified RetRoi: onnx-segmentation (rf-detr-seg & generic) emits run-length pixel masks and filters by plan', () => {
   const { decodeSegmentation, resolveOnnxParams } = require('../.test-build/onnx.js');
   const { planMaskInput, filterOnnxResult } = require('../.test-build/mlkitMask.js');
