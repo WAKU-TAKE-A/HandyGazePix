@@ -290,6 +290,7 @@ const schema = {
           },
         },
         variables: { type: 'array', items: { $ref: '#/$defs/variable' } },
+        resultPageSize: { type: 'integer', minimum: 1, maximum: 500, default: 20, description: '結果ブロックを一度に表示する数' },
         finalJudgementExpression: { type: 'string', description: '例: 濃淡検査.判定 = OK and ブロブ検査.判定 = OK' },
         imageSave: { enum: ['OK', 'NG', 'all', 'none'] },
       },

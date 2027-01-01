@@ -309,10 +309,13 @@ export function ResultView({
   onRecapture,
   compact = false,
   maxHeight,
+  pageSize = 20,
 }: {
   run: RunResult;
   onRecapture?: () => void;
   compact?: boolean;
+  /** Result blocks shown at once (system.resultPageSize). */
+  pageSize?: number;
   /** Overlay image height cap. The run tab passes a screen-height
    * based value in landscape so the result fits the short screen;
    * unset keeps the portrait defaults (420, compact 300). */
@@ -320,10 +323,16 @@ export function ResultView({
 }) {
   const [highlight, setHighlight] = useState<string | null>(null);
   const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set());
+  const [page, setPage] = useState(0);
   useEffect(() => {
     setOpenKeys(new Set());
     setHighlight(null);
+    setPage(0);
   }, [run.runId]);
+  const safePageSize = Math.max(1, Math.min(500, Math.floor(pageSize) || 20));
+  const pageCount = Math.max(1, Math.ceil(run.units.length / safePageSize));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageUnits = run.units.slice(safePage * safePageSize, (safePage + 1) * safePageSize);
   const allUnitKeys = useMemo(
     () => run.units.map((u, i) => `${u.unitId}-${i}`),
     [run.units],
@@ -427,10 +436,26 @@ export function ResultView({
           </Pressable>
         </View>
       )}
-      {run.units.length > 200 && (
-        <Text style={{ fontSize: 12, color: '#888' }}>結果が多いため最後の200件だけ表示しています（全{run.units.length}件）</Text>
+      {pageCount > 1 && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Pressable style={styles.smallChip} disabled={safePage === 0} onPress={() => setPage(0)}>
+            <Text style={styles.smallChipText}>最初</Text>
+          </Pressable>
+          <Pressable style={styles.smallChip} disabled={safePage === 0} onPress={() => setPage(safePage - 1)}>
+            <Text style={styles.smallChipText}>←</Text>
+          </Pressable>
+          <Text style={{ flex: 1, textAlign: 'center', fontSize: 13, color: '#555' }}>
+            {safePage + 1} / {pageCount}（{safePage * safePageSize + 1}〜{Math.min(run.units.length, (safePage + 1) * safePageSize)}件目）
+          </Text>
+          <Pressable style={styles.smallChip} disabled={safePage >= pageCount - 1} onPress={() => setPage(safePage + 1)}>
+            <Text style={styles.smallChipText}>→</Text>
+          </Pressable>
+          <Pressable style={styles.smallChip} disabled={safePage >= pageCount - 1} onPress={() => setPage(pageCount - 1)}>
+            <Text style={styles.smallChipText}>最後</Text>
+          </Pressable>
+        </View>
       )}
-      {run.units.slice(-200).map((u: UnitResult, i: number) => {
+      {pageUnits.map((u: UnitResult, i: number) => {
         const key = `${u.unitId}-${i}`;
         const isOpen = openKeys.has(key);
         const lines = isOpen ? formatOutputsSummary(u.outputs) : [];

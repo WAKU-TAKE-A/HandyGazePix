@@ -782,7 +782,7 @@ export function validateSystem(system: any): ValidationResult {
     c.error('system', 'システムはオブジェクトでなければなりません');
     return c.result();
   }
-  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'models', 'variables', 'debugLog', 'runLog']);
+  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'models', 'variables', 'debugLog', 'runLog', 'resultPageSize']);
   const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
   const sourceNames = new Set<string>();
   for (const [i, s] of (system.sources ?? []).entries()) {
@@ -907,6 +907,7 @@ export function validateSystem(system: any): ValidationResult {
     }
   }
   checkVariables(c, 'system.variables', system.variables, 'system');
+  if (system.resultPageSize !== undefined && (typeof system.resultPageSize !== 'number' || !Number.isInteger(system.resultPageSize) || system.resultPageSize < 1 || system.resultPageSize > 500)) c.error('system.resultPageSize', '1〜500の整数でなければなりません');
   if (system.debugLog) checkUnknownKeys(c, 'system.debugLog', system.debugLog, ['maxFileKiB', 'generations']);
   if (system.runLog) checkUnknownKeys(c, 'system.runLog', system.runLog, ['overlayMaxMasks', 'overlayMaxRunsPerMask', 'overlayMaxBlobs']);
   if (system.debugLog) {

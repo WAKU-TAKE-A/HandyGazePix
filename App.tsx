@@ -100,7 +100,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.60';
+const JS_BUILD='2026-12-23.61';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -1491,7 +1491,7 @@ function AppInner(){
             shutter press (2026-12-25). */}
         {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} settings={effectiveCameraSettings} prefocusCenter={prefocusCenter&&!(showResult&&lastRun&&lastRun.jobId===job.id&&!running)} onPermissionChange={setHasPermission}/></View>}
         {showResult&&lastRun&&lastRun.jobId===job.id&&!running
-          ? <ResultView run={lastRun} maxHeight={resultMaxHeight} onRecapture={()=>setShowResult(false)}/>
+          ? <ResultView run={lastRun} maxHeight={resultMaxHeight} pageSize={system.resultPageSize??20} onRecapture={()=>setShowResult(false)}/>
           : <>
         {runPreview.needsCameraPreview
           ? <View style={{flexDirection:'row',alignItems:'stretch',gap:8}}>
@@ -1552,7 +1552,7 @@ function AppInner(){
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
         {collapseControls(runCards.map(r=>r.runId))}
-        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
+        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact pageSize={system.resultPageSize??20} maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
         <VariablesEditor title="システム変数（グローバル）" note="全ジョブ共通の変数です。式では system.名前 で参照し、四則演算ブロックで代入できます。状態遷移の状態や累計カウンタはここに置き、永続化するとアプリ再起動後も値を保持します。" scope="system" variables={system.variables} currentValues={variableCurrentValues} onChange={variables=>setSystem({...system,variables})} onRename={(oldName,newName)=>renameVariable('system',oldName,newName)} onDelete={v=>deleteVariable('system',v)} onResetValue={v=>resetVariableValue('system',v)} makeId={()=>uid('var')}/>
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
@@ -1577,6 +1577,9 @@ function AppInner(){
         <Text style={styles.label}>世代数（1〜50）</Text>
         <TextInput key={`loggen-${system.debugLog?.generations??50}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.generations??50)} onEndEditing={e=>{const gen=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(gen)||gen<=0)return;const applied=setDebugLogConfig({generations:gen});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
         <Text>合計上限は約{Math.round((system.debugLog?.maxFileKiB??200)*(system.debugLog?.generations??50)/1024)}MiB。世代数を減らすと古い世代は削除されます。</Text>
+        <Text style={styles.section}>結果表示</Text>
+        <Text style={styles.label}>結果ブロックを一度に表示する数（1〜500、既定20）</Text>
+        <TextInput key={`resultpage-${system.resultPageSize??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.resultPageSize??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>500)return;setSystem({...system,resultPageSize:v})}}/>
         <Text style={styles.section}>ブロックログ出力（オーバーレイ描画上限）</Text>
         <Text style={styles.label}>最大マスク数（1〜200）</Text>
         <TextInput key={`ovmasks-${system.runLog?.overlayMaxMasks??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.runLog?.overlayMaxMasks??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>200)return;setSystem({...system,runLog:{overlayMaxMasks:v,overlayMaxRunsPerMask:system.runLog?.overlayMaxRunsPerMask??3000,overlayMaxBlobs:system.runLog?.overlayMaxBlobs??500}})}}/>
