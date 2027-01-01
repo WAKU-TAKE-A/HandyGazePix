@@ -145,7 +145,7 @@ export function StateMachineEditor({ unit, onChange, priorBlocks, variableNames,
                     allowEmpty
                     placeholder="遷移条件式（空欄=無条件）"
                     value={t.condition ?? ''}
-                    blocks={priorBlocks}
+                    blocks={[...priorBlocks, ...(active.units ?? [])]}
                     variableNames={variableNames}
                     onChange={(text) => patchActive({
                       transitions: (active.transitions ?? []).map((x, i) => (i === ti ? { ...x, condition: text.trim() ? text : undefined } : x)),
