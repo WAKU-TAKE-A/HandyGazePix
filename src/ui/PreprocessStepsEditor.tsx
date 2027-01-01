@@ -58,7 +58,7 @@ export function PreprocessStepsEditor({ steps, onChange, label = '前処理ス�
               <Button title={step.enabled === false ? '有効' : '無効'} onPress={() => onChange(steps.map((x, j) => j === i ? { ...x, enabled: x.enabled === false } : x))} />
               <Button title="↑" disabled={i === 0} onPress={() => move(i, -1)} />
               <Button title="↓" disabled={i >= steps.length - 1} onPress={() => move(i, 1)} />
-              <Button title="❌" onPress={() => onChange(steps.filter((_, j) => j !== i))} />
+              <Button title="✕" onPress={() => onChange(steps.filter((_, j) => j !== i))} />
             </View>
             {open ? <>
               {isResize ? (

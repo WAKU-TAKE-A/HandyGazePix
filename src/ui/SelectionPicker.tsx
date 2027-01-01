@@ -94,7 +94,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   rowMain: { flex: 1 },
   // Delete mark: red background, white text (danger colour rule).
-  deleteMark: { backgroundColor: '#d32f2f', borderRadius: 12, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  deleteMark: { backgroundColor: '#2196f3', borderRadius: 12, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
   deleteMarkText: { color: '#ffffff', fontSize: 16, fontWeight: '700', lineHeight: 18 },
   chipActive: { backgroundColor: '#90caf9' },
   meta: { color: '#555', fontSize: 12 },

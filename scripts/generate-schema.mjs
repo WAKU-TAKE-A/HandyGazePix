@@ -204,16 +204,34 @@ const schema = {
         judgementExpression: { type: 'string', description: '任意の追加判定式。出力キーをそのまま参照できる（例: count >= 1）。' },
         cases: {
           type: 'array',
-          description: 'switch用。conditionの無いケースがdefault。',
+          description: 'switch用ケース／state-machine用状態一覧。switchではconditionの無いケースがdefault。state-machineではlabel=状態名で、現在状態はparams.stateVariable（system.名前、必須）に持ち遷移ごとに書き戻す。terminal/guidance/transitions/timeoutSeconds/timeoutNext/errorNextはstate-machine専用（switchに書くと検証警告）、conditionはswitch専用。',
           items: {
             type: 'object',
             required: ['id', 'label', 'units'],
             properties: {
               id: { type: 'string' },
-              label: { type: 'string' },
-              condition: { type: 'string' },
+              label: { type: 'string', description: 'switchのケース名／state-machineの状態名（半角英数・日本語・アンダースコア、状態名は重複不可）' },
+              condition: { type: 'string', description: 'switch専用。分岐条件式（空はdefault）' },
               jobName: { type: 'string', description: '呼出先ジョブ名（指定時はunitsの代わりにジョブを実行）' },
               units: { type: 'array', items: { $ref: '#/$defs/unit' } },
+              terminal: { type: 'boolean', description: 'state-machine専用。trueの状態に入るとunits/jobNameを実行してOKで終了する' },
+              guidance: { type: 'string', description: 'state-machine専用。手順提示画面に大きく表示する指示文' },
+              transitions: {
+                type: 'array',
+                description: 'state-machine専用。状態の処理後に上から評価する遷移一覧。conditionなしは無条件。ボタン遷移（次へ/戻る/ジャンプ/終了）も可能で、イベント記録にreason=buttonで残る',
+                items: {
+                  type: 'object',
+                  required: ['next'],
+                  properties: {
+                    condition: { type: 'string', description: '遷移条件式（省略時は無条件）' },
+                    next: { type: 'string', description: '遷移先の状態名（状態一覧に必須）' },
+                  },
+                  additionalProperties: true,
+                },
+              },
+              timeoutSeconds: { type: 'number', minimum: 0, description: 'state-machine専用。この状態の滞在上限秒。超過でtimeoutNextへ（未設定の遷移先ではNG）' },
+              timeoutNext: { type: 'string', description: 'state-machine専用。状態タイムアウト時の遷移先の状態名' },
+              errorNext: { type: 'string', description: 'state-machine専用。状態の処理・遷移条件が例外を投げたときの遷移先の状態名' },
             },
             additionalProperties: true,
           },

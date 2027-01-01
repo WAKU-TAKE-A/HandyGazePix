@@ -710,7 +710,7 @@ export function RoiEditor(props: RoiEditorProps): React.JSX.Element {
                 setSelectedId(null);
               }}
             >
-              <Text style={styles.deleteButtonText}>❌</Text>
+              <Text style={styles.deleteButtonText}>✕</Text>
             </Pressable>
           </View>
           {!props.hideIdentityFields && <View style={styles.row}>
@@ -774,7 +774,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   input: { backgroundColor: 'white', borderWidth: 1, borderColor: '#bbb', borderRadius: 8, padding: 10 },
   nameInput: { flex: 1 },
-  deleteButton: { backgroundColor: '#d32f2f', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 10 },
+  deleteButton: { backgroundColor: '#2196f3', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 10 },
   deleteButtonText: { color: '#ffffff', fontWeight: '700' },
   numberRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   numberLabel: { width: 64, fontWeight: '600' },

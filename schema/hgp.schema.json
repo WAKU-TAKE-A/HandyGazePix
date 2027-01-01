@@ -614,6 +614,118 @@
       ]
     },
     {
+      "kind": "state-machine",
+      "label": "状態遷移（作業支援）",
+      "implemented": "js",
+      "note": "cases配列を状態一覧として使う（label=状態名、unitsまたはjobNameがその状態の処理、guidanceが手順提示文、terminal=trueの状態に入ると処理実行後にOK終了）。現在状態はparams.stateVariable（system.名前のシステム変数、必須）に持ち、遷移のたびに書き戻す。空ならinitialStateから開始。transitionsは上から評価し、conditionなしは無条件。一致なしはcontinuous=trueならpollIntervalMs待って同じ状態を再実行（連続監視）、falseならNG。手順提示画面のボタン（次へ/戻る/ジャンプ/終了）でも遷移でき、イベント記録（transitions出力）にreason付きで残る。状態timeoutSeconds超過でtimeoutNextへ、処理例外はerrorNextへ。",
+      "params": [
+        {
+          "key": "stateVariable",
+          "label": "状態変数（system.名前）",
+          "type": "string",
+          "effect": "control",
+          "default": "system.状態",
+          "description": "現在状態を持つシステム変数。設定タブで文字列変数として宣言し、永続化すると再起動後も状態が残る"
+        },
+        {
+          "key": "initialState",
+          "label": "開始状態",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "状態変数が空のときの開始状態（状態一覧の名前）"
+        },
+        {
+          "key": "continuous",
+          "label": "連続監視（一致まで再実行）",
+          "type": "boolean",
+          "effect": "control",
+          "default": false,
+          "description": "遷移条件が一致するまでpollIntervalMs間隔で同じ状態を再実行する。ボタン遷移も受け付ける"
+        },
+        {
+          "key": "pollIntervalMs",
+          "label": "監視間隔",
+          "type": "integer",
+          "effect": "control",
+          "min": 50,
+          "max": 60000,
+          "default": 500,
+          "unit": "ms"
+        },
+        {
+          "key": "maxTransitions",
+          "label": "最大遷移回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 100000,
+          "default": 100
+        },
+        {
+          "key": "timeoutSeconds",
+          "label": "全体タイムアウト（0で無効）",
+          "type": "number",
+          "effect": "control",
+          "min": 0,
+          "default": 0,
+          "unit": "s"
+        },
+        {
+          "key": "maxDepth",
+          "label": "深さ上限（状態ジョブ呼出）",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 100,
+          "default": 10
+        }
+      ],
+      "outputs": [
+        {
+          "key": "state",
+          "label": "最終状態",
+          "type": "string"
+        },
+        {
+          "key": "transitionCount",
+          "label": "遷移回数",
+          "type": "integer"
+        },
+        {
+          "key": "transitions",
+          "label": "遷移イベント記録（from/to/at/stayMs/reason）",
+          "type": "array"
+        },
+        {
+          "key": "stateDurations",
+          "label": "状態別滞在時間合計ms",
+          "type": "object"
+        },
+        {
+          "key": "transitionsText",
+          "label": "遷移記録（文字列要約、CSV用）",
+          "type": "string"
+        },
+        {
+          "key": "stateDurationsText",
+          "label": "状態別滞在時間（文字列要約、CSV用）",
+          "type": "string"
+        },
+        {
+          "key": "polls",
+          "label": "監視再実行回数",
+          "type": "integer"
+        },
+        {
+          "key": "elapsedMs",
+          "label": "実行時間",
+          "type": "integer",
+          "unit": "ms"
+        }
+      ]
+    },
+    {
       "kind": "repeat",
       "label": "繰り返し",
       "implemented": "js",
@@ -3702,6 +3814,7 @@
             "track",
             "image-save",
             "switch",
+            "state-machine",
             "repeat",
             "break",
             "continue",
@@ -3833,7 +3946,7 @@
         },
         "cases": {
           "type": "array",
-          "description": "switch用。conditionの無いケースがdefault。",
+          "description": "switch用ケース／state-machine用状態一覧。switchではconditionの無いケースがdefault。state-machineではlabel=状態名で、現在状態はparams.stateVariable（system.名前、必須）に持ち遷移ごとに書き戻す。terminal/guidance/transitions/timeoutSeconds/timeoutNext/errorNextはstate-machine専用（switchに書くと検証警告）、conditionはswitch専用。",
           "items": {
             "type": "object",
             "required": [
@@ -3846,10 +3959,12 @@
                 "type": "string"
               },
               "label": {
-                "type": "string"
+                "type": "string",
+                "description": "switchのケース名／state-machineの状態名（半角英数・日本語・アンダースコア、状態名は重複不可）"
               },
               "condition": {
-                "type": "string"
+                "type": "string",
+                "description": "switch専用。分岐条件式（空はdefault）"
               },
               "jobName": {
                 "type": "string",
@@ -3860,6 +3975,48 @@
                 "items": {
                   "$ref": "#/$defs/unit"
                 }
+              },
+              "terminal": {
+                "type": "boolean",
+                "description": "state-machine専用。trueの状態に入るとunits/jobNameを実行してOKで終了する"
+              },
+              "guidance": {
+                "type": "string",
+                "description": "state-machine専用。手順提示画面に大きく表示する指示文"
+              },
+              "transitions": {
+                "type": "array",
+                "description": "state-machine専用。状態の処理後に上から評価する遷移一覧。conditionなしは無条件。ボタン遷移（次へ/戻る/ジャンプ/終了）も可能で、イベント記録にreason=buttonで残る",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "next"
+                  ],
+                  "properties": {
+                    "condition": {
+                      "type": "string",
+                      "description": "遷移条件式（省略時は無条件）"
+                    },
+                    "next": {
+                      "type": "string",
+                      "description": "遷移先の状態名（状態一覧に必須）"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "timeoutSeconds": {
+                "type": "number",
+                "minimum": 0,
+                "description": "state-machine専用。この状態の滞在上限秒。超過でtimeoutNextへ（未設定の遷移先ではNG）"
+              },
+              "timeoutNext": {
+                "type": "string",
+                "description": "state-machine専用。状態タイムアウト時の遷移先の状態名"
+              },
+              "errorNext": {
+                "type": "string",
+                "description": "state-machine専用。状態の処理・遷移条件が例外を投げたときの遷移先の状態名"
               }
             },
             "additionalProperties": true

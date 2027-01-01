@@ -152,7 +152,28 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
         <Text style={styles.label}>{paramDef.label}（{paramDef.key}）</Text>
         {meta ? <Text style={styles.meta}>{meta}</Text> : null}
         {paramDef.description ? <Text style={styles.meta}>{paramDef.description}</Text> : null}
-        {paramDef.key === 'jobName' && (unit.kind === 'repeat' || unit.kind === 'job-call') ? (
+        {paramDef.key === 'stateVariable' && unit.kind === 'state-machine' ? (
+          <View style={{ gap: 4 }}>
+            <View style={styles.row}>
+              <Text style={{ flex: 1 }}>{typeof value === 'string' && value.trim() ? value : '未選択'}</Text>
+              <Button
+                title="状態変数を選択"
+                onPress={() => setEnumPicker({ key: paramDef.key, label: paramDef.label, options: variableNames.filter((n) => n.startsWith('system.')), current: String(value ?? '') })}
+              />
+            </View>
+            {variableNames.some((n) => n.startsWith('system.'))
+              ? null
+              : <Text style={styles.error}>システム変数がありません。設定タブの「システム変数」で文字列変数（例: 状態）を追加してください</Text>}
+          </View>
+        ) : paramDef.key === 'initialState' && unit.kind === 'state-machine' ? (
+          <View style={styles.row}>
+            <Text style={{ flex: 1 }}>{typeof value === 'string' && value.trim() ? value : '未選択'}</Text>
+            <Button
+              title="開始状態を選択"
+              onPress={() => setEnumPicker({ key: paramDef.key, label: paramDef.label, options: (unit.cases ?? []).map((c) => c.label), current: String(value ?? '') })}
+            />
+          </View>
+        ) : paramDef.key === 'jobName' && (unit.kind === 'repeat' || unit.kind === 'job-call') ? (
           <View style={styles.row}>
             <Text style={{ flex: 1 }}>
               {typeof value === 'string' && value.trim()
@@ -285,7 +306,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             value={draftValue('max')}
             onChangeText={(text) => updateBound('max', text)}
           />
-          <Button title="❌" onPress={() => setJudgement(judgement.filter((_, i) => i !== index))} />
+          <Button title="✕" onPress={() => setJudgement(judgement.filter((_, i) => i !== index))} />
         </View>
         <View style={styles.row}>
           <Text style={styles.meta}>一致条件（任意）</Text>
@@ -566,7 +587,7 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
                   : '未知のキー（無視されます）'}
                 {' = '}{JSON.stringify(params[key])}
               </Text>
-              <Button title="❌" onPress={() => setParam(key, undefined)} />
+              <Button title="✕" onPress={() => setParam(key, undefined)} />
             </View>
           ))}
 

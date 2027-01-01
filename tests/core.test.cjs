@@ -3859,3 +3859,198 @@ test('captureMode setting: valid on phone/uvc, rejected on invalid value or non-
     assert.ok(validateCaptureSettings(kind, { captureMode: 'snapshot' }, 's').length > 0);
   }
 });
+
+const {summarizeRuns}=require('../.test-build/aggregate.js');
+function smSystem(){
+  const sys=auditSystem();
+  sys.variables=[{id:'v-state',name:'状態',scope:'system',type:'string',initial:[''],persist:true}];
+  return sys;
+}
+function smJob(cases,params={},final='状態遷移001.判定 = OK'){
+  return {id:'j-sm',name:'作業支援テスト',version:1,imageSave:'none',finalJudgementExpression:final,
+    variables:[{id:'v1',name:'回数',scope:'job',type:'number',initial:[0]}],
+    units:[{id:'u-sm',name:'状態遷移001',kind:'state-machine',
+      params:{stateVariable:'system.状態',initialState:cases[0].label,...params},cases}]};
+}
+async function smRun(cases,params,hooks={},sim=false,final){
+  const job=smJob(cases,params,final);
+  const eng=new ExecutionEngine(smSystem(),[job],{capture:async()=>auditFrame(),...hooks});
+  return eng.run(job.id,sim);
+}
+const smOut=(r)=>r.units.find(u=>u.unitName==='状態遷移001').outputs;
+
+test('state-machine: transitions, terminal, event record, variable write-back',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'工程1',guidance:'部品をセット',transitions:[{next:'工程2'}],units:[{id:'a1',name:'加算001',kind:'arithmetic',params:{expression:'job.回数 = job.回数 + 1'}}]},
+    {id:'c2',label:'工程2',transitions:[{condition:'job.回数 >= 1',next:'完了'}],units:[]},
+    {id:'c3',label:'完了',terminal:true,units:[]},
+  ]);
+  assert.equal(r.judgement,'OK',JSON.stringify(smOut(r)));
+  assert.equal(r.variables['system.状態'],'完了');
+  const out=smOut(r);
+  assert.equal(out.state,'完了');
+  assert.equal(out.transitionCount,2);
+  assert.deepEqual(out.transitions.map(t=>[t.from,t.to,t.reason]),[['工程1','工程2','condition'],['工程2','完了','condition']]);
+  assert.ok(out.transitions.every(t=>typeof t.at==='string'&&t.stayMs>=0));
+  assert.ok('工程1' in out.stateDurations&&'完了' in out.stateDurations);
+});
+
+test('state-machine: resume from persisted state variable',async()=>{
+  const job=smJob([
+    {id:'c1',label:'工程1',transitions:[{next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ]);
+  const eng=new ExecutionEngine(smSystem(),[job],{capture:async()=>auditFrame()});
+  const r=await eng.run(job.id,false,{initialVariables:{'system.状態':'完了'}});
+  assert.equal(r.judgement,'OK');
+  assert.equal(smOut(r).transitionCount,0);
+  const r2=await eng.run(job.id,false,{initialVariables:{'system.状態':'存在しない状態'}});
+  assert.equal(smOut(r2).判定,'NG');
+  assert.match(smOut(r2).judgementReasons.join(' '),/状態一覧にありません/);
+});
+
+test('state-machine: continuous monitoring polls until condition matches',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'監視',transitions:[{condition:'job.回数 >= 3',next:'完了'}],
+     units:[{id:'a1',name:'加算001',kind:'arithmetic',params:{expression:'job.回数 = job.回数 + 1'}}]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ],{continuous:true,pollIntervalMs:1});
+  assert.equal(r.judgement,'OK',JSON.stringify(smOut(r)));
+  assert.equal(r.variables['job.回数'],3);
+  assert.ok(smOut(r).polls>=2);
+});
+
+test('state-machine: no match without continuous is reasoned NG; simulation never calls guidance',async()=>{
+  let guidanceCalled=false;
+  const cases=[
+    {id:'c1',label:'工程1',guidance:'作業してください',transitions:[{condition:'job.回数 >= 99',next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ];
+  const r=await smRun(cases,{},{onStateGuidance:async()=>{guidanceCalled=true;return{action:'next'}}},true);
+  assert.equal(guidanceCalled,false);
+  assert.equal(smOut(r).判定,'NG');
+  assert.match(smOut(r).judgementReasons.join(' '),/遷移条件に一致しません/);
+});
+
+test('state-machine: state timeout goes to timeoutNext',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'待機',timeoutSeconds:0.02,timeoutNext:'異常',transitions:[{condition:'job.回数 >= 99',next:'完了'}],units:[]},
+    {id:'c2',label:'異常',terminal:true,units:[]},
+    {id:'c3',label:'完了',terminal:true,units:[]},
+  ],{continuous:true,pollIntervalMs:1});
+  assert.equal(r.judgement,'OK',JSON.stringify(smOut(r)));
+  assert.equal(smOut(r).state,'異常');
+  assert.equal(smOut(r).transitions[0].reason,'timeout');
+});
+
+test('state-machine: overall timeout is NG with reason',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'待機',transitions:[{condition:'job.回数 >= 99',next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ],{continuous:true,pollIntervalMs:1,timeoutSeconds:0.02});
+  assert.equal(smOut(r).判定,'NG');
+  assert.match(smOut(r).judgementReasons.join(' '),/全体タイムアウト/);
+});
+
+test('state-machine: errorNext on state job failure, NG without it',async()=>{
+  const cases=[
+    {id:'c1',label:'工程1',jobName:'存在しないジョブ',errorNext:'異常',transitions:[{next:'完了'}],units:[]},
+    {id:'c2',label:'異常',terminal:true,units:[]},
+    {id:'c3',label:'完了',terminal:true,units:[]},
+  ];
+  const r=await smRun(cases);
+  assert.equal(r.judgement,'OK',JSON.stringify(smOut(r)));
+  assert.equal(smOut(r).state,'異常');
+  assert.equal(smOut(r).transitions[0].reason,'error');
+  const noErrorNext=cases.map(c=>({...c,errorNext:undefined}));
+  const r2=await smRun(noErrorNext);
+  assert.equal(smOut(r2).判定,'NG');
+  assert.match(smOut(r2).judgementReasons.join(' '),/状態「工程1」でエラー/);
+});
+
+test('state-machine: maxTransitions stops a cycle with reason',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'工程1',transitions:[{next:'工程2'}],units:[]},
+    {id:'c2',label:'工程2',transitions:[{next:'工程1'}],units:[]},
+    {id:'c3',label:'完了',terminal:true,units:[]},
+  ],{maxTransitions:3});
+  assert.equal(smOut(r).判定,'NG');
+  assert.equal(smOut(r).transitionCount,3);
+  assert.match(smOut(r).judgementReasons.join(' '),/最大遷移回数/);
+});
+
+test('state-machine: button next/back/goto transitions are recorded',async()=>{
+  const actions=[{action:'next'},{action:'back'},{action:'goto',next:'完了'}];
+  const seen=[];
+  const r=await smRun([
+    {id:'c1',label:'工程1',guidance:'工程1です',transitions:[{condition:'job.回数 >= 99',next:'工程2'}],units:[]},
+    {id:'c2',label:'工程2',guidance:'工程2です',transitions:[{condition:'job.回数 >= 99',next:'完了'}],units:[]},
+    {id:'c3',label:'完了',terminal:true,units:[]},
+  ],{continuous:true,pollIntervalMs:1},{
+    onStateGuidance:async(info)=>{seen.push([info.blockName,info.state,info.guidance,info.states.join('/')]);return actions.shift()??{action:'end'}},
+  });
+  assert.equal(r.judgement,'OK',JSON.stringify(smOut(r)));
+  assert.deepEqual(smOut(r).transitions.map(t=>[t.from,t.to,t.reason]),
+    [['工程1','工程2','button'],['工程2','工程1','button'],['工程1','完了','button']]);
+  assert.deepEqual(seen[0],['状態遷移001','工程1','工程1です','工程1/工程2/完了']);
+});
+
+test('state-machine: button end is NG; manual advance without continuous waits for button',async()=>{
+  const cases=[
+    {id:'c1',label:'工程1',guidance:'作業してください',transitions:[{condition:'job.回数 >= 99',next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ];
+  const r=await smRun(cases,{},{onStateGuidance:async()=>({action:'next'})});
+  assert.equal(r.judgement,'OK',JSON.stringify(smOut(r)));
+  assert.equal(smOut(r).transitions[0].reason,'button');
+  const r2=await smRun(cases,{},{onStateGuidance:async()=>({action:'end'})});
+  assert.equal(smOut(r2).判定,'NG');
+  assert.match(smOut(r2).judgementReasons.join(' '),/終了.*ボタン/);
+});
+
+test('state-machine validation: variable, destinations, duplicates, reachability, terminal',()=>{
+  const job=smJob([
+    {id:'c1',label:'工程1',transitions:[{next:'存在しない'}],units:[]},
+    {id:'c2',label:'工程1',units:[]},
+    {id:'c3',label:'孤立',units:[]},
+  ],{stateVariable:'job.状態'});
+  const v=validateJob(job,{system:smSystem(),jobs:[job]});
+  assert.ok(v.errors.some(e=>/stateVariable/.test(e.path)),JSON.stringify(v.errors));
+  assert.ok(v.errors.some(e=>/遷移先/.test(e.message)));
+  assert.ok(v.errors.some(e=>e.code==='duplicate-name'));
+  assert.ok(v.warnings.some(w=>w.code==='no-terminal-state'));
+  assert.ok(v.warnings.some(w=>w.code==='unreachable-state'));
+  const ok=smJob([
+    {id:'c1',label:'工程1',guidance:'x',transitions:[{next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ]);
+  const v2=validateJob(ok,{system:smSystem(),jobs:[ok]});
+  assert.deepEqual(v2.errors,[],JSON.stringify(v2.errors));
+  assert.deepEqual(v2.warnings,[],JSON.stringify(v2.warnings));
+});
+
+test('aggregate: per-job OK rate, duration, per-state stay stats',()=>{
+  const mkRun=(jobId,jobName,judgement,startedAt,finishedAt,outputs)=>({
+    runId:`r-${startedAt}`,jobId,jobName,judgement,startedAt,finishedAt,simulation:false,
+    variables:{},frames:[],units:outputs?[{unitId:'u',unitName:'状態遷移001',judgement:'OK',outputs,startedAt,finishedAt}]:[],
+  });
+  const runs=[
+    mkRun('j1','組立','OK','2027-01-01T00:00:00+09:00','2027-01-01T00:00:10+09:00',
+      {stateDurations:{'工程1':3000,'完了':1000},transitions:[{from:'工程1',to:'完了',stayMs:3000}]}),
+    mkRun('j1','組立','NG','2027-01-01T00:01:00+09:00','2027-01-01T00:01:20+09:00',
+      {stateDurations:{'工程1':5000,'工程2':2000},transitions:[{from:'工程1',to:'工程2',stayMs:5000}]}),
+    mkRun('j2','検査','OK','2027-01-01T00:02:00+09:00','2027-01-01T00:02:04+09:00',null),
+  ];
+  const agg=summarizeRuns(runs);
+  assert.equal(agg.length,2);
+  const asm=agg.find(a=>a.jobId==='j1');
+  assert.equal(asm.runCount,2);
+  assert.equal(asm.okRate,0.5);
+  assert.equal(asm.avgDurationMs,15000);
+  assert.equal(asm.maxDurationMs,20000);
+  const step1=asm.states.find(s=>s.state==='工程1');
+  assert.deepEqual([step1.visits,step1.avgStayMs,step1.maxStayMs,step1.totalStayMs],[2,4000,5000,8000]);
+  const done=asm.states.find(s=>s.state==='完了');
+  assert.deepEqual([done.visits,done.avgStayMs],[1,1000]);
+  assert.deepEqual(summarizeRuns([]),[]);
+});

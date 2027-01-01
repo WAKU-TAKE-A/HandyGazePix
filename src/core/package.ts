@@ -144,7 +144,7 @@ export function appendUnits<T extends { name: string; units: any[] }>(job: T, ap
       ...(typeof u.params.expression === 'string' ? { expression: fixExpr(u.params.expression) } : {}),
     } : u.params,
     body: u.body ? fixRefs(u.body) : u.body,
-    cases: u.cases?.map((c: any) => ({ ...c, condition: fixExpr(c.condition), units: fixRefs(c.units) })),
+    cases: u.cases?.map((c: any) => ({ ...c, condition: fixExpr(c.condition), transitions: c.transitions?.map((t: any) => ({ ...t, condition: fixExpr(t.condition) })), units: fixRefs(c.units) })),
   }));
   const units = fixRefs(dedup(appended));
   return { job: { ...job, units: [...job.units, ...units] }, units, renameMap };
