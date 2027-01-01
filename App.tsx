@@ -100,11 +100,11 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.62';
+const JS_BUILD='2026-12-23.63';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
-  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings'>('jobs');
+  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'models'|'variables'|'run'|'logs'|'settings'>('jobs');
   // Saving stays off until the initial load finishes (the initial
   // default state must never overwrite definitions.json), and stays
   // off for the session when the file is corrupt (defaults must not
@@ -1058,12 +1058,12 @@ function AppInner(){
                 buttons?:string[];
                 showCancel?:boolean;
                 timeoutSeconds?:number;
-                tab?:'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings';
+                tab?:'jobs'|'sources'|'roi'|'preprocess'|'models'|'variables'|'run'|'logs'|'settings';
                 jobName?:string;
                 showResult?:boolean;
                 async?:boolean;
               };
-              const validTabs=new Set(['jobs','sources','roi','preprocess','models','run','logs','settings']);
+              const validTabs=new Set(['jobs','sources','roi','preprocess','models','variables','run','logs','settings']);
               if(req.tab&&validTabs.has(req.tab))setTab(req.tab);
               if(req.jobName){
                 const target=cur.jobs.find(j=>j.name===req.jobName);
@@ -1269,7 +1269,7 @@ function AppInner(){
 
   return <View style={styles.root}>
     <View style={[styles.header,landscape&&{paddingTop:8,paddingBottom:8,flexDirection:'row',alignItems:'baseline',gap:12}]}><Text style={[styles.title,landscape&&{fontSize:18}]}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','variables','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],variables:['(x)','変数'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
     <ScrollView ref={mainScrollRef} scrollEnabled={!roiDrawing} contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
@@ -1287,7 +1287,6 @@ function AppInner(){
           variableNames={[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`)}
           onChange={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}
         />
-        <VariablesEditor title="ジョブ変数" note="このジョブの中だけで使う変数です。式では job.名前 で参照し、四則演算ブロックで代入できます。永続化すると実行をまたいで値を保持します。" scope="job" variables={job.variables} currentValues={variableCurrentValues} onChange={variables=>updateJob({...job,variables})} onRename={(oldName,newName)=>renameVariable('job',oldName,newName)} onDelete={v=>deleteVariable('job',v)} onResetValue={v=>resetVariableValue('job',v)} makeId={()=>uid('var')}/>
         <Text style={styles.label}>ジョブの正常性</Text>
         {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
           {jobHealth.errors.map((e,i)=><Text key={`e${i}`} style={{color:'red'}}>エラー: {e.path}: {e.message}</Text>)}
@@ -1480,6 +1479,11 @@ function AppInner(){
           </>}
         </View>})}
       </>}
+      {tab==='variables'&&<>
+        <Text style={styles.section}>変数</Text>
+        <VariablesEditor title="システム変数（グローバル）" note="全ジョブ共通の変数です。式では system.名前 で参照し、四則演算ブロックで代入できます。状態遷移の状態や累計カウンタはここに置き、永続化するとアプリ再起動後も値を保持します。" scope="system" variables={system.variables} currentValues={variableCurrentValues} onChange={variables=>setSystem({...system,variables})} onRename={(oldName,newName)=>renameVariable('system',oldName,newName)} onDelete={v=>deleteVariable('system',v)} onResetValue={v=>resetVariableValue('system',v)} makeId={()=>uid('var')}/>
+        <VariablesEditor title="ジョブ変数" note="このジョブの中だけで使う変数です。式では job.名前 で参照し、四則演算ブロックで代入できます。永続化すると実行をまたいで値を保持します。" scope="job" variables={job.variables} currentValues={variableCurrentValues} onChange={variables=>updateJob({...job,variables})} onRename={(oldName,newName)=>renameVariable('job',oldName,newName)} onDelete={v=>deleteVariable('job',v)} onResetValue={v=>resetVariableValue('job',v)} makeId={()=>uid('var')}/>
+      </>}
       {tab==='run'&&<>
         {/* CameraPanel mounts only when this job actually captures
             from a phone/USB camera (runPreview, name-first resolution
@@ -1553,7 +1557,6 @@ function AppInner(){
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
         {collapseControls(runCards.map(r=>r.runId))}
         {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact pageSize={system.resultPageSize??20} maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
-        <VariablesEditor title="システム変数（グローバル）" note="全ジョブ共通の変数です。式では system.名前 で参照し、四則演算ブロックで代入できます。状態遷移の状態や累計カウンタはここに置き、永続化するとアプリ再起動後も値を保持します。" scope="system" variables={system.variables} currentValues={variableCurrentValues} onChange={variables=>setSystem({...system,variables})} onRename={(oldName,newName)=>renameVariable('system',oldName,newName)} onDelete={v=>deleteVariable('system',v)} onResetValue={v=>resetVariableValue('system',v)} makeId={()=>uid('var')}/>
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
