@@ -3901,6 +3901,11 @@ test('state-machine: resume from persisted state variable',async()=>{
     {id:'c2',label:'完了',terminal:true,units:[]},
   ]);
   const eng=new ExecutionEngine(smSystem(),[job],{capture:async()=>auditFrame()});
+  // Default: a leftover terminal state does not end the next run at once.
+  const r0=await eng.run(job.id,false,{initialVariables:{'system.状態':'完了'}});
+  assert.equal(r0.judgement,'OK');
+  assert.equal(smOut(r0).transitionCount,1);
+  job.units[0].params.resumeState=true;
   const r=await eng.run(job.id,false,{initialVariables:{'system.状態':'完了'}});
   assert.equal(r.judgement,'OK');
   assert.equal(smOut(r).transitionCount,0);

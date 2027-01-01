@@ -266,7 +266,12 @@ export class ExecutionEngine{
   if(continuous&&(!Number.isFinite(pollMs)||pollMs<=0))return fail(`監視間隔（params.pollIntervalMs）が不正です: ${String(p.pollIntervalMs)}`);
   const rawCurrent=ctx.variables.get(stateVariable);
   current=typeof rawCurrent==='string'?rawCurrent.trim():'';
-  if(!current){
+  // Default: every run starts at initialState. Resuming from the
+  // persisted state (e.g. after an app restart mid-work) is opt-in
+  // via params.resumeState; otherwise a finished run would leave the
+  // variable at the terminal state and the next run would end at once.
+  if(p.resumeState!==true&&initialState){current=initialState;ctx.variables.set(stateVariable,current)}
+  else if(!current){
    if(!initialState)return fail(`状態変数「${stateVariable}」が空で、開始状態（params.initialState）も未設定です`);
    current=initialState;ctx.variables.set(stateVariable,current);
   }else if(!byName.has(current)){
