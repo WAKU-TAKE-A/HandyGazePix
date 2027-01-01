@@ -9,7 +9,7 @@ export interface JobRefTarget {
 }
 
 /** Single source of truth for external job references emitted by a unit
- * (job-call, repeat.params.jobName, and switch.cases[].jobName). */
+ * (job-call, repeat.params.jobName, switch/state-machine cases[].jobName). */
 export function jobRefsOfUnit(unit: FlowUnit): JobRefTarget[] {
   const out: JobRefTarget[] = [];
   if (unit.kind === 'job-call') {
@@ -19,7 +19,7 @@ export function jobRefsOfUnit(unit: FlowUnit): JobRefTarget[] {
   } else if (unit.kind === 'repeat') {
     const jobName = typeof unit.params?.jobName === 'string' && unit.params.jobName.trim() ? unit.params.jobName.trim() : undefined;
     if (jobName) out.push({ jobName, pathSuffix: '.params.jobName' });
-  } else if (unit.kind === 'switch') {
+  } else if (unit.kind === 'switch' || unit.kind === 'state-machine') {
     for (const [j, kase] of (unit.cases ?? []).entries()) {
       const jobName = typeof kase.jobName === 'string' && kase.jobName.trim() ? kase.jobName.trim() : undefined;
       if (jobName) out.push({ jobName, pathSuffix: `.cases[${j}].jobName` });

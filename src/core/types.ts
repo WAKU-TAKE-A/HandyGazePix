@@ -74,14 +74,23 @@ export interface ModelDef { id:string; name:string; kind:ModelKind; file:string;
  * resolved system ROIs they apply inside (undefined = full frame).
  * Never written to setting JSON; blocks carry roiRefs names instead. */
 export interface PreprocessGroup { steps:PreprocessStep[]; rois?:Roi[]; }
-export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'track'|'inspection'|'image-save'|'logic'|'switch'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
+export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'track'|'inspection'|'image-save'|'logic'|'switch'|'state-machine'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
 export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }
 /** Job block. ROI/preprocess editing lives only in the system tabs: blocks
  * reference system definitions by name (roiRefs / preprocessRefName).
  * `rois` / `preprocess` are abolished in setting JSON (validator errors;
  * load/import migrates them); `rois` remains only as the internal runtime
  * carrier of the single resolved ROI handed to native inspectors. */
-export interface FlowUnit { id:string; name:string; kind:UnitKind; saveLog?:boolean; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; captureBlockName?:string; targetBlockNames?:string[]; maskInput1?:string; maskInput2?:string; maskBlockNames?:string[]; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; roiRefs?:string[]; roiBlockName?:string; preprocess?:PreprocessStep[]; preprocessRefName?:string; modelName?:string; preprocessGroups?:PreprocessGroup[]; params?:Record<string,unknown>; cases?:{id:string;label:string;condition?:string;jobName?:string;units:FlowUnit[]}[]; body?:FlowUnit[]; }
+/** One transition out of a state-machine state: evaluated in order
+ * after the state's units/job run; a missing/empty condition is
+ * unconditional. `next` is a state name (case label). */
+export interface StateTransition { condition?:string; next:string; }
+/** Switch case, also reused as a state-machine state (label = state
+ * name). The state-only fields are read only by kind='state-machine';
+ * the validator warns when they appear on a switch case (they would
+ * silently do nothing there), and vice versa for `condition`. */
+export interface FlowCase { id:string; label:string; condition?:string; jobName?:string; units:FlowUnit[]; terminal?:boolean; guidance?:string; transitions?:StateTransition[]; timeoutSeconds?:number; timeoutNext?:string; errorNext?:string; }
+export interface FlowUnit { id:string; name:string; kind:UnitKind; saveLog?:boolean; captureUnitId?:string; captureUnitName?:string; masterImageId?:string; masterImageName?:string; captureBlockName?:string; targetBlockNames?:string[]; maskInput1?:string; maskInput2?:string; maskBlockNames?:string[]; judgement?:JudgementCondition[]; judgementExpression?:string; inspectionType?:string; method?:string; rois?:Roi[]; roiRefs?:string[]; roiBlockName?:string; preprocess?:PreprocessStep[]; preprocessRefName?:string; modelName?:string; preprocessGroups?:PreprocessGroup[]; params?:Record<string,unknown>; cases?:FlowCase[]; body?:FlowUnit[]; }
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }

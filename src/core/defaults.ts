@@ -219,7 +219,7 @@ export function migrateInlineRois(system:SystemDef,jobs:Job[]):{system:SystemDef
         u.judgementExpression=expr;
       }
       if(u.params&&typeof u.params.expression==='string')u.params={...u.params,expression:fixMiddle(u.params.expression,local)};
-      for(const c of u.cases??[]){if(typeof c.condition==='string')c.condition=fixMiddle(c.condition,local);fixRefs(c.units??[])}
+      for(const c of u.cases??[]){if(typeof c.condition==='string')c.condition=fixMiddle(c.condition,local);for(const t of c.transitions??[])if(typeof t.condition==='string')t.condition=fixMiddle(t.condition,local);fixRefs(c.units??[])}
       if(u.body)fixRefs(u.body);
     }
   };

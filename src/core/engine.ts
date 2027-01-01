@@ -4,7 +4,7 @@ import { applyPreprocessGroups, demoRaster, extractAreaRegion, extractRegions, g
 import { profileRoiError } from './profile';
 import { channelsFromGroups, dimensionsFromGroups, domainArea, domainFromGroups, effectiveRegion } from './domain';
 import { regionClosing, regionComplement, regionConnection, regionDescriptor, regionDifference, regionDilation, regionErosion, regionFillHoles, regionIntersection, regionOpening, regionStats, regionTransform, regionTranslate, regionUnionAll, roiToRegion } from './region';
-import type { FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
+import type { FlowCase, FlowUnit, FrameRef, Job, Judgement, JudgementCondition, PreprocessGroup, RasterImage, RegionDescriptor, Roi, RunLengthRegion, RunResult, SystemDef, UnitResult, Value } from './types';
 import { collectUnitNames } from './validate';
 import { requiredModelKind, resolveModel, withResolvedModel } from './models';
 import { classifyCorrection, roiOutsideImage, transformRoi, type SimilarityTransform } from './positionCorrection';
@@ -16,9 +16,24 @@ import { effectiveWaitButtons, resolveWaitOutcome, type WaitHookResult } from '.
 import { isDetectionRoiInspectionType, isRoiProducerUnit, regionsFromDetectionResult } from './detectionRegions';
 import { computeCropRects, type CropRectItem, type ImageSaveFormat, type ImageSaveMaskOutside, type ImageSaveTarget } from './imageSave';
 import { EntityTracker, type CrossLineMode, type TrackOutputMode } from './tracker';
+/** Guidance-screen hook for state-machine blocks (work support).
+ * Called once per state entry (never in simulation); the returned
+ * promise resolves when the operator presses a button. The engine
+ * races it against the continuous-monitoring poll interval and also
+ * checks it after the state's units run, so a button press during
+ * execution wins over an automatic transition. Resolving with
+ * action 'timeout' means "no button" (e.g. the sheet was replaced by
+ * the next state) and monitoring simply continues. */
+export interface StateGuidanceInfo{
+ blockName:string; state:string; guidance?:string; states:string[];
+ /** Milliseconds already spent in this state when the hook was called. */
+ elapsedMs:number; buttons:string[];
+}
+export type StateGuidanceResult={action:'next'|'back'|'goto'|'end'|'timeout'; next?:string};
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<WaitHookResult>;
+ onStateGuidance?:(info:StateGuidanceInfo)=>Promise<StateGuidanceResult>;
  communicate?:(unit:FlowUnit,ctx:RunContext)=>Promise<Record<string,Value>>;
  inspectNative?:(unit:FlowUnit,frame:FrameRef)=>Promise<Record<string,Value>|null>;
  loadRaster?:(frame:FrameRef,roi?:Roi)=>Promise<{raster:RasterImage;offsetX:number;offsetY:number}|null>;
@@ -130,6 +145,11 @@ export class ExecutionEngine{
      try{const r=await this.callSubJob(targetJob,undefined,Number(unit.params?.maxDepth??10),ctx);outputs={case:chosen.label??'',judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={case:chosen.label??'',error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}
     }else{outputs={case:chosen.label??''};await this.execUnits(chosen.units,ctx,results)}
    }
+   else if(unit.kind==='state-machine'){
+    const sm=await this.runStateMachine(unit,ctx,results);
+    outputs=sm.outputs;judgement=sm.judgement;
+    if(sm.judgement==='NG')blockError=String((sm.outputs.judgementReasons as string[]|undefined)?.[0]??'状態遷移がNGで終了しました');
+   }
    else if(unit.kind==='repeat'){
     const max=Number(unit.params?.maxCount??100);const count=Number(unit.params?.count??max);const timeout=Number(unit.params?.timeoutSeconds??0)*1000;const start=Date.now();
     const targetJob=typeof unit.params?.jobName==='string'?unit.params.jobName.trim():'';
@@ -202,6 +222,209 @@ export class ExecutionEngine{
     try{await this.hooks.onUnitLog({stepIndex:ctx.stepCounter,unit,result,frame,rois,outputRegions,preprocessGroups,runId:ctx.runId,jobName:ctx.job.name})}catch{/* logging failure must not fail inspection */}
   }
   this.hooks.onUnit?.(result,unit)}
+ /** State-machine block (work support / work analysis, 2027-01-01).
+  * Cases are states (label = state name); the current state lives in
+  * a system variable (params.stateVariable) and is written back on
+  * every transition, so it is visible in the settings tab and, when
+  * the variable persists, survives an app restart. Every transition
+  * is recorded as an event {from,to,at,stayMs,reason} and per-state
+  * stay totals are accumulated, which is the raw data for work-time
+  * analysis (core/aggregate.ts). Failure is a reasoned NG with the
+  * event record still in the outputs, never a silent stop. */
+ private async runStateMachine(unit:FlowUnit,ctx:RunContext,results:UnitResult[]):Promise<{outputs:Record<string,Value>;judgement:Judgement}>{
+  const p=unit.params??{};
+  const cases=unit.cases??[];
+  const byName=new Map<string,FlowCase>(cases.map(c=>[c.label,c]));
+  const events:{from:string;to:string;at:string;stayMs:number;reason:string}[]=[];
+  const durations:Record<string,number>={};
+  const reasons:string[]=[];
+  let polls=0;let transitionCount=0;let buttonActions=0;
+  const started=Date.now();
+  let current='';let enteredAt=started;
+  const history:string[]=[];
+  const finish=(judgement:Judgement):{outputs:Record<string,Value>;judgement:Judgement}=>{
+   if(current)durations[current]=(durations[current]??0)+Math.max(0,Date.now()-enteredAt);
+   const outputs:Record<string,Value>={state:current,transitionCount,transitions:events as unknown as Value,stateDurations:durations as unknown as Value,transitionsText:events.map(e=>`${e.from}→${e.to}(${e.reason},${e.stayMs}ms)`).join(' '),stateDurationsText:Object.entries(durations).map(([s,ms])=>`${s}:${ms}ms`).join(' '),polls,elapsedMs:Date.now()-started,...(reasons.length?{judgementReasons:reasons as unknown as Value}:{})};
+   const j=this.judge(unit,outputs,ctx);
+   if(j.reasons.length){reasons.push(...j.reasons);outputs.judgementReasons=reasons as unknown as Value;return{outputs,judgement:'NG'}}
+   return{outputs,judgement};
+  };
+  const fail=(reason:string)=>{reasons.push(reason);return finish('NG')};
+  const stateVariable=typeof p.stateVariable==='string'?p.stateVariable.trim():'';
+  if(!/^system\.[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$/.test(stateVariable))return fail(`状態変数（params.stateVariable）は system.名前 の形式で必須です（現在: ${stateVariable||'未設定'}）`);
+  if(!ctx.variables.has(stateVariable))return fail(`状態変数「${stateVariable}」がシステム変数として宣言されていません（設定タブで文字列変数を追加してください）`);
+  if(!cases.length)return fail('状態一覧（cases）が空です');
+  if(byName.size!==cases.length)return fail('状態名（cases[].label）が重複しています');
+  const initialState=typeof p.initialState==='string'?p.initialState.trim():'';
+  if(initialState&&!byName.has(initialState))return fail(`開始状態「${initialState}」が状態一覧にありません`);
+  const maxTransitions=Number(p.maxTransitions??100);
+  if(!Number.isFinite(maxTransitions)||maxTransitions<1)return fail(`最大遷移回数（params.maxTransitions）が不正です: ${String(p.maxTransitions)}`);
+  const timeoutMs=Number(p.timeoutSeconds??0)*1000;
+  if(!Number.isFinite(timeoutMs)||timeoutMs<0)return fail(`全体タイムアウト（params.timeoutSeconds）が不正です: ${String(p.timeoutSeconds)}`);
+  const continuous=p.continuous===true;
+  const pollMs=Number(p.pollIntervalMs??500);
+  if(continuous&&(!Number.isFinite(pollMs)||pollMs<=0))return fail(`監視間隔（params.pollIntervalMs）が不正です: ${String(p.pollIntervalMs)}`);
+  const rawCurrent=ctx.variables.get(stateVariable);
+  current=typeof rawCurrent==='string'?rawCurrent.trim():'';
+  if(!current){
+   if(!initialState)return fail(`状態変数「${stateVariable}」が空で、開始状態（params.initialState）も未設定です`);
+   current=initialState;ctx.variables.set(stateVariable,current);
+  }else if(!byName.has(current)){
+   return fail(`現在状態「${current}」が状態一覧にありません（状態変数を初期値に戻すか、開始状態から再開してください）`);
+  }
+  enteredAt=Date.now();
+  // Guidance hook: one pending promise per state entry. It is raced
+  // against the poll wait and checked after the state's units run,
+  // so a press during execution wins over an automatic transition.
+  let guidancePromise:Promise<StateGuidanceResult>|null=null;
+  let guidanceStarted=false;
+  const startGuidance=(kase:FlowCase)=>{
+   guidanceStarted=true;
+   if(ctx.simulation||!this.hooks.onStateGuidance||(!continuous&&!kase.guidance)){guidancePromise=null;return}
+   try{
+    guidancePromise=this.hooks.onStateGuidance({blockName:unit.name,state:kase.label,guidance:kase.guidance,states:cases.map(c=>c.label),elapsedMs:Date.now()-enteredAt,buttons:['次へ','戻る','終了']});
+    guidancePromise.catch(()=>{/* surfaced where it is awaited */});
+   }catch(e){guidancePromise=Promise.reject(e);guidancePromise.catch(()=>{})}
+  };
+  const takeGuidance=async():Promise<StateGuidanceResult|null>=>{
+   if(!guidancePromise)return null;
+   const r=await Promise.race([guidancePromise,Promise.resolve(null)]);
+   if(r)guidancePromise=null;
+   return r;
+  };
+  // Wait up to ms, in slices so cancel stays responsive; returns a
+  // button result, 'cancelled', or null when the wait elapsed.
+  const waitSlice=async(ms:number):Promise<StateGuidanceResult|'cancelled'|null>=>{
+   const end=Date.now()+ms;
+   for(;;){
+    if(ctx.cancelled)return 'cancelled';
+    const remain=end-Date.now();
+    if(remain<=0)return null;
+    const sleep=new Promise<void>(resolve=>setTimeout(resolve,Math.min(remain,50)));
+    if(guidancePromise){
+     const r=await Promise.race([guidancePromise.then(v=>({button:v})),sleep.then(()=>null)]);
+     if(r){guidancePromise=null;return r.button}
+    }else await sleep;
+   }
+  };
+  // Perform a transition; returns an error reason or null.
+  const transition=(to:string,reason:string,pushHistory=true):string|null=>{
+   if(!byName.has(to))return `遷移先の状態「${to}」が状態一覧にありません`;
+   if(transitionCount+1>maxTransitions)return `最大遷移回数（${maxTransitions}回）を超えました（状態「${current}」から「${to}」へ遷移できません）`;
+   const stayMs=Math.max(0,Date.now()-enteredAt);
+   durations[current]=(durations[current]??0)+stayMs;
+   events.push({from:current,to,at:formatLocalIso(new Date()),stayMs,reason});
+   if(pushHistory)history.push(current);
+   transitionCount++;
+   current=to;enteredAt=Date.now();guidanceStarted=false;
+   ctx.variables.set(stateVariable,to);
+   return null;
+  };
+  type ButtonOutcome={kind:'transitioned'|'stay'}|{kind:'fail';result:{outputs:Record<string,Value>;judgement:Judgement}};
+  const applyButton=(r:StateGuidanceResult,kase:FlowCase):ButtonOutcome=>{
+   buttonActions++;
+   if(buttonActions>maxTransitions)return{kind:'fail',result:fail(`ボタン遷移が最大遷移回数（${maxTransitions}回）を超えました`)};
+   guidanceStarted=false;
+   if(r.action==='end')return{kind:'fail',result:fail('手順提示画面の「終了」ボタンで終了しました')};
+   if(r.action==='timeout')return{kind:'stay'};
+   let target='';let pushHistory=true;
+   if(r.action==='next'){
+    target=kase.transitions?.[0]?.next??cases[cases.findIndex(c=>c.label===current)+1]?.label??'';
+    if(!target)return{kind:'fail',result:fail(`状態「${current}」には「次へ」の遷移先がありません（遷移を定義するか、状態一覧の後ろに状態を追加してください）`)};
+   }else if(r.action==='back'){
+    const prev=history.pop();
+    if(!prev)return{kind:'stay'}; // already at the first state: stay and keep monitoring
+    target=prev;pushHistory=false;
+   }else{ // goto
+    target=typeof r.next==='string'?r.next:'';
+    if(!byName.has(target))return{kind:'fail',result:fail(`ジャンプ先の状態「${target||'未指定'}」が状態一覧にありません`)};
+    if(target===current)return{kind:'stay'};
+   }
+   const err=transition(target,'button',pushHistory);
+   if(err)return{kind:'fail',result:fail(err)};
+   return{kind:'transitioned'};
+  };
+  for(;;){
+   if(ctx.cancelled)return fail('キャンセルされました');
+   if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
+   const kase=byName.get(current)!;
+   if(!guidanceStarted)startGuidance(kase);
+   let stateError:string|null=null;
+   try{
+    const targetJob=typeof kase.jobName==='string'?kase.jobName.trim():'';
+    if(targetJob)await this.callSubJob(targetJob,undefined,Number(p.maxDepth??10),ctx);
+    else await this.execUnits(kase.units??[],ctx,results);
+   }catch(e){
+    if(e instanceof BreakSignal||e instanceof ContinueSignal||e instanceof EndSignal)throw e;
+    stateError=e instanceof Error?e.message:String(e);
+   }
+   if(ctx.cancelled)return fail('キャンセルされました');
+   if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
+   if(stateError){
+    if(kase.errorNext){const err=transition(kase.errorNext,'error');if(err)return fail(err);continue}
+    return fail(`状態「${current}」でエラー: ${stateError}`);
+   }
+   if(kase.terminal)return finish('OK');
+   // A button pressed while the state's units ran wins over the
+   // automatic transition below.
+   let pressed:StateGuidanceResult|null=null;
+   try{pressed=await takeGuidance()}catch(e){return fail(`手順提示フックでエラー: ${e instanceof Error?e.message:String(e)}`)}
+   if(pressed&&pressed.action!=='timeout'){
+    const outcome=applyButton(pressed,kase);
+    if(outcome.kind==='fail')return outcome.result;
+    continue;
+   }
+   if(kase.timeoutSeconds!==undefined&&kase.timeoutSeconds>0&&Date.now()-enteredAt>=kase.timeoutSeconds*1000){
+    if(kase.timeoutNext){const err=transition(kase.timeoutNext,'timeout');if(err)return fail(err);continue}
+    return fail(`状態「${current}」がタイムアウト（${kase.timeoutSeconds}秒）しましたが、遷移先（timeoutNext）が未設定です`);
+   }
+   let matched:string|null=null;let conditionError:string|null=null;
+   for(const t of kase.transitions??[]){
+    if(!t.condition?.trim()){matched=t.next;break}
+    try{if(ctx.eval(t.condition)){matched=t.next;break}}catch(e){conditionError=e instanceof Error?e.message:String(e);break}
+   }
+   if(conditionError){
+    if(kase.errorNext){const err=transition(kase.errorNext,'error');if(err)return fail(err);continue}
+    return fail(`状態「${current}」の遷移条件でエラー: ${conditionError}`);
+   }
+   if(matched){const err=transition(matched,'condition');if(err)return fail(err);continue}
+   if(!continuous){
+    // Manual step advance: a guidance state with no matching
+    // transition waits for the operator's button instead of failing.
+    // Without a guidance hook (or in simulation) it is a reasoned NG.
+    if(!guidancePromise)return fail(`状態「${current}」で遷移条件に一致しません（連続監視が無効のため終了します）`);
+    let waited:StateGuidanceResult|'cancelled'|null;
+    try{
+     const stateRemainMs=kase.timeoutSeconds&&kase.timeoutSeconds>0?kase.timeoutSeconds*1000-(Date.now()-enteredAt):Infinity;
+     const overallRemainMs=timeoutMs?timeoutMs-(Date.now()-started):Infinity;
+     waited=await waitSlice(Math.max(0,Math.min(stateRemainMs,overallRemainMs,2147483647)));
+    }catch(e){return fail(`手順提示フックでエラー: ${e instanceof Error?e.message:String(e)}`)}
+    if(waited==='cancelled')return fail('キャンセルされました');
+    if(waited&&waited.action!=='timeout'){
+     const outcome=applyButton(waited,kase);
+     if(outcome.kind==='fail')return outcome.result;
+     continue;
+    }
+    if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
+    if(kase.timeoutNext){const err=transition(kase.timeoutNext,'timeout');if(err)return fail(err);continue}
+    return fail(`状態「${current}」がタイムアウト（${kase.timeoutSeconds}秒）しましたが、遷移先（timeoutNext）が未設定です`);
+   }
+   // Continuous monitoring: wait one poll interval (bounded by the
+   // state / overall deadlines), racing the guidance buttons, then
+   // re-execute the same state.
+   polls++;
+   const stateRemainMs=kase.timeoutSeconds&&kase.timeoutSeconds>0?kase.timeoutSeconds*1000-(Date.now()-enteredAt):Infinity;
+   const overallRemainMs=timeoutMs?timeoutMs-(Date.now()-started):Infinity;
+   let waited:StateGuidanceResult|'cancelled'|null;
+   try{waited=await waitSlice(Math.max(0,Math.min(pollMs,stateRemainMs,overallRemainMs)))}
+   catch(e){return fail(`手順提示フックでエラー: ${e instanceof Error?e.message:String(e)}`)}
+   if(waited==='cancelled')return fail('キャンセルされました');
+   if(waited&&waited.action!=='timeout'){
+    const outcome=applyButton(waited,kase);
+    if(outcome.kind==='fail')return outcome.result;
+   }
+  }
+ }
  private judge(unit:FlowUnit,o:Record<string,Value>,ctx:RunContext):{judgement:Judgement;reasons:string[]}{const p=unit.params??{};const reasons:string[]=[];
   if(o.positionCorrectionError&&p.allowPositionCorrectionFailure!==true&&!(unit.kind==='position-correction'&&p.allowFailure===true))reasons.push('位置補正失敗');
   for(const cond of unit.judgement??[]){const reason=judgeScalarCondition(o,cond);if(reason)reasons.push(reason)}

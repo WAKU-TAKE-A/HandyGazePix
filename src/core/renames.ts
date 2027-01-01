@@ -117,6 +117,10 @@ function renameExprFields(
     cases: u.cases?.map((c) => ({
       ...c,
       condition: renameInExpression(c.condition, oldName, newName, mode),
+      transitions: c.transitions?.map((t) => ({
+        ...t,
+        condition: renameInExpression(t.condition, oldName, newName, mode),
+      })),
     })),
   };
   if (u.params && typeof u.params === 'object') {
@@ -200,7 +204,7 @@ export function decideJobNameEdit(
 }
 
 /** Rename a job; references by name follow (job-call and repeat
- * params.jobName, switch cases[].jobName). Name-first, like
+ * params.jobName, switch/state-machine cases[].jobName). Name-first, like
  * resolution: when a reference carries a jobName, only a name match
  * follows -- a stale jobId next to a different name must not rewrite
  * that reference to the renamed job. The id is followed only for a
@@ -229,7 +233,7 @@ export function renameJob(jobs: Job[], jobId: string, newName: string): Job[] {
             next = { ...next, params: { ...u.params, jobName: newName, ...(u.kind === 'job-call' ? { jobId } : {}) } };
           }
         }
-        if (u.kind === 'switch' && u.cases?.some((c) => old !== '' && c.jobName === old)) {
+        if ((u.kind === 'switch' || u.kind === 'state-machine') && u.cases?.some((c) => old !== '' && c.jobName === old)) {
           next = { ...next, cases: u.cases.map((c) => (old !== '' && c.jobName === old ? { ...c, jobName: newName } : c)) };
         }
         return next;

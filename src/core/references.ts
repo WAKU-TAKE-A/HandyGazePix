@@ -104,6 +104,9 @@ export function collectReferences(system: SystemDef, jobs: Job[]): ReferenceMap 
       }
       for (const kase of unit.cases ?? []) {
         for (const name of roiNamesInExpression(kase.condition, roiNames)) add(map, 'roi', name, ref);
+        for (const t of kase.transitions ?? []) {
+          for (const name of roiNamesInExpression(t.condition, roiNames)) add(map, 'roi', name, ref);
+        }
       }
       const exprParams = [unit.params?.until, unit.params?.expression];
       for (const expr of exprParams) {

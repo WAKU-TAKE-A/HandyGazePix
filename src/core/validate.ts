@@ -630,9 +630,104 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (!cases.length) c.error(`${p}.cases`, '分岐ケース（cases）が空です');
         const defaults = cases.filter((kase: any) => !kase.condition);
         if (defaults.length > 1) c.error(`${p}.cases`, `defaultケース（条件なし）が${defaults.length}個あります。1個にしてください`);
+        // State-only case fields would silently do nothing on a switch.
+        for (const [j, kase] of cases.entries()) {
+          for (const key of ['terminal', 'guidance', 'transitions', 'timeoutSeconds', 'timeoutNext', 'errorNext']) {
+            if (kase?.[key] !== undefined) c.warn(`${p}.cases[${j}].${key}`, `${key}は状態遷移ブロック（state-machine）専用です。分岐（switch）では効きません`, 'ineffective-setting');
+          }
+        }
+      }
+      if (unit.kind === 'state-machine') {
+        const cases = unit.cases ?? [];
+        if (!cases.length) c.error(`${p}.cases`, '状態一覧（cases）が空です');
+        const stateNames = new Set<string>();
+        for (const [j, kase] of cases.entries()) {
+          const kp = `${p}.cases[${j}]`;
+          if (!isValidName(kase?.label)) c.error(`${kp}.label`, `状態名は半角英数・日本語・アンダースコアのみ使えます（現在: ${describeValue(kase?.label)}）`);
+          else if (stateNames.has(kase.label)) c.error(kp, `状態名「${kase.label}」が重複しています`, 'duplicate-name');
+          else stateNames.add(kase.label);
+          if (kase?.condition !== undefined) c.warn(`${kp}.condition`, 'conditionは分岐（switch）専用です。状態遷移ではtransitionsのconditionを使ってください', 'ineffective-setting');
+          if (kase?.terminal !== undefined && typeof kase.terminal !== 'boolean') c.error(`${kp}.terminal`, 'terminalは真偽値でなければなりません');
+          checkStringField(c, `${kp}.guidance`, kase?.guidance, '手順提示文（guidance）');
+          if (kase?.timeoutSeconds !== undefined && !(typeof kase.timeoutSeconds === 'number' && Number.isFinite(kase.timeoutSeconds) && kase.timeoutSeconds >= 0)) {
+            c.error(`${kp}.timeoutSeconds`, '状態タイムアウト（timeoutSeconds）は0以上の数値でなければなりません');
+          }
+          if (kase?.timeoutNext !== undefined && !cases.some((x: any) => x?.label === kase.timeoutNext)) {
+            c.error(`${kp}.timeoutNext`, `タイムアウト遷移先「${String(kase.timeoutNext)}」が状態一覧にありません`, 'broken-reference');
+          }
+          if (kase?.timeoutNext !== undefined && !(kase?.timeoutSeconds > 0)) {
+            c.warn(`${kp}.timeoutNext`, '状態タイムアウト（timeoutSeconds）が未設定のためtimeoutNextは効きません', 'ineffective-setting');
+          }
+          if (kase?.timeoutSeconds > 0 && kase?.timeoutNext === undefined) {
+            c.warn(`${kp}.timeoutSeconds`, 'タイムアウト遷移先（timeoutNext）が未設定です。超過するとNGで終了します', 'ineffective-setting');
+          }
+          if (kase?.errorNext !== undefined && !cases.some((x: any) => x?.label === kase.errorNext)) {
+            c.error(`${kp}.errorNext`, `エラー遷移先「${String(kase.errorNext)}」が状態一覧にありません`, 'broken-reference');
+          }
+          if (kase?.transitions !== undefined && !Array.isArray(kase.transitions)) {
+            c.error(`${kp}.transitions`, 'transitionsは配列でなければなりません');
+          }
+          const transitions = Array.isArray(kase?.transitions) ? kase.transitions : [];
+          if (kase?.terminal && transitions.length) {
+            c.warn(`${kp}.transitions`, '終了状態（terminal）では遷移（transitions）は評価されません', 'ineffective-setting');
+          }
+          transitions.forEach((t: any, ti: number) => {
+            const tp = `${kp}.transitions[${ti}]`;
+            if (!t || typeof t !== 'object') { c.error(tp, '遷移はオブジェクトでなければなりません'); return; }
+            checkUnknownKeys(c, tp, t, ['condition', 'next']);
+            if (typeof t.next !== 'string' || !cases.some((x: any) => x?.label === t.next)) {
+              c.error(`${tp}.next`, `遷移先「${describeValue(t.next)}」が状態一覧にありません`, 'broken-reference');
+            }
+            checkStringField(c, `${tp}.condition`, t.condition, '遷移条件式');
+            if (typeof t.condition === 'string' && t.condition.trim()) checkExpression(c, `${tp}.condition`, t.condition, exprFirst);
+            if (!t.condition?.trim() && ti < transitions.length - 1) {
+              c.warn(tp, '無条件遷移より後の遷移は評価されません', 'ineffective-setting');
+            }
+          });
+        }
+        // terminal absence is a warning, not an error: a continuous
+        // monitoring cycle may legitimately run until the operator
+        // ends it or it is cancelled (both NG), with no OK exit.
+        if (cases.length && !cases.some((kase: any) => kase?.terminal)) {
+          c.warn(`${p}.cases`, '終了状態（terminal=true）がありません。OKで終了する出口がありません（ボタン終了・キャンセルはNG）', 'no-terminal-state');
+        }
+        const stateVariable = unit.params?.stateVariable;
+        if (typeof stateVariable !== 'string' || !/^system\.[A-Za-z0-9_ぁ-んァ-ヶ一-龯々ー]+$/.test(stateVariable.trim())) {
+          c.error(`${p}.params.stateVariable`, '状態変数（params.stateVariable）は system.名前 の形式で必須です');
+        } else if (ctx.system) {
+          const declared = (ctx.system.variables ?? []).find((v: any) => `${v.scope}.${v.name}` === stateVariable.trim());
+          if (!declared) c.reassign(`${p}.params.stateVariable`, `状態変数「${stateVariable.trim()}」がシステム変数として宣言されていません。設定タブで追加してください`);
+          else if (declared.type !== 'string') c.warn(`${p}.params.stateVariable`, `状態変数「${stateVariable.trim()}」の型が文字列（string）ではありません（現在: ${declared.type}）`, 'ineffective-setting');
+        }
+        const initialState = unit.params?.initialState;
+        if (typeof initialState === 'string' && initialState.trim() && !stateNames.has(initialState.trim())) {
+          c.error(`${p}.params.initialState`, `開始状態「${initialState.trim()}」が状態一覧にありません`, 'broken-reference');
+        } else if (!(typeof initialState === 'string' && initialState.trim())) {
+          c.warn(`${p}.params.initialState`, '開始状態（params.initialState）が未設定です。状態変数が空のとき実行時エラーになります', 'ineffective-setting');
+        }
+        if (unit.params?.pollIntervalMs !== undefined && unit.params?.continuous !== true) {
+          c.warn(`${p}.params.pollIntervalMs`, '連続監視（continuous）が無効のため監視間隔（pollIntervalMs）は効きません', 'ineffective-setting');
+        }
+        // Reachability from the initial state via declared transitions
+        // (button goto is a UI affordance and deliberately excluded:
+        // a state only reachable by hand is still a design smell).
+        if (typeof initialState === 'string' && stateNames.has(initialState.trim())) {
+          const reachable = new Set<string>([initialState.trim()]);
+          const queue = [initialState.trim()];
+          while (queue.length) {
+            const cur = cases.find((x: any) => x?.label === queue.pop());
+            const nexts = [...(cur?.transitions ?? []).map((t: any) => t?.next), cur?.timeoutNext, cur?.errorNext];
+            for (const n of nexts) if (typeof n === 'string' && stateNames.has(n) && !reachable.has(n)) { reachable.add(n); queue.push(n); }
+          }
+          for (const [j, kase] of cases.entries()) {
+            if (isValidName(kase?.label) && !reachable.has(kase.label)) {
+              c.warn(`${p}.cases[${j}]`, `状態「${kase.label}」は開始状態から到達できません（ボタンジャンプでのみ到達可能）`, 'unreachable-state');
+            }
+          }
+        }
       }
       for (const [j, kase] of (unit.cases ?? []).entries()) {
-        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'jobName', 'jobId', 'units']);
+        if (kase && typeof kase === 'object') checkUnknownKeys(c, `${p}.cases[${j}]`, kase, ['id', 'label', 'condition', 'jobName', 'jobId', 'units', 'terminal', 'guidance', 'transitions', 'timeoutSeconds', 'timeoutNext', 'errorNext']);
         checkStringField(c, `${p}.cases[${j}].condition`, kase?.condition, '分岐条件式');
         if (typeof kase?.condition === 'string' && kase.condition) checkExpression(c, `${p}.cases[${j}].condition`, kase.condition, exprFirst);
         const caseJobName = typeof kase?.jobName === 'string' ? kase.jobName.trim() : '';

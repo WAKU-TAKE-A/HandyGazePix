@@ -126,8 +126,8 @@ function hasJobName(value: unknown): boolean {
 }
 
 /** Immediate child units that can actually execute. A repeat with an
- * execution job (params.jobName) never runs its body, and a switch
- * case with a jobName never runs its units; the engine has exactly
+ * execution job (params.jobName) never runs its body, and a switch /
+ * state-machine case with a jobName never runs its units; the engine has exactly
  * this behaviour, so reference counting (job cycles, definition
  * deletion, preview planning, expression candidates) must use the
  * same rule instead of walking every child unconditionally. */
@@ -135,7 +135,7 @@ export function executedChildUnits(unit: FlowUnit): FlowUnit[] {
   if (unit.kind === 'repeat') {
     return hasJobName(unit.params?.jobName) ? [] : [...(unit.body ?? [])];
   }
-  if (unit.kind === 'switch') {
+  if (unit.kind === 'switch' || unit.kind === 'state-machine') {
     return (unit.cases ?? []).flatMap((kase) =>
       hasJobName(kase.jobName) ? [] : [...(kase.units ?? [])],
     );

@@ -14,7 +14,7 @@ import { resolveOnnxInputSize } from './src/core/onnx';
 import { invalidateOnnxSessions, probeOnnxInput } from './src/platform/onnxInspect';
 import { MODEL_KIND_LABELS, MODEL_PARAM_DEFS } from './src/core/unitCatalog';
 import { AUTH_MODE_LABELS, SOURCE_KIND_LABELS, enumOptionLabel, sourceKindLabel, stopOnLabel, unitKindLabel } from './src/core/labels';
-import { ExecutionEngine } from './src/core/engine';
+import { ExecutionEngine, type StateGuidanceInfo, type StateGuidanceResult } from './src/core/engine';
 import { collectExecutedUnits, collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById, type InsertTarget, type UnitParent } from './src/core/unitTree';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
@@ -28,6 +28,9 @@ import { isRoiProducerUnit } from './src/core/detectionRegions';
 import { beginOpenCVRunScope, endOpenCVRunScope, preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
 import { VariablesEditor } from './src/ui/VariablesEditor';
+import { StateMachineEditor } from './src/ui/StateMachineEditor';
+import { StateGuidanceSheet } from './src/ui/StateGuidanceSheet';
+import { summarizeRuns, type JobRunStats } from './src/core/aggregate';
 import { BottomPromptSheet } from './src/ui/BottomPromptSheet';
 import { effectiveWaitButtons, type WaitPromptOutcome } from './src/core/waitPrompt';
 import { ExpressionInput } from './src/ui/ExpressionInput';
@@ -41,7 +44,7 @@ import { ResultView } from './src/ui/ResultView';
 import type { CaptureSettings, FlowUnit, FrameRef, Job, ModelDef, ModelKind, Roi, RunResult, SourceKind, SystemDef } from './src/core/types';
 import { communicate } from './src/platform/external';
 import { NATIVE_MODULE_NAMES, checkNativeModule, inspectNative, loadNativeModule, nativeModuleStates } from './src/platform/nativeAdapters';
-import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, copyToModelStorage, modelStorageUri, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
+import { loadDefinitions, clearRuns, runStats, latestRuns, allRunsForJob, loadRuns, saveDefinitions, saveRun, exportTextFile, writeTextFile, copyToMasterStorage, copyToModelStorage, modelStorageUri, saveRegionFile, saveRegionFiles, loadRegionFile, pickDirectoryUri, loadPersistentVariables, savePersistentVariables } from './src/platform/storage';
 import { rasterizePhotoRegion } from './src/platform/rasterize';
 import { cropTemplateImage } from './src/platform/templateImage';
 import { captureFromSource, resetFolderConsumed } from './src/platform/captureSources';
@@ -77,6 +80,7 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'ONNX分類',make:()=>({id:uid('unit'),name:'ONNX分類',kind:'inspection',inspectionType:'onnx-classification',params:{}})},
   {label:'ONNXセグメンテーション',make:()=>({id:uid('unit'),name:'ONNXセグメンテーション',kind:'inspection',inspectionType:'onnx-segmentation',method:'rf-detr',params:{}})},
   {label:'分岐（if / switch）',make:()=>({id:uid('unit'),name:'分岐',kind:'switch',cases:[{id:uid('case'),label:'OK',condition:'true',units:[]},{id:uid('case'),label:'default',units:[]}]})},
+  {label:'状態遷移（作業支援）',make:()=>({id:uid('unit'),name:'状態遷移',kind:'state-machine',params:{stateVariable:'system.状態',initialState:'工程1',continuous:true,pollIntervalMs:500,maxTransitions:100,timeoutSeconds:0,maxDepth:10},cases:[{id:uid('case'),label:'工程1',guidance:'工程1の作業をしてください',transitions:[{next:'工程2'}],units:[]},{id:uid('case'),label:'工程2',guidance:'工程2の作業をしてください',transitions:[{next:'完了'}],units:[]},{id:uid('case'),label:'完了',guidance:'完了しました',terminal:true,units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
   {label:'手動待機',make:()=>({id:uid('unit'),name:'手動待機',kind:'wait',params:{message:'ステップ2',timeoutSeconds:0,timeoutAction:'ng-next'}})},
   {label:'四則演算',make:()=>({id:uid('unit'),name:'四則演算',kind:'arithmetic',params:{expression:'job.NG数 = job.NG数 + 1'}})},
@@ -95,7 +99,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.45';
+const JS_BUILD='2026-12-23.46';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -111,6 +115,7 @@ function AppInner(){
   const [jobId,setJobId]=useState('job-demo');
   const [runCards,setRunCards]=useState<RunResult[]>([]);
   const [stats,setStats]=useState({total:0,ok:0,ng:0,busy:0});
+  const [runAggregate,setRunAggregate]=useState<JobRunStats[]>([]);
   const [status,setStatus]=useState('準備完了');
   const [cameraPosition,setCameraPosition]=useState<'back'|'front'|'external'>('back');
   // Portrait/landscape switching (2026-12-26): app.json orientation
@@ -158,6 +163,7 @@ function AppInner(){
   };
   const openPrompt=(opts:{title?:string;subtitle?:string;message:string;buttons:string[];showCancel?:boolean;timeoutSeconds?:number}):Promise<WaitPromptOutcome>=>new Promise(resolve=>{
     if(promptRef.current)settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1});
+    if(guidanceRef.current)settleGuidance({action:'timeout'});
     const next:PromptState={
       title:opts.title,
       subtitle:opts.subtitle,
@@ -181,6 +187,27 @@ function AppInner(){
     buttons:effectiveWaitButtons(unit.params?.buttons),
     showCancel:unit.params?.showCancel!==false,
     timeoutSeconds:Number(unit.params?.timeoutSeconds??0),
+  });
+  // State-machine guidance sheet (work support): one pending promise
+  // per state entry; a new state replaces the sheet and resolves the
+  // old promise as 'timeout' (no button), matching the engine hook
+  // contract. Cleared when the run ends so a terminal state's sheet
+  // does not linger over the result.
+  type GuidanceState={info:StateGuidanceInfo;resolve:(v:StateGuidanceResult)=>void};
+  const [guidanceState,setGuidanceState]=useState<GuidanceState|null>(null);
+  const guidanceRef=useRef<GuidanceState|null>(null);
+  const settleGuidance=(result:StateGuidanceResult)=>{
+    const cur=guidanceRef.current;
+    guidanceRef.current=null;
+    setGuidanceState(null);
+    cur?.resolve(result);
+  };
+  const openStateGuidance=(info:StateGuidanceInfo):Promise<StateGuidanceResult>=>new Promise(resolve=>{
+    if(guidanceRef.current)settleGuidance({action:'timeout'});
+    const next:GuidanceState={info,resolve};
+    guidanceRef.current=next;
+    setGuidanceState(next);
+    setStatus(`${info.blockName}: ${info.state}`);
   });
   const [insertTarget,setInsertTarget]=useState<InsertTarget|null>(null);
   const [activeSwitchCase,setActiveSwitchCase]=useState<Record<string,string>>({});
@@ -312,7 +339,7 @@ function AppInner(){
               <Button title="↓" disabled={index>=list.length-1} onPress={()=>moveUnitInParent(parent,index,1)}/>
               <Button title="✕" onPress={()=>Alert.alert('ブロック削除',`「${unit.name}」を削除しますか？`,[{text:'キャンセル',style:'cancel'},{text:'削除',style:'destructive',onPress:()=>{updateUnits(deleteUnitById(job.units,unit.id));if(selectedUnit===unit.id)setSelectedUnit(null)}}])}/>
             </View>
-            <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
+            <Text style={styles.meta}>{unitKindLabel(unit.kind,unit.inspectionType)}{unit.kind==='switch'&&switchCases.length?`（${switchCases.length}ケース）`:''}{unit.kind==='state-machine'?`（${(unit.cases??[]).length}状態${unit.params?.continuous?'・連続監視':''}）`:''}{unit.kind==='repeat'?(repeatJobName?`（▶ ${repeatJobName} / 最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${stopOnLabel(String(unit.params?.stopOn??'none'))}）`:`（最大${String(unit.params?.count??unit.params?.maxCount??'?')}回 / ${(unit.body??[]).length}ブロック）`):''}</Text>
           </Pressable>
           {selectedUnit===unit.id&&<View style={styles.detail}>
             <UnitSettingsEditor unit={unit} onPreviewPreprocess={previewPreprocessBlock} imageBlockNames={prior.filter(u=>u.kind==='capture'||u.kind==='preprocess'||u.kind==='position-correction').map(u=>u.name)} blockNames={prior.map(u=>u.name)} roiBlockNames={prior.filter(isRoiProducerUnit).map(u=>u.name)} masters={(system.masterImages??[]).map(m=>({name:m.name,id:m.id}))} onApplyJson={next=>applyUnitJson(unit.id,next)} roiNames={system.rois.map(r=>r.name)} roiShapes={Object.fromEntries(system.rois.map(r=>[r.name,r.shape]))} preprocessDefNames={(system.preprocessDefs??[]).map(d=>d.name)} onEditRoi={editRoi} onEditPreprocess={editPreprocess} onAddPreprocess={()=>{let n=1;while((system.preprocessDefs??[]).some(d=>d.name===`前処理定義${String(n).padStart(3,'0')}`))n++;const name=`前処理定義${String(n).padStart(3,'0')}`;const id=uid('predef');setSystem(prev=>({...prev,preprocessDefs:[...(prev.preprocessDefs??[]),{id,name,steps:[]}]}));setFocusPreprocessId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('preprocess');return name}} onAddRoi={()=>{let n=1;while(system.rois.some(r=>r.name===`ROI${String(n).padStart(3,'0')}`))n++;const name=`ROI${String(n).padStart(3,'0')}`;const id=uid('roi');setSystem(prev=>({...prev,rois:[...prev.rois,{id,name,shape:'rect',x:0,y:0,width:200,height:200,maskMode:'inside',anchor:'full'}]}));setFocusRoiId(id);setOpenIds(prev=>new Set(prev).add(id));setTab('roi');return name}} captureConditions={system.captureUnits.map(c=>({name:c.name,id:c.id}))} modelNames={(system.models??[]).filter(m=>m.kind===requiredModelKind(unit)).map(m=>m.name)} onAddModel={(kind)=>addModel(kind)} onEditModel={editModel} jobNames={jobs.filter(j=>j.id!==job.id).map(j=>j.name)} priorBlocks={prior} variableNames={allVarNames} deletableNames={deletableNames} onDeleteDefinition={deleteDefinition} existingNames={allUnits.filter(u=>u.id!==unit.id).map(u=>u.name)} onChange={next=>{
@@ -381,6 +408,7 @@ function AppInner(){
             </View>}
             <View style={styles.mergeBar}><Text style={styles.mergeBarText}>── {unit.name} 合流 ──</Text></View>
           </View>}
+          {unit.kind==='state-machine'&&<StateMachineEditor unit={unit} onChange={next=>updateUnits(updateUnitById(job.units,unit.id,()=>next))} priorBlocks={prior} variableNames={allVarNames} jobNames={jobs.filter(j=>j.id!==job.id).map(j=>j.name)} renderUnits={(units,caseId)=>renderUnitList(units,{kind:'switch-case',unitId:unit.id,caseId},[...preceding,...list.slice(0,index+1)],depth+1)}/>}
           {unit.kind==='repeat'&&!repeatJobName&&<View style={styles.repeatFrame}>
             <Pressable style={styles.repeatHeader} onPress={()=>setCollapsedRepeats(prev=>({...prev,[unit.id]:!prev[unit.id]}))}>
               <Text style={styles.repeatHeaderText}>繰り返し本体（{(unit.body??[]).length}ブロック）</Text>
@@ -681,6 +709,7 @@ function AppInner(){
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture:(id,unit,opts)=>captureRef.current(id,unit,opts),
     wait:(unit)=>openWaitPrompt(unit),
+    onStateGuidance:(info)=>openStateGuidance(info),
     communicate:(unit)=>communicate(unit),
     inspectNative,
     saveRegion:saveRegionFile,
@@ -918,6 +947,7 @@ function AppInner(){
                   return captureRef.current(captureUnitId,unit,{simulation:Boolean(req.simulation)});
                 },
                 wait:(unit)=>openWaitPrompt(unit),
+                onStateGuidance:(info)=>openStateGuidance(info),
                 communicate:(unit)=>communicate(unit),
                 inspectNative,
                 saveRegion:saveRegionFile,
@@ -1101,11 +1131,12 @@ function AppInner(){
     const src=system.sources.find(x=>x.id===masterFlow.sourceId);
     try{await addMaster(`file://${masterFlow.photo.path}`,masterFlow.photo.width,masterFlow.photo.height,'capture',src?.name);setMasterFlow(null)}catch{/* keep confirm screen for retry */}
   };
-  const refreshRuns=async()=>{try{setStats(await runStats(job.id));setRunCards(await latestRuns(job.id,runFilter,10))}catch(e){logDebug('warn','storage','refresh_runs_failed',{error:e})}};
+  const refreshRuns=async()=>{try{setStats(await runStats(job.id));setRunCards(await latestRuns(job.id,runFilter,10));setRunAggregate(summarizeRuns(await loadRuns()))}catch(e){logDebug('warn','storage','refresh_runs_failed',{error:e})}};
   useEffect(()=>{if(tab==='logs')void refreshRuns()},[tab,job.id,runFilter]);
   // Result display starts at the top: the shared ScrollView keeps its
   // offset from the run controls, which hid the judgement banner.
   useEffect(()=>{if(showResult)mainScrollRef.current?.scrollTo({y:0,animated:false})},[showResult,lastRun]);
+  useEffect(()=>{if(!running&&guidanceRef.current)settleGuidance({action:'timeout'})},[running]);
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(await allRunsForJob(job.id)),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
   const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
@@ -1459,6 +1490,14 @@ function AppInner(){
       {tab==='logs'&&<>
         <Text style={styles.section}>実行ログ</Text>
         <Text>{job.name}: 全{stats.total}件 / OK {stats.ok} / NG {stats.ng}{stats.busy?` / BUSY ${stats.busy}`:''}</Text>
+        <Text style={styles.section}>集計（作業解析）</Text>
+        {runAggregate.length===0&&<Text style={styles.meta}>保存済み実行がありません</Text>}
+        {runAggregate.map(agg=><View key={agg.jobId||agg.jobName} style={styles.card}>
+          <Text style={styles.cardTitle}>{agg.jobName}</Text>
+          <Text>実行{agg.runCount}回 / OK {agg.okCount} / NG {agg.ngCount} / OK率{Math.round(agg.okRate*100)}% / 平均実行時間{(agg.avgDurationMs/1000).toFixed(1)}秒 / 最大{(agg.maxDurationMs/1000).toFixed(1)}秒</Text>
+          {agg.states.length>0&&<Text style={styles.label}>状態別滞在時間</Text>}
+          {agg.states.map(st=><Text key={st.state}>{st.state}: {st.visits}回 / 平均{(st.avgStayMs/1000).toFixed(1)}秒 / 最大{(st.maxStayMs/1000).toFixed(1)}秒 / 合計{(st.totalStayMs/1000).toFixed(1)}秒</Text>)}
+        </View>)}
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
         {collapseControls(runCards.map(r=>r.runId))}
@@ -1541,8 +1580,9 @@ function AppInner(){
     <Modal visible={previewUri!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:landscape?Math.round(windowHeight*0.62):480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
     <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>deleteDefinition('job',id)} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
-    <SelectionPicker visible={insertTarget!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const target=insertTarget;if(!target)return;const t=unitTemplates.find(x=>x.label===label);if(!t)return;const all=collectUnits(job.units);const prior=collectPrecedingUnits(job.units,target);const made=t.make();let n=1;while(all.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=prior.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=prior.filter(x=>x.kind==='inspection').map(x=>x.name);updateUnits(insertUnitIntoTarget(job.units,target,made));setInsertTarget(null)}} onCancel={()=>setInsertTarget(null)}/>
+    <SelectionPicker visible={insertTarget!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const target=insertTarget;if(!target)return;const t=unitTemplates.find(x=>x.label===label);if(!t)return;const all=collectUnits(job.units);const prior=collectPrecedingUnits(job.units,target);const made=t.make();let n=1;while(all.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=prior.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=prior.filter(x=>x.kind==='inspection').map(x=>x.name);if(made.kind==='state-machine'&&!system.variables.some(v=>v.scope==='system'&&v.name==='状態'))setSystem(prev=>prev.variables.some(v=>v.scope==='system'&&v.name==='状態')?prev:{...prev,variables:[...prev.variables,{id:uid('var'),name:'状態',scope:'system',type:'string',initial:[''],persist:true}]});updateUnits(insertUnitIntoTarget(job.units,target,made));setInsertTarget(null)}} onCancel={()=>setInsertTarget(null)}/>
     <SelectionPicker visible={unitMenu!==null} title={`${unitMenu!==null?job.units[unitMenu]?.name??'':''} 操作を選択`} items={['上へ','下へ','コピー','削除']} onPick={action=>{const index=unitMenu;setUnitMenu(null);if(index===null)return;const unit=job.units[index];if(!unit)return;if(action==='上へ'){if(index===0)return;const u=[...job.units];[u[index-1],u[index]]=[u[index],u[index-1]];updateUnits(u)}else if(action==='下へ'){if(index>=job.units.length-1)return;const u=[...job.units];[u[index+1],u[index]]=[u[index],u[index+1]];updateUnits(u)}else if(action==='コピー'){const u=[...job.units];let copyName=`${unit.name}_コピー`;let cn=2;while(u.some(x=>x.name===copyName))copyName=`${unit.name}_コピー${cn++}`;u.splice(index+1,0,{...JSON.parse(JSON.stringify(unit)),id:uid('unit'),name:copyName});updateUnits(u)}else if(action==='削除')updateUnits(job.units.filter((_,i)=>i!==index))}} onCancel={()=>setUnitMenu(null)}/>
+    {guidanceState&&<StateGuidanceSheet info={guidanceState.info} landscape={landscape} onAction={settleGuidance}/>}
     <BottomPromptSheet
       visible={Boolean(promptState)}
       title={promptState?.title}
