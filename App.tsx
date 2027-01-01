@@ -18,7 +18,7 @@ import { ExecutionEngine, type StateGuidanceInfo, type StateGuidanceResult } fro
 import { collectExecutedUnits, collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById, type InsertTarget, type UnitParent } from './src/core/unitTree';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
-import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
+import { appendUnits, exportPackage, findSystemCollisions, importPackage, makePackage, mergeSystemDefinitions, reassignIds, uniqueJobName } from './src/core/package';
 import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
 import { StageTimer } from './src/core/timing';
@@ -99,7 +99,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.50';
+const JS_BUILD='2026-12-23.51';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -216,6 +216,7 @@ function AppInner(){
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
   const [jobPicker,setJobPicker]=useState(false);
+  const [overwritePrompt,setOverwritePrompt]=useState<{items:{key:string;label:string}[];checked:Set<string>;apply:(overwrite:Set<string>)=>void}|null>(null);
   const [jobNameFieldNonce,setJobNameFieldNonce]=useState(0);
   const [roiDrawing,setRoiDrawing]=useState(false);
   // Capture-condition card: which condition's image-source picker is open.
@@ -1212,23 +1213,35 @@ function AppInner(){
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
       const notes=[...result.warnings,...result.needsReassign].map(e=>`${e.path}: ${e.message}`);
-      const doImport=()=>{
+      const doImport=(finalSystem:SystemDef)=>{
         if((pkg.kind==='job'||pkg.kind==='bundle')&&importedJob){
-          setSystem(candidateSystem);
+          setSystem(finalSystem);
           setJobs(candidateJobs);setJobId(importedJob.id);
-          Alert.alert('インポート完了',pkg.kind==='bundle'?`システム定義を置き換え、ジョブ「${importedJob.name}」を追加しました`:`ジョブ「${importedJob.name}」を追加しました`);
+          Alert.alert('インポート完了',pkg.kind==='bundle'?`システム定義を取り込み、ジョブ「${importedJob.name}」を追加しました`:`ジョブ「${importedJob.name}」を追加しました`);
         }else if(pkg.kind==='system'){
-          setSystem(candidateSystem);setJobs(candidateJobs);
-          Alert.alert('インポート完了','システム定義を置き換えました');
+          setSystem(finalSystem);setJobs(candidateJobs);
+          Alert.alert('インポート完了','システム定義を取り込みました');
         }else if(pkg.kind==='units'&&importedJob){
-          setSystem(candidateSystem);setJobs(candidateJobs);setJobId(importedJob.id);
+          setSystem(finalSystem);setJobs(candidateJobs);setJobId(importedJob.id);
           Alert.alert('インポート完了',`ジョブ「${importedJob.name}」にユニットを追加しました`);
         }else{
           Alert.alert('インポート','未対応のパッケージ種別です');
         }
       };
-      if(notes.length)Alert.alert('警告があります',notes.join('\n'),[{text:'やめる',style:'cancel'},{text:'取り込む',onPress:doImport}]);
-      else doImport();
+      const confirmNotes=(finalSystem:SystemDef,finalNotes:string[])=>{
+        if(finalNotes.length)Alert.alert('警告があります',finalNotes.join('\n'),[{text:'やめる',style:'cancel'},{text:'取り込む',onPress:()=>doImport(finalSystem)}]);
+        else doImport(finalSystem);
+      };
+      const collisions=(pkg.kind==='system'||pkg.kind==='bundle')?findSystemCollisions(system,candidateSystem):[];
+      if(collisions.length){
+        setOverwritePrompt({items:collisions,checked:new Set(collisions.map(c=>c.key)),apply:(overwrite)=>{
+          const merged=mergeSystemDefinitions(system,candidateSystem,overwrite) as SystemDef;
+          const mergedPkg=pkg.kind==='bundle'?{...pkg,payload:{system:merged,job:importedJob}}:{...pkg,payload:merged};
+          const mergedResult=validatePackage(mergedPkg,{system:merged,jobs:candidateJobs});
+          if(mergedResult.errors.length){Alert.alert('インポートできません',mergedResult.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
+          confirmNotes(merged,[...mergedResult.warnings,...mergedResult.needsReassign].map(e=>`${e.path}: ${e.message}`));
+        }});
+      }else confirmNotes(candidateSystem,notes);
     }catch(e){logDebug('error','job','import_failed',{error:e});Alert.alert('インポート失敗',e instanceof Error?e.message:String(e))}
   };
 
@@ -1603,6 +1616,22 @@ function AppInner(){
       </>}
     </View></Modal>
     <Modal visible={previewUri!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:landscape?Math.round(windowHeight*0.62):480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
+    <Modal visible={overwritePrompt!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12,backgroundColor:'#f4f6f8'}}>
+      <Text style={styles.section}>上書きするものにチェック</Text>
+      <Text style={styles.meta}>チェックあり＝上書き、なし＝今のまま。新しい定義は追加されます。</Text>
+      <View style={{flexDirection:'row',gap:8,flexWrap:'wrap'}}>
+        <Button title="OK" onPress={()=>{const prompt=overwritePrompt;setOverwritePrompt(null);prompt?.apply(prompt.checked)}}/>
+        <Button title="キャンセル" onPress={()=>setOverwritePrompt(null)}/>
+        <Button title="全選択" onPress={()=>setOverwritePrompt(prev=>prev?{...prev,checked:new Set(prev.items.map(i=>i.key))}:prev)}/>
+        <Button title="全解除" onPress={()=>setOverwritePrompt(prev=>prev?{...prev,checked:new Set<string>()}:prev)}/>
+      </View>
+      <ScrollView style={{flex:1}}>
+        {(overwritePrompt?.items??[]).map(item=><Pressable key={item.key} style={{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12,borderBottomWidth:1,borderBottomColor:'#ddd'}} onPress={()=>setOverwritePrompt(prev=>{if(!prev)return prev;const checked=new Set(prev.checked);if(checked.has(item.key))checked.delete(item.key);else checked.add(item.key);return{...prev,checked}})}>
+          <Text style={{fontSize:22}}>{overwritePrompt?.checked.has(item.key)?'☑':'☐'}</Text>
+          <Text style={{fontSize:16,flex:1}}>{item.label}</Text>
+        </Pressable>)}
+      </ScrollView>
+    </View></Modal>
     <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>deleteDefinition('job',id)} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertTarget!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const target=insertTarget;if(!target)return;const t=unitTemplates.find(x=>x.label===label);if(!t)return;const all=collectUnits(job.units);const prior=collectPrecedingUnits(job.units,target);const made=t.make();let n=1;while(all.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=prior.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=prior.filter(x=>x.kind==='inspection').map(x=>x.name);if(made.kind==='state-machine'&&!system.variables.some(v=>v.scope==='system'&&v.name==='状態'))setSystem(prev=>prev.variables.some(v=>v.scope==='system'&&v.name==='状態')?prev:{...prev,variables:[...prev.variables,{id:uid('var'),name:'状態',scope:'system',type:'string',initial:[''],persist:true}]});updateUnits(insertUnitIntoTarget(job.units,target,made));setInsertTarget(null)}} onCancel={()=>setInsertTarget(null)}/>
