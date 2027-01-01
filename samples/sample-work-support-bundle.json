@@ -198,7 +198,7 @@
             {
               "id": "case-confirm",
               "label": "撮像確認",
-              "guidance": "撮像しました。問題なければ「問題なし」、NGなら「再撮像」",
+              "guidance": "撮像ボタンを押すと静止画を撮ります",
               "transitions": [
                 {
                   "condition": "手動待機001.button = \"問題なし\"",
@@ -209,6 +209,16 @@
                 }
               ],
               "units": [
+                {
+                  "id": "u-wait-0",
+                  "name": "手動待機000",
+                  "kind": "wait",
+                  "params": {
+                    "message": "静止画を撮像します",
+                    "buttons": "撮像する",
+                    "timeoutSeconds": 0
+                  }
+                },
                 {
                   "id": "u-capture-3",
                   "name": "撮像003",
