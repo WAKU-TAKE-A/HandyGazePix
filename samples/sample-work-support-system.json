@@ -55,6 +55,15 @@
         "settings": {
           "captureMode": "snapshot"
         }
+      },
+      {
+        "id": "cap-back-photo",
+        "name": "撮像条件002",
+        "sourceId": "src-back",
+        "focusMode": "center",
+        "settings": {
+          "captureMode": "photo"
+        }
       }
     ],
     "rois": [

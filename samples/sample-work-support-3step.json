@@ -102,7 +102,7 @@
                 "id": "u-capture-3",
                 "name": "撮像003",
                 "kind": "capture",
-                "captureUnitName": "撮像条件001"
+                "captureUnitName": "撮像条件002"
               },
               {
                 "id": "u-wait-1",
