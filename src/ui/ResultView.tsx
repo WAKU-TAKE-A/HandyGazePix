@@ -283,8 +283,16 @@ function judgementColor(j: string): string {
 function displayFrame(run: RunResult, highlightUnit: string | null) {
   const units = run.units;
   if (highlightUnit) {
-    const u = units.find((x) => x.unitName === highlightUnit && x.overlayFrame);
-    if (u?.overlayFrame) return u.overlayFrame;
+    // Last OK occurrence: a monitoring block runs many times, and
+    // its valid frame is the successful poll, not the first one.
+    for (let i = units.length - 1; i >= 0; i--) {
+      const u = units[i];
+      if (u.unitName === highlightUnit && u.overlayFrame && u.judgement === 'OK') return u.overlayFrame;
+    }
+    for (let i = units.length - 1; i >= 0; i--) {
+      const u = units[i];
+      if (u.unitName === highlightUnit && u.overlayFrame) return u.overlayFrame;
+    }
   }
   for (let i = units.length - 1; i >= 0; i--) {
     if (units[i].overlay?.length && units[i].overlayFrame) return units[i].overlayFrame!;
