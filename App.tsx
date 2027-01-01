@@ -51,6 +51,7 @@ import { captureFromSource, resetFolderConsumed } from './src/platform/captureSo
 import { normalizeCapturedImage } from './src/platform/normalizeImage';
 import { saveCredential } from './src/platform/credentials';
 import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
+import { deleteCacheFile, pruneTransientCache } from './src/platform/cacheCleanup';
 import { saveCroppedImages } from './src/platform/imageSave';
 import { addAdbRequestListener, copyFile, deletePath, ensureDir, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
 
@@ -99,7 +100,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.58';
+const JS_BUILD='2026-12-23.59';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -706,7 +707,18 @@ function AppInner(){
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
     throw new Error(`撮像できませんでした（${source.name} / ${source.kind}）。実行タブでカメラが表示されているか確認してください`);
   };
-  const captureRef=useRef(capture);captureRef.current=capture;
+  const lastCaptureUriByBlockRef=useRef(new Map<string,string>());
+  const captureWithCleanup=async(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean}):Promise<FrameRef>=>{
+    const frame=await capture(captureUnitId,unit,options);
+    const key=unit?.name??captureUnitId;
+    const previous=lastCaptureUriByBlockRef.current.get(key);
+    if(frame.uri)lastCaptureUriByBlockRef.current.set(key,frame.uri);
+    // Only the last valid frame per block stays in the cache; a
+    // monitoring loop must not accumulate superseded captures.
+    if(previous&&previous!==frame.uri)void deleteCacheFile(previous);
+    return frame;
+  };
+  const captureRef=useRef(captureWithCleanup);captureRef.current=captureWithCleanup;
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture:(id,unit,opts)=>captureRef.current(id,unit,opts),
     wait:(unit)=>openWaitPrompt(unit),
@@ -817,6 +829,7 @@ function AppInner(){
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
           setLastRun(r);completed=true;
+          void pruneTransientCache(r.units.filter(u=>u.judgement==='OK'&&u.overlayFrame?.uri).map(u=>u.overlayFrame!.uri!));
           if(!simulation)await storePersistentValues(system,job,r.variables);
           setStatus(runCancelledRef.current?`${r.jobName}: 途中終了（${r.judgement}）`:`${r.jobName}: ${r.judgement}`);
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
