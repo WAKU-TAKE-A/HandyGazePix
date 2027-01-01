@@ -27,6 +27,7 @@ import { MLKIT_TYPES } from './src/core/mlkitMask';
 import { isRoiProducerUnit } from './src/core/detectionRegions';
 import { beginOpenCVRunScope, endOpenCVRunScope, preprocessPreview } from './src/platform/opencvInspect';
 import { UnitSettingsEditor } from './src/ui/UnitSettingsEditor';
+import { VariablesEditor } from './src/ui/VariablesEditor';
 import { BottomPromptSheet } from './src/ui/BottomPromptSheet';
 import { effectiveWaitButtons, type WaitPromptOutcome } from './src/core/waitPrompt';
 import { ExpressionInput } from './src/ui/ExpressionInput';
@@ -94,7 +95,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.44';
+const JS_BUILD='2026-12-23.45';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -242,6 +243,7 @@ function AppInner(){
   // refreshed after each run) so pressing run never waits on SQLite
   // before the shutter. null = not loaded yet.
   const persistentCacheRef=useRef<Record<string,unknown>|null>(null);
+  const [persistentDisplay,setPersistentDisplay]=useState<Record<string,unknown>>({});
   const stateRef=useRef({system,jobs,jobId});
   stateRef.current={system,jobs,jobId};
   const job=jobs.find(j=>j.id===jobId)??jobs[0];
@@ -698,9 +700,50 @@ function AppInner(){
   // but never writes back.
   const persistentFromSaved=(sys:SystemDef,j:Job,saved:Record<string,unknown>)=>{const out:Record<string,any>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in saved)out[`${v.scope}.${v.name}`]=saved[`${v.scope}.${v.name}`];return out};
   const persistentValues=async(sys:SystemDef,j:Job)=>{if(!persistentCacheRef.current)persistentCacheRef.current=await loadPersistentVariables();return persistentFromSaved(sys,j,persistentCacheRef.current)};
-  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];persistentCacheRef.current={...(persistentCacheRef.current??{}),...out};await savePersistentVariables(out)};
+  const storePersistentValues=async(sys:SystemDef,j:Job,values:Record<string,unknown>)=>{const out:Record<string,unknown>={};for(const v of [...sys.variables,...j.variables])if(v.persist&&`${v.scope}.${v.name}` in values)out[`${v.scope}.${v.name}`]=values[`${v.scope}.${v.name}`];persistentCacheRef.current={...(persistentCacheRef.current??{}),...out};setPersistentDisplay(persistentCacheRef.current);await savePersistentVariables(out)};
+  const variableCurrentValues={...persistentDisplay,...(lastRun?.variables??{})};
+  const renameVariable=(scope:'system'|'job',oldName:string,newName:string)=>{
+    const esc=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const re=new RegExp(`${scope}\\.${esc(oldName)}(?![\\w\\u3040-\\u30ff\\u3400-\\u9fff])`,'g');
+    const sweep=(value:unknown):unknown=>{
+      if(typeof value==='string')return value.replace(re,`${scope}.${newName}`);
+      if(Array.isArray(value))return value.map(sweep);
+      if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,sweep(v)]));
+      return value;
+    };
+    if(scope==='system')setSystem(prev=>({...prev,variables:prev.variables.map(v=>v.name===oldName?{...v,name:newName}:v)}));
+    setJobs(prev=>prev.map(j=>{
+      const swept=sweep(j) as Job;
+      if(scope==='job'&&j.id===job.id)swept.variables=j.variables.map(v=>v.name===oldName?{...v,name:newName}:v);
+      return swept;
+    }));
+    const oldKey=`${scope}.${oldName}`,newKey=`${scope}.${newName}`;
+    if(persistentCacheRef.current&&oldKey in persistentCacheRef.current){
+      const next={...persistentCacheRef.current,[newKey]:persistentCacheRef.current[oldKey]};
+      delete next[oldKey];
+      persistentCacheRef.current=next;setPersistentDisplay(next);
+      void savePersistentVariables({[newKey]:next[newKey]});
+    }
+  };
+  const deleteVariable=(scope:'system'|'job',variable:{id:string;name:string})=>{
+    const key=`${scope}.${variable.name}`;
+    const esc=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    const re=new RegExp(`${scope}\\.${esc(variable.name)}(?![\\w\\u3040-\\u30ff\\u3400-\\u9fff])`);
+    const targetJobs=scope==='job'?jobs.filter(j=>j.id===job.id):jobs;
+    const referrers=targetJobs.filter(j=>re.test(JSON.stringify({...j,variables:[]})) ).map(j=>j.name);
+    if(referrers.length){Alert.alert('削除できません',`「${key}」は参照中のため削除できません（参照元: ${referrers.join('、')}）`);return}
+    if(scope==='system')setSystem(prev=>({...prev,variables:prev.variables.filter(v=>v.id!==variable.id)}));
+    else setJobs(prev=>prev.map(j=>j.id===job.id?{...j,variables:j.variables.filter(v=>v.id!==variable.id)}:j));
+  };
+  const resetVariableValue=(scope:'system'|'job',variable:{name:string;initial:unknown[]})=>{
+    const key=`${scope}.${variable.name}`;
+    const value=variable.initial.length===1?variable.initial[0]:[...variable.initial];
+    persistentCacheRef.current={...(persistentCacheRef.current??{}),[key]:value};
+    setPersistentDisplay(persistentCacheRef.current);
+    void savePersistentVariables({[key]:value});
+  };
   // Load persistent variables once at startup, off the shutter path.
-  useEffect(()=>{loadPersistentVariables().then(v=>{persistentCacheRef.current=v}).catch(()=>{})},[]);
+  useEffect(()=>{loadPersistentVariables().then(v=>{persistentCacheRef.current=v;setPersistentDisplay(v)}).catch(()=>{})},[]);
   const hasSaveLogUnit=(units:FlowUnit[]):boolean=>units.some(u=>u.saveLog||hasSaveLogUnit(u.body??[])||(u.cases??[]).some(c=>hasSaveLogUnit(c.units)));
 
   const cancelRun=()=>{
@@ -1162,6 +1205,7 @@ function AppInner(){
           variableNames={[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`)}
           onChange={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}
         />
+        <VariablesEditor title="ジョブ変数" note="このジョブの中だけで使う変数です。式では job.名前 で参照し、四則演算ブロックで代入できます。永続化すると実行をまたいで値を保持します。" scope="job" variables={job.variables} currentValues={variableCurrentValues} onChange={variables=>updateJob({...job,variables})} onRename={(oldName,newName)=>renameVariable('job',oldName,newName)} onDelete={v=>deleteVariable('job',v)} onResetValue={v=>resetVariableValue('job',v)} makeId={()=>uid('var')}/>
         <Text style={styles.label}>ジョブの正常性</Text>
         {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
           {jobHealth.errors.map((e,i)=><Text key={`e${i}`} style={{color:'red'}}>エラー: {e.path}: {e.message}</Text>)}
@@ -1419,6 +1463,7 @@ function AppInner(){
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
         {collapseControls(runCards.map(r=>r.runId))}
         {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
+        <VariablesEditor title="システム変数（グローバル）" note="全ジョブ共通の変数です。式では system.名前 で参照し、四則演算ブロックで代入できます。状態遷移の状態や累計カウンタはここに置き、永続化するとアプリ再起動後も値を保持します。" scope="system" variables={system.variables} currentValues={variableCurrentValues} onChange={variables=>setSystem({...system,variables})} onRename={(oldName,newName)=>renameVariable('system',oldName,newName)} onDelete={v=>deleteVariable('system',v)} onResetValue={v=>resetVariableValue('system',v)} makeId={()=>uid('var')}/>
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
