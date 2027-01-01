@@ -51,7 +51,10 @@
         "id": "cap-back",
         "name": "撮像条件001",
         "sourceId": "src-back",
-        "focusMode": "center"
+        "focusMode": "center",
+        "settings": {
+          "captureMode": "snapshot"
+        }
       }
     ],
     "rois": [
