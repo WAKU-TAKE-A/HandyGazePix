@@ -8,7 +8,9 @@
 2. コード待ち：2Dコードが映る（コード読取）と自動で次へ
 3. 撮像確認：撮像して「問題なし」で完了、「再撮像」で撮り直し
 
-先に sample-work-support-system.json をインポートし（システム定義を置き換えます）、
-次に sample-work-support-3step.json をインポートしてください。
+sample-work-support-bundle.json（システム設定＋ジョブ設定の1ファイル統合版）を
+インポートしてください。システム定義を置き換え、ジョブを追加します。
+個別ファイル（sample-work-support-system.json / sample-work-support-3step.json）も
+残してあります。
 状態が途中で止まった場合は、設定タブで `system.状態` の
 現在値を初期値（空）に戻すと最初から始まります。

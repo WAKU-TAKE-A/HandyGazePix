@@ -16,7 +16,7 @@ export const SCHEMA_VERSION = 2;
 export interface ExportPackage {
   format: 'handygazepix';
   schemaVersion: number;
-  kind: 'job' | 'units' | 'system';
+  kind: 'job' | 'units' | 'system' | 'bundle';
   exportedAt?: string;
   payload: unknown;
   assets?: Record<string, string>;

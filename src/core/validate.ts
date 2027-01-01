@@ -959,6 +959,26 @@ export function validatePackage(pkg: any, ctx: ValidationContext = {}): Validati
       }
     }
   }
+  else if (pkg.kind === 'bundle') {
+    // One file carrying both halves: payload {system, job}. The system
+    // replaces the current one and the job is added, atomically.
+    if (!pkg.payload || typeof pkg.payload !== 'object' || !pkg.payload.system || !pkg.payload.job) {
+      c.error('package.payload', 'bundleパッケージのpayloadは {system, job} でなければなりません');
+    } else {
+      merge(validateSystem(pkg.payload.system));
+      merge(validateJob(pkg.payload.job, { system: pkg.payload.system, jobs: ctx.jobs }));
+      for (const existing of ctx.jobs ?? []) {
+        if (existing.id === pkg.payload.job.id) continue;
+        const r = validateJob(existing, { system: pkg.payload.system, jobs: ctx.jobs });
+        for (const issue of r.needsReassign) {
+          c.needsReassign.push({ ...issue, message: `既存ジョブ「${existing.name}」: ${issue.message}` });
+        }
+        for (const issue of r.errors) {
+          c.needsReassign.push({ level: 'warning', path: issue.path, code: 'needs-reassign', message: `既存ジョブ「${existing.name}」が新システムで不正になります: ${issue.message}` });
+        }
+      }
+    }
+  }
   else if (pkg.kind === 'units') {
     if (!Array.isArray(pkg.payload)) c.error('package.payload', 'unitsパッケージのpayloadは配列でなければなりません');
     else merge(validateJob({ name: 'import', units: pkg.payload, finalJudgementExpression: 'true', imageSave: 'none', variables: [] }, ctx));

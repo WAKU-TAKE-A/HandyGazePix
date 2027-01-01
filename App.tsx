@@ -99,7 +99,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.49';
+const JS_BUILD='2026-12-23.50';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -891,6 +891,18 @@ function AppInner(){
                 {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
                 pkg.payload=importedJob;
+              }else if(pkg.kind==='bundle'){
+                const bundlePayload=pkg.payload as {system:SystemDef;job:Job};
+                const bundleSystem=reassignIds(bundlePayload.system) as SystemDef;
+                importedJob=reassignIds(bundlePayload.job) as Job;
+                importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
+                let migrated=migrateInlinePreprocess(bundleSystem,[...cur.jobs,importedJob]);
+                migrated=migrateInlineRois(migrated.system,migrated.jobs);
+                migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
+                candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+                pkg.payload={system:candidateSystem,job:importedJob};
               }else if(pkg.kind==='system'){
                 const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
                 {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}
@@ -1139,6 +1151,7 @@ function AppInner(){
   useEffect(()=>{if(!running&&guidanceRef.current)settleGuidance({action:'timeout'})},[running]);
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(await allRunsForJob(job.id)),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
+  const exportBundle=async()=>{const bytes=exportPackage(makePackage('bundle',{system,job}));const uri=await exportTextFile(`${job.name}-bundle.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}-bundle.json を出力しました`:'キャンセルしました')};
   const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
   const importFromFile=async()=>{
     const DocumentPicker=loadNativeModule('document-picker');
@@ -1164,6 +1177,18 @@ function AppInner(){
                 {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
         pkg.payload=importedJob;
+      }else if(pkg.kind==='bundle'){
+        const bundlePayload=pkg.payload as {system:SystemDef;job:Job};
+        const bundleSystem=reassignIds(bundlePayload.system) as SystemDef;
+        importedJob=reassignIds(bundlePayload.job) as Job;
+        importedJob.name=uniqueJobName(importedJob.name,jobs.map(j=>j.name));
+        let migrated=migrateInlinePreprocess(bundleSystem,[...jobs,importedJob]);
+        migrated=migrateInlineRois(migrated.system,migrated.jobs);
+        migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+        {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
+        candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+        pkg.payload={system:candidateSystem,job:importedJob};
       }else if(pkg.kind==='system'){
         const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,jobs);return[m.system,m.jobs] as const})());
         {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}
@@ -1188,10 +1213,10 @@ function AppInner(){
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
       const notes=[...result.warnings,...result.needsReassign].map(e=>`${e.path}: ${e.message}`);
       const doImport=()=>{
-        if(pkg.kind==='job'&&importedJob){
+        if((pkg.kind==='job'||pkg.kind==='bundle')&&importedJob){
           setSystem(candidateSystem);
           setJobs(candidateJobs);setJobId(importedJob.id);
-          Alert.alert('インポート完了',`ジョブ「${importedJob.name}」を追加しました`);
+          Alert.alert('インポート完了',pkg.kind==='bundle'?`システム定義を置き換え、ジョブ「${importedJob.name}」を追加しました`:`ジョブ「${importedJob.name}」を追加しました`);
         }else if(pkg.kind==='system'){
           setSystem(candidateSystem);setJobs(candidateJobs);
           Alert.alert('インポート完了','システム定義を置き換えました');
@@ -1244,7 +1269,7 @@ function AppInner(){
           {jobHealth.warnings.map((e,i)=><Text key={`w${i}`} style={{color:'#e65100'}}>警告: {e.path}: {e.message}</Text>)}
         </>}
         {renderUnitList(job.units,{kind:'root'},[],0)}
-        <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
+        <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="システム＋ジョブを1ファイルでエクスポート" onPress={exportBundle}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
