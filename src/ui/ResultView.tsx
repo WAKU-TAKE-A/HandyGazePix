@@ -362,12 +362,15 @@ export function ResultView({
         <Text>撮像画像がないため、結果テキストのみ表示します</Text>
       )}
       {(() => {
-        const frames: { uri: string; unitName: string }[] = [];
+        // One chip per capture block, keeping its last frame: in
+        // continuous monitoring the same block polls many times, and
+        // the frame that matters is the last one (the one whose
+        // result caused the transition), not every poll.
+        const byUnit = new Map<string, { uri: string; unitName: string }>();
         for (const u of run.units) {
-          if (u.overlayFrame?.uri && !frames.some((f) => f.uri === u.overlayFrame!.uri)) {
-            frames.push({ uri: u.overlayFrame.uri, unitName: u.unitName });
-          }
+          if (u.overlayFrame?.uri) byUnit.set(u.unitName, { uri: u.overlayFrame.uri, unitName: u.unitName });
         }
+        const frames = [...byUnit.values()];
         if (frames.length < 2) return null;
         return (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -377,7 +380,7 @@ export function ResultView({
                 style={[styles.smallChip, frame?.uri === f.uri && styles.smallChipActive]}
                 onPress={() => setHighlight(f.unitName)}
               >
-                <Text style={styles.smallChipText}>画像{i + 1}</Text>
+                <Text style={styles.smallChipText}>画像{i + 1}（{f.unitName}）</Text>
               </Pressable>
             ))}
           </View>
