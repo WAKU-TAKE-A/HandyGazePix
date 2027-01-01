@@ -1,0 +1,130 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 2,
+  "kind": "job",
+  "payload": {
+    "id": "job-sample-work-support-3step",
+    "name": "サンプル作業支援3ステップ",
+    "version": 1,
+    "imageSave": "none",
+    "finalJudgementExpression": "状態遷移001.state = \"完了\"",
+    "variables": [],
+    "units": [
+      {
+        "id": "u-state-machine",
+        "name": "状態遷移001",
+        "kind": "state-machine",
+        "params": {
+          "stateVariable": "system.状態",
+          "initialState": "人待ち",
+          "continuous": true,
+          "pollIntervalMs": 500,
+          "maxTransitions": 100,
+          "timeoutSeconds": 0,
+          "maxDepth": 10
+        },
+        "cases": [
+          {
+            "id": "case-person",
+            "label": "人待ち",
+            "guidance": "人が画面に映るのを待っています",
+            "transitions": [
+              {
+                "condition": "顔検出001.count >= 1",
+                "next": "コード待ち"
+              }
+            ],
+            "units": [
+              {
+                "id": "u-capture-1",
+                "name": "撮像001",
+                "kind": "capture",
+                "captureUnitName": "撮像条件001"
+              },
+              {
+                "id": "u-face-1",
+                "name": "顔検出001",
+                "kind": "inspection",
+                "inspectionType": "face",
+                "captureBlockName": "撮像001",
+                "params": {},
+                "roiRefs": [
+                  "ROI002"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "case-code",
+            "label": "コード待ち",
+            "guidance": "2Dコードを画面に映してください",
+            "transitions": [
+              {
+                "condition": "コード読取001.count >= 1",
+                "next": "撮像確認"
+              }
+            ],
+            "units": [
+              {
+                "id": "u-capture-2",
+                "name": "撮像002",
+                "kind": "capture",
+                "captureUnitName": "撮像条件001"
+              },
+              {
+                "id": "u-barcode-1",
+                "name": "コード読取001",
+                "kind": "inspection",
+                "inspectionType": "barcode",
+                "captureBlockName": "撮像002",
+                "params": {},
+                "roiRefs": [
+                  "ROI002"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "case-confirm",
+            "label": "撮像確認",
+            "guidance": "撮像しました。問題なければ「問題なし」、NGなら「再撮像」",
+            "transitions": [
+              {
+                "condition": "手動待機001.button = \"問題なし\"",
+                "next": "完了"
+              },
+              {
+                "next": "撮像確認"
+              }
+            ],
+            "units": [
+              {
+                "id": "u-capture-3",
+                "name": "撮像003",
+                "kind": "capture",
+                "captureUnitName": "撮像条件001"
+              },
+              {
+                "id": "u-wait-1",
+                "name": "手動待機001",
+                "kind": "wait",
+                "params": {
+                  "message": "撮像結果を確認してください",
+                  "buttons": "問題なし,再撮像",
+                  "timeoutSeconds": 0
+                }
+              }
+            ]
+          },
+          {
+            "id": "case-done",
+            "label": "完了",
+            "guidance": "完了しました",
+            "terminal": true,
+            "units": []
+          }
+        ]
+      }
+    ]
+  }
+}

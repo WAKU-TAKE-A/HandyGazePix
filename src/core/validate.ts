@@ -715,7 +715,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           const reachable = new Set<string>([initialState.trim()]);
           const queue = [initialState.trim()];
           while (queue.length) {
-            const cur = cases.find((x: any) => x?.label === queue.pop());
+            const curLabel = queue.pop();
+            const cur = cases.find((x: any) => x?.label === curLabel);
             const nexts = [...(cur?.transitions ?? []).map((t: any) => t?.next), cur?.timeoutNext, cur?.errorNext];
             for (const n of nexts) if (typeof n === 'string' && stateNames.has(n) && !reachable.has(n)) { reachable.add(n); queue.push(n); }
           }
