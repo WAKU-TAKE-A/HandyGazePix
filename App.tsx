@@ -3,7 +3,7 @@ import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet
 import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
-import { createRunnableJob, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, migrateModelUris, uid } from './src/core/defaults';
+import { createRunnableJob, ensureJobPrerequisites, defaultJob, defaultSystem, migrateAreaColorToGray, migrateInlinePreprocess, migrateInlineRois, migrateLegacyNames, migrateMeanFilterSteps, migrateModelUris, uid } from './src/core/defaults';
 import { isTemplateKind, normalizeTemplateRect, requiredModelKind, roiFromTemplateRect, templateRectFromRoi, withDirectModelFile, withTemplateCrop } from './src/core/models';
 import { collectReferences, isReferenced, referrersOf } from './src/core/references';
 import { decideJobNameEdit, renameBlockInJob, renameCaptureUnit, renameImageSource, renameJob, renameMasterImage, renameModel, renamePreprocessDef, renameRoi } from './src/core/renames';
@@ -99,7 +99,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.47';
+const JS_BUILD='2026-12-23.48';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -880,7 +880,7 @@ function AppInner(){
               const raw=JSON.parse(event.body||'{}');
               const bytes=new TextEncoder().encode(JSON.stringify(raw));
               const pkg=importPackage(bytes);
-              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;const areaColorConverted:{jobName:string;unitName:string}[]=[];const modelConverted:{jobName:string;unitName:string;modelName:string}[]=[];
+              let candidateSystem=cur.system;let candidateJobs=cur.jobs;let importedJob:Job|undefined;const importAdded:string[]=[];const areaColorConverted:{jobName:string;unitName:string}[]=[];const modelConverted:{jobName:string;unitName:string;modelName:string}[]=[];
               if(pkg.kind==='job'){
                 importedJob=reassignIds(pkg.payload) as Job;
                 importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
@@ -890,6 +890,7 @@ function AppInner(){
                 {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
                 {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+        {const ensured=ensureJobPrerequisites(candidateSystem,importedJob);candidateSystem=ensured.system;ensured.added.forEach(name=>importAdded.push(name))}
                 pkg.payload=importedJob;
               }else if(pkg.kind==='system'){
                 const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
@@ -922,7 +923,7 @@ function AppInner(){
               setJobs(candidateJobs);
               if(importedJob)setJobId(importedJob.id);
               stateRef.current={system:candidateSystem,jobs:candidateJobs,jobId:importedJob?.id??cur.jobId};
-              reply(200,{ok:true,kind:pkg.kind,jobId:importedJob?.id,jobName:importedJob?.name,warnings:val.warnings,needsReassign:val.needsReassign});
+              reply(200,{ok:true,kind:pkg.kind,jobId:importedJob?.id,jobName:importedJob?.name,addedDefinitions:importAdded,warnings:val.warnings,needsReassign:val.needsReassign});
               return;
             }
             if(event.method==='POST'&&event.path==='/run'){
@@ -1153,7 +1154,7 @@ function AppInner(){
       // Legacy forms (unit.rois / inline preprocess steps, gROI names, mean steps)
       // migrate to system definitions + name references before validation;
       // the candidate is only committed if the import goes ahead.
-      let candidateSystem=system;let candidateJobs=jobs;let importedJob:Job|undefined;const areaColorConverted:{jobName:string;unitName:string}[]=[];const modelConverted:{jobName:string;unitName:string;modelName:string}[]=[];
+      let candidateSystem=system;let candidateJobs=jobs;let importedJob:Job|undefined;const importAdded:string[]=[];const areaColorConverted:{jobName:string;unitName:string}[]=[];const modelConverted:{jobName:string;unitName:string;modelName:string}[]=[];
       if(pkg.kind==='job'){
         importedJob=reassignIds(pkg.payload) as Job;
         importedJob.name=uniqueJobName(importedJob.name,jobs.map(j=>j.name));
@@ -1163,6 +1164,7 @@ function AppInner(){
         {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
                 {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+        {const ensured=ensureJobPrerequisites(candidateSystem,importedJob);candidateSystem=ensured.system;ensured.added.forEach(name=>importAdded.push(name))}
         pkg.payload=importedJob;
       }else if(pkg.kind==='system'){
         const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,jobs);return[m.system,m.jobs] as const})());
@@ -1186,7 +1188,7 @@ function AppInner(){
       if(pkg.kind==='units'&&importedJob){const merged=validateJob(importedJob,{system:candidateSystem,jobs:candidateJobs});result.errors.push(...merged.errors);result.warnings.push(...merged.warnings);result.needsReassign.push(...merged.needsReassign)}
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
-      const notes=[...result.warnings,...result.needsReassign].map(e=>`${e.path}: ${e.message}`);
+      const notes=[...importAdded.map(name=>`不足していたシステム定義を追加します: ${name}`),...result.warnings,...result.needsReassign].map(e=>typeof e==='string'?e:`${e.path}: ${e.message}`);
       const doImport=()=>{
         if(pkg.kind==='job'&&importedJob){
           setSystem(candidateSystem);

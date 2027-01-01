@@ -59,6 +59,45 @@ export function createRunnableJob(system:SystemDef,jobs:Job[]):{system:SystemDef
   return{system:{...system,sources,captureUnits,rois},job};
 }
 
+/** Add missing system definitions an imported job references, so a
+ * sample job runs as-is (semi-automatic import): state-machine state
+ * variables (string, persisted), capture conditions (back camera),
+ * and full-frame ROIs. Existing definitions are never overwritten.
+ * Returns the names that were added, for the import notice. */
+export function ensureJobPrerequisites(system:SystemDef,job:Job):{system:SystemDef;added:string[]}{
+  const added:string[]=[];
+  const sources=[...(system.sources??[])];
+  const captureUnits=[...(system.captureUnits??[])];
+  const rois=[...(system.rois??[])];
+  const variables=[...(system.variables??[])];
+  const units:any[]=[];
+  const walk=(list:any[])=>{for(const u of list){units.push(u);if(u.body)walk(u.body);for(const c of u.cases??[])walk(c.units??[])}};
+  walk(job.units as any[]);
+  for(const u of units){
+    if(u.kind==='state-machine'){
+      const sv=String(u.params?.stateVariable??'').trim();
+      const m=sv.match(/^system\.(.+)$/);
+      if(m&&!variables.some(v=>v.scope==='system'&&v.name===m[1])){
+        variables.push({id:uid('var'),name:m[1],scope:'system',type:'string',initial:[''],persist:true});
+        added.push(`システム変数 ${sv}`);
+      }
+    }
+    if(u.kind==='capture'&&u.captureUnitName&&!captureUnits.some(c=>c.name===u.captureUnitName)){
+      let back=sources.find(s=>s.kind==='phone-back');
+      if(!back){back={id:uid('src'),name:'スマホ背面カメラ',kind:'phone-back',capabilities:['preview','capture','focus']};sources.push(back);added.push('画像ソース スマホ背面カメラ')}
+      captureUnits.push({id:uid('cap'),name:u.captureUnitName,sourceId:back.id,sourceName:back.name,focusMode:'center'});
+      added.push(`撮像条件 ${u.captureUnitName}`);
+    }
+    for(const ref of u.roiRefs??[]){
+      if(!rois.some(r=>r.name===ref)){
+        rois.push({id:uid('roi'),name:ref,shape:'rect',x:0,y:0,width:9999,height:9999,maskMode:'inside',anchor:'full'});
+        added.push(`ROI ${ref}（全画面）`);
+      }
+    }
+  }
+  return{system:{...system,sources,captureUnits,rois,variables},added};
+}
+
 /** Inline job preprocess steps -> system preprocess definition (reference).
  * Recursive: switch cases and repeat bodies included, so no step stays
  * hidden inside a block (editing lives only in the preprocess tab). */
