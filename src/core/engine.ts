@@ -349,10 +349,16 @@ export class ExecutionEngine{
    if(err)return{kind:'fail',result:fail(err)};
    return{kind:'transitioned'};
   };
+  // Result compaction for monitoring: a long wait must not grow the
+  // result list without bound (display and log would blow up). Each
+  // poll that does not transition keeps only the latest result per
+  // block; the poll count itself is in outputs.polls.
+  const pollRepresentatives=new Map<string,UnitResult>();
   for(;;){
    if(ctx.cancelled)return fail('キャンセルされました');
    if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
    const kase=byName.get(current)!;
+   const iterationStart=results.length;
    if(!guidanceStarted)startGuidance(kase);
    let stateError:string|null=null;
    try{
@@ -413,6 +419,15 @@ export class ExecutionEngine{
     if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
     if(kase.timeoutNext){const err=transition(kase.timeoutNext,'timeout');if(err)return fail(err);continue}
     return fail(`状態「${current}」がタイムアウト（${kase.timeoutSeconds}秒）しましたが、遷移先（timeoutNext）が未設定です`);
+   }
+   // Compact this poll's results before waiting: replace the
+   // previous representative of each block with the latest one.
+   const iterationResults=results.splice(iterationStart);
+   for(const r of iterationResults){
+    const old=pollRepresentatives.get(r.unitName);
+    if(old){const idx=results.indexOf(old);if(idx>=0)results.splice(idx,1)}
+    pollRepresentatives.set(r.unitName,r);
+    results.push(r);
    }
    // Continuous monitoring: wait one poll interval (bounded by the
    // state / overall deadlines), racing the guidance buttons, then

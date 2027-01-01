@@ -427,7 +427,10 @@ export function ResultView({
           </Pressable>
         </View>
       )}
-      {run.units.map((u: UnitResult, i: number) => {
+      {run.units.length > 200 && (
+        <Text style={{ fontSize: 12, color: '#888' }}>結果が多いため最後の200件だけ表示しています（全{run.units.length}件）</Text>
+      )}
+      {run.units.slice(-200).map((u: UnitResult, i: number) => {
         const key = `${u.unitId}-${i}`;
         const isOpen = openKeys.has(key);
         const lines = isOpen ? formatOutputsSummary(u.outputs) : [];

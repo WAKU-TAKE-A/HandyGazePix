@@ -4099,3 +4099,13 @@ test('json integrity: definition and block names are unique, references resolve'
   assert.deepEqual(r.errors,[]);
   assert.deepEqual(r.warnings,[]);
 });
+test('state-machine: long monitoring does not grow results without bound',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'監視',transitions:[{condition:'job.回数 >= 50',next:'完了'}],
+     units:[{id:'a1',name:'加算001',kind:'arithmetic',params:{expression:'job.回数 = job.回数 + 1'}}]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ],{continuous:true,pollIntervalMs:1});
+  assert.equal(r.judgement,'OK');
+  assert.ok(smOut(r).polls>=49);
+  assert.ok(r.units.length<=4,`units bounded: ${r.units.length}`);
+});
