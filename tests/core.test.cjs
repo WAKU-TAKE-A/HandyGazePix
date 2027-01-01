@@ -4059,3 +4059,43 @@ test('aggregate: per-job OK rate, duration, per-state stay stats',()=>{
   assert.deepEqual([done.visits,done.avgStayMs],[1,1000]);
   assert.deepEqual(summarizeRuns([]),[]);
 });
+
+// JSON integrity evaluation: samples must validate clean, a bundle must
+// survive export/import unchanged, and names/references must hold.
+const fs=require('node:fs'); const path=require('node:path');
+const pkgApi=require('../.test-build/package.js');
+test('json integrity: all samples validate without errors or warnings',()=>{
+  const dir=path.join(__dirname,'..','samples');
+  const files=fs.readdirSync(dir).filter(f=>f.endsWith('.json'));
+  assert.ok(files.length>=3);
+  for(const f of files){
+    const pkg=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8'));
+    const r=validatePackage(pkg,{system:defaultSystem(),jobs:[]});
+    assert.deepEqual(r.errors,[],`${f} errors`);
+    assert.deepEqual(r.warnings,[],`${f} warnings`);
+  }
+});
+test('json integrity: bundle export/import round-trip is unchanged',()=>{
+  const bundle=JSON.parse(fs.readFileSync(path.join(__dirname,'..','samples','sample-work-support-bundle.json'),'utf8'));
+  const back=pkgApi.importPackage(pkgApi.exportPackage(pkgApi.makePackage('bundle',bundle.payload)));
+  assert.equal(back.kind,'bundle');
+  assert.deepEqual(back.payload,bundle.payload);
+  // Merging the same system into itself changes nothing.
+  const merged=pkgApi.mergeSystemDefinitions(bundle.payload.system,bundle.payload.system,new Set(pkgApi.findSystemCollisions(bundle.payload.system,bundle.payload.system).map(c=>c.key)));
+  assert.deepEqual(merged,bundle.payload.system);
+});
+test('json integrity: definition and block names are unique, references resolve',()=>{
+  const bundle=JSON.parse(fs.readFileSync(path.join(__dirname,'..','samples','sample-work-support-bundle.json'),'utf8'));
+  const system=bundle.payload.system;
+  for(const key of ['sources','captureUnits','rois','preprocessDefs','models','masterImages','variables']){
+    const names=(system[key]??[]).map(d=>d.name);
+    assert.equal(new Set(names).size,names.length,`${key} names unique`);
+  }
+  const unitNames=[];
+  const walk=(units)=>{for(const u of units??[]){unitNames.push(u.name);for(const c of u.cases??[])walk(c.units);walk(u.body)}};
+  walk(bundle.payload.job.units);
+  assert.equal(new Set(unitNames).size,unitNames.length,'block names unique');
+  const r=validateJob(bundle.payload.job,system,[bundle.payload.job]);
+  assert.deepEqual(r.errors,[]);
+  assert.deepEqual(r.warnings,[]);
+});
