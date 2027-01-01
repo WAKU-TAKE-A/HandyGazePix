@@ -324,11 +324,12 @@ export function ResultView({
   const placed: PlacedItem[] = useMemo(() => {
     const out: PlacedItem[] = [];
     for (const u of run.units) {
-      // Only items belonging to the displayed frame size are drawn;
-      // blocks on a different capture appear when their row is tapped.
-      if (frame && u.overlayFrame
-        && (u.overlayFrame.width !== frame.width || u.overlayFrame.height !== frame.height)
-        && highlight !== u.unitName) continue;
+      // Only items drawn on the displayed capture itself: overlay
+      // coordinates belong to the frame the block ran on, so items
+      // from other captures (other states, earlier polls) must not
+      // pile onto the last image. Tap a block row to see its frame.
+      if (frame && u.overlayFrame && u.overlayFrame.uri !== frame.uri) continue;
+      if (frame && !u.overlayFrame) continue;
       for (const item of u.overlay ?? []) out.push({ unitName: u.unitName, item });
     }
     return out;
@@ -360,6 +361,28 @@ export function ResultView({
       ) : (
         <Text>撮像画像がないため、結果テキストのみ表示します</Text>
       )}
+      {(() => {
+        const frames: { uri: string; unitName: string }[] = [];
+        for (const u of run.units) {
+          if (u.overlayFrame?.uri && !frames.some((f) => f.uri === u.overlayFrame!.uri)) {
+            frames.push({ uri: u.overlayFrame.uri, unitName: u.unitName });
+          }
+        }
+        if (frames.length < 2) return null;
+        return (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {frames.map((f, i) => (
+              <Pressable
+                key={f.uri}
+                style={[styles.smallChip, frame?.uri === f.uri && styles.smallChipActive]}
+                onPress={() => setHighlight(f.unitName)}
+              >
+                <Text style={styles.smallChipText}>画像{i + 1}</Text>
+              </Pressable>
+            ))}
+          </View>
+        );
+      })()}
       {onRecapture && (
         <AppButton title="再撮像（プレビューに戻る）" variant="cancel" onPress={onRecapture} />
       )}
@@ -453,5 +476,6 @@ const styles = StyleSheet.create({
   smallChip: {
     backgroundColor: '#e3edf7', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5,
   },
+  smallChipActive: { backgroundColor: '#90caf9' },
   smallChipText: { fontSize: 12, color: '#123c5a', fontWeight: '600' },
 });
