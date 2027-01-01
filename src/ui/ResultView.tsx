@@ -362,15 +362,20 @@ export function ResultView({
         <Text>撮像画像がないため、結果テキストのみ表示します</Text>
       )}
       {(() => {
-        // One chip per capture block, keeping its last frame: in
-        // continuous monitoring the same block polls many times, and
-        // the frame that matters is the last one (the one whose
-        // result caused the transition), not every poll.
+        // Only valid frames: the last OK frame per block. Failed
+        // monitoring polls stay in the log, not on this screen.
         const byUnit = new Map<string, { uri: string; unitName: string }>();
         for (const u of run.units) {
-          if (u.overlayFrame?.uri) byUnit.set(u.unitName, { uri: u.overlayFrame.uri, unitName: u.unitName });
+          if (u.overlayFrame?.uri && u.judgement === 'OK') {
+            byUnit.set(u.unitName, { uri: u.overlayFrame.uri, unitName: u.unitName });
+          }
         }
-        const frames = [...byUnit.values()];
+        const seenUri = new Set<string>();
+        const frames = [...byUnit.values()].filter((f) => {
+          if (seenUri.has(f.uri)) return false;
+          seenUri.add(f.uri);
+          return true;
+        });
         if (frames.length < 2) return null;
         return (
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
