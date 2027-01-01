@@ -100,7 +100,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.61';
+const JS_BUILD='2026-12-23.62';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -1532,7 +1532,7 @@ function AppInner(){
           {liveSaved.lastUri?<Image source={{uri:liveSaved.lastUri}} style={{width:'100%',height:140,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
         </View>}
         <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>
-        <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
+        <Button disabled={running} title={running?'実行中…':`規定回数実行（${system.repeatRunCount??5}回）`} onPress={()=>run(false,system.repeatRunCount??5)}/>
         <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>
         <Button disabled={!running&&!promptState} title="途中終了" onPress={cancelRun}/>
         {lastRun&&lastRun.jobId===job.id&&<Button title="前回の結果を表示" onPress={()=>setShowResult(true)}/>}
@@ -1580,6 +1580,8 @@ function AppInner(){
         <Text style={styles.section}>結果表示</Text>
         <Text style={styles.label}>結果ブロックを一度に表示する数（1〜500、既定20）</Text>
         <TextInput key={`resultpage-${system.resultPageSize??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.resultPageSize??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>500)return;setSystem({...system,resultPageSize:v})}}/>
+        <Text style={styles.label}>規定回数実行の回数（1〜1000、既定5）</Text>
+        <TextInput key={`repeatcount-${system.repeatRunCount??5}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.repeatRunCount??5)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>1000)return;setSystem({...system,repeatRunCount:v})}}/>
         <Text style={styles.section}>ブロックログ出力（オーバーレイ描画上限）</Text>
         <Text style={styles.label}>最大マスク数（1〜200）</Text>
         <TextInput key={`ovmasks-${system.runLog?.overlayMaxMasks??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.runLog?.overlayMaxMasks??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>200)return;setSystem({...system,runLog:{overlayMaxMasks:v,overlayMaxRunsPerMask:system.runLog?.overlayMaxRunsPerMask??3000,overlayMaxBlobs:system.runLog?.overlayMaxBlobs??500}})}}/>

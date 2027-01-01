@@ -94,7 +94,7 @@ export interface FlowUnit { id:string; name:string; kind:UnitKind; saveLog?:bool
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }
-export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; models?:ModelDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; runLog?:{overlayMaxMasks:number; overlayMaxRunsPerMask:number; overlayMaxBlobs:number}; resultPageSize?:number; }
+export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; models?:ModelDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; runLog?:{overlayMaxMasks:number; overlayMaxRunsPerMask:number; overlayMaxBlobs:number}; resultPageSize?:number; repeatRunCount?:number; }
 /** Frame / raster with a domain: `domain` is the valid region of the
  * image (preprocess ROI = domain restriction; outside is invalid/blank,
  * neither 0 nor the raw image). Undefined domain = full frame valid.
