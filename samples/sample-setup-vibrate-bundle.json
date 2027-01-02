@@ -1,0 +1,156 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 2,
+  "kind": "bundle",
+  "payload": {
+    "system": {
+      "version": 2,
+      "masterImages": [],
+      "models": [],
+      "preprocessDefs": [
+        {
+          "id": "pre-def-001",
+          "name": "前処理定義001",
+          "steps": [
+            {
+              "id": "pre-def-diff",
+              "type": "smoothed-difference",
+              "params": {
+                "small_ksize_x": 3,
+                "small_ksize_y": 3,
+                "large_ksize_x": 31,
+                "large_ksize_y": 31,
+                "offset": 128
+              }
+            }
+          ]
+        }
+      ],
+      "debugLog": {
+        "maxFileKiB": 1024,
+        "generations": 10
+      },
+      "runLog": {
+        "overlayMaxMasks": 20,
+        "overlayMaxRunsPerMask": 3000,
+        "overlayMaxBlobs": 500
+      },
+      "sources": [
+        {
+          "id": "src-back",
+          "name": "スマホ背面カメラ",
+          "kind": "phone-back",
+          "capabilities": [
+            "preview",
+            "capture",
+            "focus"
+          ]
+        }
+      ],
+      "captureUnits": [
+        {
+          "id": "cap-back",
+          "name": "撮像条件001",
+          "sourceId": "src-back",
+          "focusMode": "center",
+          "settings": {
+            "captureMode": "snapshot"
+          }
+        },
+        {
+          "id": "cap-back-photo",
+          "name": "撮像条件002",
+          "sourceId": "src-back",
+          "focusMode": "center",
+          "settings": {
+            "captureMode": "photo"
+          }
+        }
+      ],
+      "rois": [
+        {
+          "id": "roi-001",
+          "name": "ROI001",
+          "shape": "rect",
+          "x": 40,
+          "y": 30,
+          "width": 240,
+          "height": 180,
+          "maskMode": "inside"
+        },
+        {
+          "id": "roi-002",
+          "name": "ROI002",
+          "shape": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 9999,
+          "height": 9999,
+          "maskMode": "inside",
+          "anchor": "full"
+        }
+      ],
+      "variables": [
+        {
+          "id": "var-total-ng",
+          "name": "累計NG数",
+          "scope": "system",
+          "type": "number",
+          "initial": [
+            0
+          ],
+          "persist": true
+        },
+        {
+          "id": "var-state",
+          "name": "状態",
+          "scope": "system",
+          "type": "string",
+          "initial": [
+            ""
+          ],
+          "persist": true
+        }
+      ]
+    },
+    "job": {
+      "id": "job-sample-setup-vibrate",
+      "name": "サンプル段取り確認と振動",
+      "version": 1,
+      "imageSave": "none",
+      "finalJudgementExpression": "手動待機001.button = \"完了\"",
+      "variables": [],
+      "units": [
+        {
+          "id": "u-setup-1",
+          "name": "段取り確認001",
+          "kind": "setup-confirm",
+          "params": {
+            "message": "作業前の段取り確認です",
+            "operators": "作業者A,作業者B",
+            "checks": "治具セット済み,初品確認済み,安全確認済み"
+          }
+        },
+        {
+          "id": "u-vibrate-1",
+          "name": "振動001",
+          "kind": "vibrate",
+          "params": {
+            "pattern": "success",
+            "repeat": 1
+          }
+        },
+        {
+          "id": "u-wait-1",
+          "name": "手動待機001",
+          "kind": "wait",
+          "params": {
+            "message": "段取り確認が完了しました。振動は感じましたか？",
+            "buttons": "完了,感じなかった",
+            "timeoutSeconds": 0
+          }
+        }
+      ]
+    }
+  }
+}
