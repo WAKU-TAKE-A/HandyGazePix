@@ -119,7 +119,17 @@
       "version": 1,
       "imageSave": "none",
       "finalJudgementExpression": "状態遷移001.state = \"完了\"",
-      "variables": [],
+      "variables": [
+        {
+          "id": "var-prev-qr",
+          "name": "前回QR",
+          "scope": "job",
+          "type": "string",
+          "initial": [
+            ""
+          ]
+        }
+      ],
       "units": [
         {
           "id": "u-state-machine",
@@ -141,7 +151,7 @@
               "guidance": "QRコードを画面に映してください",
               "transitions": [
                 {
-                  "condition": "コード読取001.count >= 1",
+                  "condition": "コード読取001.count >= 1 and コード読取001.valuesText != job.前回QR",
                   "next": "QR確認"
                 }
               ],
@@ -179,6 +189,14 @@
                 }
               ],
               "units": [
+                {
+                  "id": "u-arith-1",
+                  "name": "計算001",
+                  "kind": "arithmetic",
+                  "params": {
+                    "expression": "job.前回QR = コード読取001.valuesText"
+                  }
+                },
                 {
                   "id": "u-wait-1",
                   "name": "手動待機001",
