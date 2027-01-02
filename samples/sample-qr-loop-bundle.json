@@ -204,7 +204,6 @@
             {
               "id": "case-qr-record",
               "label": "QR記録",
-              "guidance": "QRを記録しました",
               "transitions": [
                 {
                   "next": "撮像か終了"
@@ -254,7 +253,7 @@
               "transitions": [
                 {
                   "condition": "手動待機003.button = \"問題なし\"",
-                  "next": "撮像か終了"
+                  "next": "QR待ち"
                 },
                 {
                   "next": "撮像確認"

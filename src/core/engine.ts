@@ -285,7 +285,12 @@ export class ExecutionEngine{
   let guidanceStarted=false;
   const startGuidance=(kase:FlowCase)=>{
    guidanceStarted=true;
-   if(ctx.simulation||!this.hooks.onStateGuidance||(!continuous&&!kase.guidance)){guidancePromise=null;return}
+   // A state whose units contain a wait prompt shows that prompt
+   // alone; opening the guidance sheet too would flash it and then
+   // close it when the prompt opens. A state without guidance text
+   // is transient (e.g. recording) and gets no sheet either.
+   const hasWait=(kase.units??[]).some(u=>u.kind==='wait');
+   if(ctx.simulation||!this.hooks.onStateGuidance||hasWait||!kase.guidance){guidancePromise=null;return}
    try{
     guidancePromise=this.hooks.onStateGuidance({blockName:unit.name,state:kase.label,guidance:kase.guidance,states:cases.map(c=>c.label),elapsedMs:Date.now()-enteredAt,buttons:['次へ','戻る','終了']});
     guidancePromise.catch(()=>{/* surfaced where it is awaited */});
