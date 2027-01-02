@@ -4128,7 +4128,8 @@ test('state-machine mermaid export',()=>{
     {id:'c2',label:'完了',terminal:true,units:[]},
   ]};
   const text=stateMachineMermaid(unit);
-  assert.match(text,/^stateDiagram-v2/);
+  assert.match(text,/primaryTextColor/);
+  assert.match(text,/stateDiagram-v2/);
   assert.match(text,/state "QR待ち" as s0/);
   assert.match(text,/\[\*\] --> s0/);
   assert.match(text,/s0 --> s1: コード読取001\.count >= 1/);

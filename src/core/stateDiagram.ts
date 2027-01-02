@@ -11,7 +11,12 @@ export function stateMachineMermaid(unit: FlowUnit): string {
   const alias = new Map<string, string>();
   cases.forEach((c, i) => { if (!alias.has(c.label)) alias.set(c.label, `s${i}`); });
   const id = (label: string) => alias.get(label) ?? label;
-  const lines: string[] = ['stateDiagram-v2'];
+  const lines: string[] = [
+    // Pin a light theme with dark text: dark-mode viewers otherwise
+    // render white boxes with invisible white labels.
+    "%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#e3f2fd', 'primaryTextColor': '#000000', 'primaryBorderColor': '#1976d2', 'lineColor': '#333333', 'textColor': '#000000'}}}%%",
+    'stateDiagram-v2',
+  ];
   for (const c of cases) {
     lines.push(`    state "${c.label.replace(/"/g, "'")}" as ${id(c.label)}`);
   }
