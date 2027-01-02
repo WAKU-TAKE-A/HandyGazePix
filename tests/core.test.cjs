@@ -4120,3 +4120,17 @@ test('state-machine: long monitoring does not grow results without bound',async(
   assert.ok(smOut(r).polls>=49);
   assert.ok(r.units.length<=4,`units bounded: ${r.units.length}`);
 });
+
+const {stateMachineMermaid}=require('../.test-build/stateDiagram.js');
+test('state-machine mermaid export',()=>{
+  const unit={id:'u',name:'状態遷移001',kind:'state-machine',params:{initialState:'QR待ち'},cases:[
+    {id:'c1',label:'QR待ち',transitions:[{condition:'コード読取001.count >= 1',next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ]};
+  const text=stateMachineMermaid(unit);
+  assert.match(text,/^stateDiagram-v2/);
+  assert.match(text,/state "QR待ち" as s0/);
+  assert.match(text,/\[\*\] --> s0/);
+  assert.match(text,/s0 --> s1: コード読取001\.count >= 1/);
+  assert.match(text,/s1 --> \[\*\]/);
+});
