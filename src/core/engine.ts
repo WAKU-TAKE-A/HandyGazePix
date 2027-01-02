@@ -13,6 +13,8 @@ import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './ov
 import { resolveByNameOrId } from './captureRefs';
 import { findUnitType } from './unitCatalog';
 import { effectiveWaitButtons, resolveWaitOutcome, type WaitHookResult } from './waitPrompt';
+import { parseSetupList, type SetupConfirmOutcome } from './setupConfirm';
+export type { SetupConfirmOutcome } from './setupConfirm';
 import { isDetectionRoiInspectionType, isRoiProducerUnit, regionsFromDetectionResult } from './detectionRegions';
 import { computeCropRects, type CropRectItem, type ImageSaveFormat, type ImageSaveMaskOutside, type ImageSaveTarget } from './imageSave';
 import { EntityTracker, type CrossLineMode, type TrackOutputMode } from './tracker';
@@ -33,6 +35,8 @@ export type StateGuidanceResult={action:'next'|'back'|'goto'|'end'|'timeout'; ne
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<WaitHookResult>;
+ onSetupConfirm?:(unit:FlowUnit)=>Promise<SetupConfirmOutcome>;
+ onVibrate?:(pattern:string,repeat:number)=>void;
  onStateGuidance?:(info:StateGuidanceInfo)=>Promise<StateGuidanceResult>;
  communicate?:(unit:FlowUnit,ctx:RunContext)=>Promise<Record<string,Value>>;
  inspectNative?:(unit:FlowUnit,frame:FrameRef)=>Promise<Record<string,Value>|null>;
@@ -184,6 +188,28 @@ export class ExecutionEngine{
      if(outcome.abort)throw new EndSignal('NG');
     }
    }
+   else if(unit.kind==='setup-confirm'){
+    const operators=parseSetupList(unit.params?.operators);
+    const checks=parseSetupList(unit.params?.checks);
+    if(ctx.simulation){
+     outputs={operator:operators[0]??'',checksText:checks.join(','),allDone:true,action:'simulated'};
+    }else{
+     if(!this.hooks.onSetupConfirm)throw new Error('段取り確認シートを表示できません（onSetupConfirmフック未配線）');
+     const outcome=await this.hooks.onSetupConfirm(unit);
+     const checked=outcome.checked??[];
+     outputs={operator:outcome.operator??'',checksText:checked.join(','),allDone:checks.every(c=>checked.includes(c)),action:outcome.action};
+     if(outcome.action==='cancelled')throw new EndSignal('NG');
+    }
+   }
+   else if(unit.kind==='vibrate'){
+    const pattern=typeof unit.params?.pattern==='string'&&unit.params.pattern?unit.params.pattern:'success';
+    const repeat=Math.min(10,Math.max(1,Math.round(Number(unit.params?.repeat??1))||1));
+    if(!ctx.simulation){
+     if(!this.hooks.onVibrate)throw new Error('振動できません（onVibrateフック未配線）');
+     this.hooks.onVibrate(pattern,repeat);
+    }
+    outputs={pattern,repeat};
+   }
    else if(unit.kind==='job-call'){try{const r=await this.callSubJob(typeof unit.params?.jobName==='string'?unit.params.jobName:undefined,typeof unit.params?.jobId==='string'?unit.params.jobId:undefined,Number(unit.params?.maxDepth??10),ctx);outputs={judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}}
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
    else if(unit.kind==='communication'||unit.kind==='plc'){
@@ -266,7 +292,12 @@ export class ExecutionEngine{
   if(continuous&&(!Number.isFinite(pollMs)||pollMs<=0))return fail(`監視間隔（params.pollIntervalMs）が不正です: ${String(p.pollIntervalMs)}`);
   const rawCurrent=ctx.variables.get(stateVariable);
   current=typeof rawCurrent==='string'?rawCurrent.trim():'';
-  if(!current){
+  // Default: every run starts at initialState. Resuming from the
+  // persisted state (e.g. after an app restart mid-work) is opt-in
+  // via params.resumeState; otherwise a finished run would leave the
+  // variable at the terminal state and the next run would end at once.
+  if(p.resumeState!==true&&initialState){current=initialState;ctx.variables.set(stateVariable,current)}
+  else if(!current){
    if(!initialState)return fail(`状態変数「${stateVariable}」が空で、開始状態（params.initialState）も未設定です`);
    current=initialState;ctx.variables.set(stateVariable,current);
   }else if(!byName.has(current)){
@@ -280,7 +311,12 @@ export class ExecutionEngine{
   let guidanceStarted=false;
   const startGuidance=(kase:FlowCase)=>{
    guidanceStarted=true;
-   if(ctx.simulation||!this.hooks.onStateGuidance||(!continuous&&!kase.guidance)){guidancePromise=null;return}
+   // A state whose units contain a wait prompt shows that prompt
+   // alone; opening the guidance sheet too would flash it and then
+   // close it when the prompt opens. A state without guidance text
+   // is transient (e.g. recording) and gets no sheet either.
+   const hasWait=(kase.units??[]).some(u=>u.kind==='wait'||u.kind==='setup-confirm');
+   if(ctx.simulation||!this.hooks.onStateGuidance||hasWait||!kase.guidance){guidancePromise=null;return}
    try{
     guidancePromise=this.hooks.onStateGuidance({blockName:unit.name,state:kase.label,guidance:kase.guidance,states:cases.map(c=>c.label),elapsedMs:Date.now()-enteredAt,buttons:['次へ','戻る','終了']});
     guidancePromise.catch(()=>{/* surfaced where it is awaited */});
@@ -344,10 +380,16 @@ export class ExecutionEngine{
    if(err)return{kind:'fail',result:fail(err)};
    return{kind:'transitioned'};
   };
+  // Result compaction for monitoring: a long wait must not grow the
+  // result list without bound (display and log would blow up). Each
+  // poll that does not transition keeps only the latest result per
+  // block; the poll count itself is in outputs.polls.
+  const pollRepresentatives=new Map<string,UnitResult>();
   for(;;){
    if(ctx.cancelled)return fail('キャンセルされました');
    if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
    const kase=byName.get(current)!;
+   const iterationStart=results.length;
    if(!guidanceStarted)startGuidance(kase);
    let stateError:string|null=null;
    try{
@@ -408,6 +450,15 @@ export class ExecutionEngine{
     if(timeoutMs&&Date.now()-started>timeoutMs)return fail(`全体タイムアウト（${timeoutMs/1000}秒）を超えました（状態「${current}」）`);
     if(kase.timeoutNext){const err=transition(kase.timeoutNext,'timeout');if(err)return fail(err);continue}
     return fail(`状態「${current}」がタイムアウト（${kase.timeoutSeconds}秒）しましたが、遷移先（timeoutNext）が未設定です`);
+   }
+   // Compact this poll's results before waiting: replace the
+   // previous representative of each block with the latest one.
+   const iterationResults=results.splice(iterationStart);
+   for(const r of iterationResults){
+    const old=pollRepresentatives.get(r.unitName);
+    if(old){const idx=results.indexOf(old);if(idx>=0)results.splice(idx,1)}
+    pollRepresentatives.set(r.unitName,r);
+    results.push(r);
    }
    // Continuous monitoring: wait one poll interval (bounded by the
    // state / overall deadlines), racing the guidance buttons, then

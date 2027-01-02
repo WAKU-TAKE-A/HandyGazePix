@@ -585,6 +585,10 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (executed) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
         } else if (executed) checkJobTarget(p, targetName, targetId);
       }
+      if (unit.kind === 'setup-confirm') {
+        const checks = typeof unit.params?.checks === 'string' ? unit.params.checks.split(/[,、\r\n]+/).map((x: string) => x.trim()).filter(Boolean) : [];
+        if (!checks.length) c.warn(`${p}.params.checks`, '段取り確認の確認項目（checks）が空です。作業者選択だけの確認になります', 'empty-checks');
+      }
       if (unit.kind === 'arithmetic') {
         checkStringField(c, `${p}.params.expression`, unit.params?.expression, 'params.expression');
         const lines = (typeof unit.params?.expression === 'string' ? unit.params.expression : '').split('\n').filter((l: string) => l.trim());
@@ -708,6 +712,39 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (unit.params?.pollIntervalMs !== undefined && unit.params?.continuous !== true) {
           c.warn(`${p}.params.pollIntervalMs`, '連続監視（continuous）が無効のため監視間隔（pollIntervalMs）は効きません', 'ineffective-setting');
         }
+        // Reverse reachability: when a terminal state exists, every
+        // state should be able to reach one. A state that cannot is
+        // a trap (the flow enters and can never finish OK), and a
+        // non-terminal state with no outgoing transition is a dead
+        // end. Both are structural defects a graph check can see;
+        // whether the flow returns where the operator expects is
+        // intent, which no graph check can judge.
+        {
+          const terminals = cases.filter((kase: any) => kase?.terminal && isValidName(kase?.label)).map((kase: any) => kase.label);
+          if (terminals.length) {
+            const canFinish = new Set<string>(terminals);
+            let grew = true;
+            while (grew) {
+              grew = false;
+              for (const kase of cases) {
+                if (!isValidName(kase?.label) || canFinish.has(kase.label)) continue;
+                const nexts = [...(kase?.transitions ?? []).map((t: any) => t?.next), kase?.timeoutNext, kase?.errorNext];
+                if (nexts.some((n: any) => typeof n === 'string' && canFinish.has(n))) { canFinish.add(kase.label); grew = true; }
+              }
+            }
+            for (const [j, kase] of cases.entries()) {
+              if (isValidName(kase?.label) && !canFinish.has(kase.label)) {
+                c.warn(`${p}.cases[${j}]`, `状態「${kase.label}」からは終了状態へ到達できません（入るとOKで終われない袋小路です）`, 'no-path-to-terminal');
+              }
+            }
+          }
+          for (const [j, kase] of cases.entries()) {
+            const outgoing = [...(kase?.transitions ?? []), kase?.timeoutNext, kase?.errorNext].filter(Boolean);
+            if (isValidName(kase?.label) && !kase?.terminal && outgoing.length === 0) {
+              c.warn(`${p}.cases[${j}]`, `状態「${kase.label}」は終了状態ではなく、遷移先もありません（行き止まりです）`, 'dead-end-state');
+            }
+          }
+        }
         // Reachability from the initial state via declared transitions
         // (button goto is a UI affordance and deliberately excluded:
         // a state only reachable by hand is still a design smell).
@@ -715,7 +752,8 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           const reachable = new Set<string>([initialState.trim()]);
           const queue = [initialState.trim()];
           while (queue.length) {
-            const cur = cases.find((x: any) => x?.label === queue.pop());
+            const curLabel = queue.pop();
+            const cur = cases.find((x: any) => x?.label === curLabel);
             const nexts = [...(cur?.transitions ?? []).map((t: any) => t?.next), cur?.timeoutNext, cur?.errorNext];
             for (const n of nexts) if (typeof n === 'string' && stateNames.has(n) && !reachable.has(n)) { reachable.add(n); queue.push(n); }
           }
@@ -781,7 +819,7 @@ export function validateSystem(system: any): ValidationResult {
     c.error('system', 'システムはオブジェクトでなければなりません');
     return c.result();
   }
-  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'models', 'variables', 'debugLog', 'runLog']);
+  checkUnknownKeys(c, 'system', system, ['version', 'sources', 'captureUnits', 'rois', 'preprocessDefs', 'masterImages', 'models', 'variables', 'debugLog', 'runLog', 'resultPageSize', 'repeatRunCount']);
   const sourceKinds = ['phone-front', 'phone-back', 'usb-uvc', 'axis-vapix', 'onvif', 'image-file', 'folder'];
   const sourceNames = new Set<string>();
   for (const [i, s] of (system.sources ?? []).entries()) {
@@ -906,6 +944,8 @@ export function validateSystem(system: any): ValidationResult {
     }
   }
   checkVariables(c, 'system.variables', system.variables, 'system');
+  if (system.repeatRunCount !== undefined && (typeof system.repeatRunCount !== 'number' || !Number.isInteger(system.repeatRunCount) || system.repeatRunCount < 1 || system.repeatRunCount > 1000)) c.error('system.repeatRunCount', '1〜1000の整数でなければなりません');
+  if (system.resultPageSize !== undefined && (typeof system.resultPageSize !== 'number' || !Number.isInteger(system.resultPageSize) || system.resultPageSize < 1 || system.resultPageSize > 500)) c.error('system.resultPageSize', '1〜500の整数でなければなりません');
   if (system.debugLog) checkUnknownKeys(c, 'system.debugLog', system.debugLog, ['maxFileKiB', 'generations']);
   if (system.runLog) checkUnknownKeys(c, 'system.runLog', system.runLog, ['overlayMaxMasks', 'overlayMaxRunsPerMask', 'overlayMaxBlobs']);
   if (system.debugLog) {
@@ -955,6 +995,26 @@ export function validatePackage(pkg: any, ctx: ValidationContext = {}): Validati
       }
       for (const issue of r.errors) {
         c.needsReassign.push({ level: 'warning', path: issue.path, code: 'needs-reassign', message: `既存ジョブ「${existing.name}」が新システムで不正になります: ${issue.message}` });
+      }
+    }
+  }
+  else if (pkg.kind === 'bundle') {
+    // One file carrying both halves: payload {system, job}. The system
+    // replaces the current one and the job is added, atomically.
+    if (!pkg.payload || typeof pkg.payload !== 'object' || !pkg.payload.system || !pkg.payload.job) {
+      c.error('package.payload', 'bundleパッケージのpayloadは {system, job} でなければなりません');
+    } else {
+      merge(validateSystem(pkg.payload.system));
+      merge(validateJob(pkg.payload.job, { system: pkg.payload.system, jobs: ctx.jobs }));
+      for (const existing of ctx.jobs ?? []) {
+        if (existing.id === pkg.payload.job.id) continue;
+        const r = validateJob(existing, { system: pkg.payload.system, jobs: ctx.jobs });
+        for (const issue of r.needsReassign) {
+          c.needsReassign.push({ ...issue, message: `既存ジョブ「${existing.name}」: ${issue.message}` });
+        }
+        for (const issue of r.errors) {
+          c.needsReassign.push({ level: 'warning', path: issue.path, code: 'needs-reassign', message: `既存ジョブ「${existing.name}」が新システムで不正になります: ${issue.message}` });
+        }
       }
     }
   }

@@ -3901,6 +3901,11 @@ test('state-machine: resume from persisted state variable',async()=>{
     {id:'c2',label:'完了',terminal:true,units:[]},
   ]);
   const eng=new ExecutionEngine(smSystem(),[job],{capture:async()=>auditFrame()});
+  // Default: a leftover terminal state does not end the next run at once.
+  const r0=await eng.run(job.id,false,{initialVariables:{'system.状態':'完了'}});
+  assert.equal(r0.judgement,'OK');
+  assert.equal(smOut(r0).transitionCount,1);
+  job.units[0].params.resumeState=true;
   const r=await eng.run(job.id,false,{initialVariables:{'system.状態':'完了'}});
   assert.equal(r.judgement,'OK');
   assert.equal(smOut(r).transitionCount,0);
@@ -4027,6 +4032,17 @@ test('state-machine validation: variable, destinations, duplicates, reachability
   const v2=validateJob(ok,{system:smSystem(),jobs:[ok]});
   assert.deepEqual(v2.errors,[],JSON.stringify(v2.errors));
   assert.deepEqual(v2.warnings,[],JSON.stringify(v2.warnings));
+  // Trap: a reachable cycle that can never reach the terminal, and
+  // a dead-end state with no outgoing transition.
+  const trap=smJob([
+    {id:'c1',label:'工程1',guidance:'x',transitions:[{next:'工程2'}],units:[]},
+    {id:'c2',label:'工程2',guidance:'x',transitions:[{next:'工程1'}],units:[]},
+    {id:'c3',label:'行き止まり',guidance:'x',units:[]},
+    {id:'c4',label:'完了',terminal:true,units:[]},
+  ]);
+  const v3=validateJob(trap,{system:smSystem(),jobs:[trap]});
+  assert.ok(v3.warnings.some(w=>w.code==='no-path-to-terminal'),JSON.stringify(v3.warnings));
+  assert.ok(v3.warnings.some(w=>w.code==='dead-end-state'),JSON.stringify(v3.warnings));
 });
 
 test('aggregate: per-job OK rate, duration, per-state stay stats',()=>{
@@ -4053,4 +4069,114 @@ test('aggregate: per-job OK rate, duration, per-state stay stats',()=>{
   const done=asm.states.find(s=>s.state==='完了');
   assert.deepEqual([done.visits,done.avgStayMs],[1,1000]);
   assert.deepEqual(summarizeRuns([]),[]);
+});
+
+// JSON integrity evaluation: samples must validate clean, a bundle must
+// survive export/import unchanged, and names/references must hold.
+const fs=require('node:fs'); const path=require('node:path');
+const pkgApi=require('../.test-build/package.js');
+test('json integrity: all samples validate without errors or warnings',()=>{
+  const dir=path.join(__dirname,'..','samples');
+  const files=fs.readdirSync(dir).filter(f=>f.endsWith('.json'));
+  assert.ok(files.length>=3);
+  for(const f of files){
+    const pkg=JSON.parse(fs.readFileSync(path.join(dir,f),'utf8'));
+    const r=validatePackage(pkg,{system:defaultSystem(),jobs:[]});
+    assert.deepEqual(r.errors,[],`${f} errors`);
+    assert.deepEqual(r.warnings,[],`${f} warnings`);
+  }
+});
+test('json integrity: bundle export/import round-trip is unchanged',()=>{
+  const bundle=JSON.parse(fs.readFileSync(path.join(__dirname,'..','samples','sample-work-support-bundle.json'),'utf8'));
+  const back=pkgApi.importPackage(pkgApi.exportPackage(pkgApi.makePackage('bundle',bundle.payload)));
+  assert.equal(back.kind,'bundle');
+  assert.deepEqual(back.payload,bundle.payload);
+  // Merging the same system into itself changes nothing.
+  const merged=pkgApi.mergeSystemDefinitions(bundle.payload.system,bundle.payload.system,new Set(pkgApi.findSystemCollisions(bundle.payload.system,bundle.payload.system).map(c=>c.key)));
+  assert.deepEqual(merged,bundle.payload.system);
+});
+test('json integrity: definition and block names are unique, references resolve',()=>{
+  const bundle=JSON.parse(fs.readFileSync(path.join(__dirname,'..','samples','sample-work-support-bundle.json'),'utf8'));
+  const system=bundle.payload.system;
+  for(const key of ['sources','captureUnits','rois','preprocessDefs','models','masterImages','variables']){
+    const names=(system[key]??[]).map(d=>d.name);
+    assert.equal(new Set(names).size,names.length,`${key} names unique`);
+  }
+  const unitNames=[];
+  const walk=(units)=>{for(const u of units??[]){unitNames.push(u.name);for(const c of u.cases??[])walk(c.units);walk(u.body)}};
+  walk(bundle.payload.job.units);
+  assert.equal(new Set(unitNames).size,unitNames.length,'block names unique');
+  const r=validateJob(bundle.payload.job,system,[bundle.payload.job]);
+  assert.deepEqual(r.errors,[]);
+  assert.deepEqual(r.warnings,[]);
+});
+test('state-machine: long monitoring does not grow results without bound',async()=>{
+  const r=await smRun([
+    {id:'c1',label:'監視',transitions:[{condition:'job.回数 >= 50',next:'完了'}],
+     units:[{id:'a1',name:'加算001',kind:'arithmetic',params:{expression:'job.回数 = job.回数 + 1'}}]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ],{continuous:true,pollIntervalMs:1});
+  assert.equal(r.judgement,'OK');
+  assert.ok(smOut(r).polls>=49);
+  assert.ok(r.units.length<=4,`units bounded: ${r.units.length}`);
+});
+
+const {stateMachineMermaid}=require('../.test-build/stateDiagram.js');
+test('state-machine mermaid export',()=>{
+  const unit={id:'u',name:'状態遷移001',kind:'state-machine',params:{initialState:'QR待ち'},cases:[
+    {id:'c1',label:'QR待ち',transitions:[{condition:'コード読取001.count >= 1',next:'完了'}],units:[]},
+    {id:'c2',label:'完了',terminal:true,units:[]},
+  ]};
+  const text=stateMachineMermaid(unit);
+  assert.match(text,/primaryTextColor/);
+  assert.match(text,/stateDiagram-v2/);
+  assert.match(text,/state "QR待ち" as s0/);
+  assert.match(text,/\[\*\] --> s0/);
+  assert.match(text,/s0 --> s1: コード読取001\.count >= 1/);
+  assert.match(text,/s1 --> \[\*\]/);
+});
+
+test('setup-confirm: simulation outputs, confirmed, cancelled ends NG',async()=>{
+  const mk=(hooks)=>{
+    const system=defSys();const job=defJob();
+    job.units=[{id:'u1',name:'段取り確認001',kind:'setup-confirm',params:{operators:'山田,佐藤',checks:'治具セット済み,初品確認済み',message:'確認'}}];
+    job.finalJudgementExpression='段取り確認001.allDone = true';
+    return {job,engine:new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')},...hooks})};
+  };
+  let called=0;
+  const sim=mk({onSetupConfirm:async()=>{called++;return{action:'confirmed',operator:'佐藤',checked:[]}}});
+  const r1=await sim.engine.run(sim.job.id,true);
+  assert.equal(called,0);
+  assert.equal(r1.judgement,'OK',JSON.stringify(r1.units));
+  assert.equal(r1.units[0].outputs.operator,'山田');
+  assert.equal(r1.units[0].outputs.checksText,'治具セット済み,初品確認済み');
+  assert.equal(r1.units[0].outputs.allDone,true);
+  assert.equal(r1.units[0].outputs.action,'simulated');
+  const real=mk({onSetupConfirm:async()=>({action:'confirmed',operator:'佐藤',checked:['治具セット済み','初品確認済み']})});
+  const r2=await real.engine.run(real.job.id,false);
+  assert.equal(r2.judgement,'OK',JSON.stringify(r2.units));
+  assert.equal(r2.units[0].outputs.operator,'佐藤');
+  assert.equal(r2.units[0].outputs.action,'confirmed');
+  const cancel=mk({onSetupConfirm:async()=>({action:'cancelled',operator:'',checked:[]})});
+  const r3=await cancel.engine.run(cancel.job.id,false);
+  assert.equal(r3.judgement,'NG');
+  const empty=defJob();
+  empty.units=[{id:'u1',name:'段取り確認001',kind:'setup-confirm',params:{operators:'',checks:'',message:'x'}}];
+  const v=validateJob(empty,{system:defSys(),jobs:[empty]});
+  assert.ok(v.warnings.some(w=>w.code==='empty-checks'),JSON.stringify(v.warnings));
+});
+
+test('vibrate: hook called with pattern/repeat, not in simulation',async()=>{
+  const system=defSys();const job=defJob();
+  job.units=[{id:'u1',name:'振動001',kind:'vibrate',params:{pattern:'error',repeat:2}}];
+  job.finalJudgementExpression='振動001.pattern = "error"';
+  const calls=[];
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')},onVibrate:(p,r)=>calls.push([p,r])});
+  const r1=await engine.run(job.id,true);
+  assert.deepEqual(calls,[]);
+  assert.equal(r1.units[0].outputs.pattern,'error');
+  assert.equal(r1.units[0].outputs.repeat,2);
+  const r2=await engine.run(job.id,false);
+  assert.equal(r2.judgement,'OK',JSON.stringify(r2.units));
+  assert.deepEqual(calls,[['error',2]]);
 });

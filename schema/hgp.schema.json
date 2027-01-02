@@ -617,7 +617,7 @@
       "kind": "state-machine",
       "label": "状態遷移（作業支援）",
       "implemented": "js",
-      "note": "cases配列を状態一覧として使う（label=状態名、unitsまたはjobNameがその状態の処理、guidanceが手順提示文、terminal=trueの状態に入ると処理実行後にOK終了）。現在状態はparams.stateVariable（system.名前のシステム変数、必須）に持ち、遷移のたびに書き戻す。空ならinitialStateから開始。transitionsは上から評価し、conditionなしは無条件。一致なしはcontinuous=trueならpollIntervalMs待って同じ状態を再実行（連続監視）、falseならNG。手順提示画面のボタン（次へ/戻る/ジャンプ/終了）でも遷移でき、イベント記録（transitions出力）にreason付きで残る。状態timeoutSeconds超過でtimeoutNextへ、処理例外はerrorNextへ。",
+      "note": "cases配列を状態一覧として使う（label=状態名、unitsまたはjobNameがその状態の処理、guidanceが手順提示文、terminal=trueの状態に入ると処理実行後にOK終了）。現在状態はparams.stateVariable（system.名前のシステム変数、必須）に持ち、遷移のたびに書き戻す。既定は毎回initialStateから開始し、resumeState=trueのときだけ変数の現在値から再開する。transitionsは上から評価し、conditionなしは無条件。一致なしはcontinuous=trueならpollIntervalMs待って同じ状態を再実行（連続監視）、falseならNG。手順提示画面のボタン（次へ/戻る/ジャンプ/終了）でも遷移でき、イベント記録（transitions出力）にreason付きで残る。状態timeoutSeconds超過でtimeoutNextへ、処理例外はerrorNextへ。",
       "params": [
         {
           "key": "stateVariable",
@@ -634,6 +634,14 @@
           "effect": "control",
           "default": "",
           "description": "状態変数が空のときの開始状態（状態一覧の名前）"
+        },
+        {
+          "key": "resumeState",
+          "label": "前回の状態から再開",
+          "type": "boolean",
+          "effect": "control",
+          "default": false,
+          "description": "有効にすると状態変数の現在値から再開する。無効（既定）は毎回initialStateから開始する"
         },
         {
           "key": "continuous",
@@ -905,6 +913,101 @@
           "key": "reason",
           "label": "理由",
           "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "setup-confirm",
+      "label": "段取り確認",
+      "implemented": "js",
+      "note": "作業者選択と確認項目チェックを専用シートで表示し、全項目チェックで「確認完了」が押せる。「途中終了」はジョブをNG終了する。シミュレーションではシートを出さず、作業者は候補の先頭・全項目完了として扱う。",
+      "params": [
+        {
+          "key": "operators",
+          "label": "作業者候補（カンマ区切り・空で選択なし）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: 山田, 佐藤, 鈴木"
+        },
+        {
+          "key": "checks",
+          "label": "確認項目（カンマ区切り）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: 治具セット済み, 初品確認済み"
+        },
+        {
+          "key": "message",
+          "label": "表示文",
+          "type": "string",
+          "effect": "control",
+          "default": "段取りを確認してください"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "operator",
+          "label": "作業者",
+          "type": "string"
+        },
+        {
+          "key": "checksText",
+          "label": "完了項目（カンマ区切り）",
+          "type": "string"
+        },
+        {
+          "key": "allDone",
+          "label": "全項目完了",
+          "type": "boolean"
+        },
+        {
+          "key": "action",
+          "label": "操作",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "vibrate",
+      "label": "振動",
+      "implemented": "js",
+      "note": "画面を見ずに結果を確認するための振動。success=短く1回、error=長め2回、short=短く、long=長く。シミュレーションでは振動しない。",
+      "params": [
+        {
+          "key": "pattern",
+          "label": "パターン",
+          "type": "enum",
+          "options": [
+            "success",
+            "error",
+            "short",
+            "long"
+          ],
+          "effect": "control",
+          "default": "success"
+        },
+        {
+          "key": "repeat",
+          "label": "回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 10,
+          "default": 1
+        }
+      ],
+      "outputs": [
+        {
+          "key": "pattern",
+          "label": "パターン",
+          "type": "string"
+        },
+        {
+          "key": "repeat",
+          "label": "回数",
+          "type": "integer"
         }
       ]
     },
@@ -3819,6 +3922,8 @@
             "break",
             "continue",
             "wait",
+            "setup-confirm",
+            "vibrate",
             "arithmetic",
             "job-call",
             "job-end",
@@ -4177,6 +4282,20 @@
           "items": {
             "$ref": "#/$defs/variable"
           }
+        },
+        "resultPageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 20,
+          "description": "結果ブロックを一度に表示する数"
+        },
+        "repeatRunCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 5,
+          "description": "規定回数実行の回数"
         },
         "finalJudgementExpression": {
           "type": "string",

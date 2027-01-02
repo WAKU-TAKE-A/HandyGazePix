@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, Vibration, View } from 'react-native';
 import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
@@ -18,7 +18,7 @@ import { ExecutionEngine, type StateGuidanceInfo, type StateGuidanceResult } fro
 import { collectExecutedUnits, collectPrecedingUnits, deleteUnitById, insertUnitIntoTarget, moveUnitInList, replaceListAt, updateUnitById, type InsertTarget, type UnitParent } from './src/core/unitTree';
 import { demoRaster } from './src/core/image';
 import { runsToCsv } from './src/core/log';
-import { appendUnits, exportPackage, importPackage, makePackage, reassignIds, uniqueJobName } from './src/core/package';
+import { appendUnits, exportPackage, findSystemCollisions, importPackage, makePackage, mergeSystemDefinitions, reassignIds, uniqueJobName } from './src/core/package';
 import { collectUnits, validateJob, validatePackage } from './src/core/validate';
 import { formatLocalIso } from './src/core/debugLog';
 import { StageTimer } from './src/core/timing';
@@ -32,6 +32,8 @@ import { StateMachineEditor } from './src/ui/StateMachineEditor';
 import { StateGuidanceSheet } from './src/ui/StateGuidanceSheet';
 import { summarizeRuns, type JobRunStats } from './src/core/aggregate';
 import { BottomPromptSheet } from './src/ui/BottomPromptSheet';
+import { SetupConfirmSheet } from './src/ui/SetupConfirmSheet';
+import { parseSetupList, type SetupConfirmOutcome } from './src/core/setupConfirm';
 import { effectiveWaitButtons, type WaitPromptOutcome } from './src/core/waitPrompt';
 import { ExpressionInput } from './src/ui/ExpressionInput';
 import { RoiEditor } from './src/ui/RoiEditor';
@@ -51,6 +53,7 @@ import { captureFromSource, resetFolderConsumed } from './src/platform/captureSo
 import { normalizeCapturedImage } from './src/platform/normalizeImage';
 import { saveCredential } from './src/platform/credentials';
 import { createRunLogSession, finalizeRunLog, saveUnitLog, type RunLogSession } from './src/platform/runLogOutput';
+import { deleteCacheFile, pruneTransientCache } from './src/platform/cacheCleanup';
 import { saveCroppedImages } from './src/platform/imageSave';
 import { addAdbRequestListener, copyFile, deletePath, ensureDir, getExternalFilesDir, isAdbEnabled, resolveAdbResponse, startAdbBridge, stopAdbBridge } from './modules/hgp-vision';
 
@@ -83,6 +86,8 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'状態遷移（作業支援）',make:()=>({id:uid('unit'),name:'状態遷移',kind:'state-machine',params:{stateVariable:'system.状態',initialState:'工程1',continuous:true,pollIntervalMs:500,maxTransitions:100,timeoutSeconds:0,maxDepth:10},cases:[{id:uid('case'),label:'工程1',guidance:'工程1の作業をしてください',transitions:[{next:'工程2'}],units:[]},{id:uid('case'),label:'工程2',guidance:'工程2の作業をしてください',transitions:[{next:'完了'}],units:[]},{id:uid('case'),label:'完了',guidance:'完了しました',terminal:true,units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
   {label:'手動待機',make:()=>({id:uid('unit'),name:'手動待機',kind:'wait',params:{message:'ステップ2',timeoutSeconds:0,timeoutAction:'ng-next'}})},
+  {label:'段取り確認',make:()=>({id:uid('unit'),name:'段取り確認',kind:'setup-confirm',params:{operators:'',checks:'治具セット済み,初品確認済み',message:'段取りを確認してください'}})},
+  {label:'振動',make:()=>({id:uid('unit'),name:'振動',kind:'vibrate',params:{pattern:'success',repeat:1}})},
   {label:'四則演算',make:()=>({id:uid('unit'),name:'四則演算',kind:'arithmetic',params:{expression:'job.NG数 = job.NG数 + 1'}})},
   {label:'通信',make:()=>({id:uid('unit'),name:'通信',kind:'communication',params:{protocol:'http',url:'http://127.0.0.1/',payload:'{}'}})},
   {label:'PLC',make:()=>({id:uid('unit'),name:'PLC',kind:'plc',params:{series:'Q',frame:'3E-binary',host:'192.168.0.10',port:5000,device:'D',address:100,operation:'read',pollIntervalMs:100,edge:'rising',handshake:false}})},
@@ -99,11 +104,11 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.46';
+const JS_BUILD='2026-12-23.69';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
-  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings'>('jobs');
+  const [tab,setTab]=useState<'jobs'|'sources'|'roi'|'preprocess'|'models'|'variables'|'run'|'logs'|'settings'>('jobs');
   // Saving stays off until the initial load finishes (the initial
   // default state must never overwrite definitions.json), and stays
   // off for the session when the file is corrupt (defaults must not
@@ -188,6 +193,37 @@ function AppInner(){
     showCancel:unit.params?.showCancel!==false,
     timeoutSeconds:Number(unit.params?.timeoutSeconds??0),
   });
+  type SetupState={title:string;message:string;operators:string[];checks:string[];resolve:(v:SetupConfirmOutcome)=>void};
+  const [setupState,setSetupState]=useState<SetupState|null>(null);
+  const setupRef=useRef<SetupState|null>(null);
+  const settleSetup=(outcome:SetupConfirmOutcome)=>{
+    const cur=setupRef.current;
+    setupRef.current=null;
+    setSetupState(null);
+    cur?.resolve(outcome);
+  };
+  const openSetupConfirm=(unit:FlowUnit):Promise<SetupConfirmOutcome>=>new Promise(resolve=>{
+    if(setupRef.current)settleSetup({action:'cancelled',operator:'',checked:[]});
+    if(guidanceRef.current)settleGuidance({action:'timeout'});
+    const next:SetupState={
+      title:unit.name,
+      message:String(unit.params?.message??'段取りを確認してください'),
+      operators:parseSetupList(unit.params?.operators),
+      checks:parseSetupList(unit.params?.checks),
+      resolve,
+    };
+    setupRef.current=next;
+    setSetupState(next);
+  });
+  // Vibration patterns (React Native core API, no native module):
+  // success/short = one short buzz, error = two long buzzes,
+  // long = one long buzz. Pattern arrays are [wait, vibrate, ...] ms.
+  const vibratePattern=(pattern:string,repeat:number)=>{
+    const base=pattern==='error'?[0,400,150,400]:pattern==='long'?[0,600]:pattern==='short'?[0,80]:[0,150];
+    const seq:number[]=[];
+    for(let i=0;i<repeat;i++){if(i>0)seq.push(250);seq.push(...base.slice(1))}
+    Vibration.vibrate([0,...seq]);
+  };
   // State-machine guidance sheet (work support): one pending promise
   // per state entry; a new state replaces the sheet and resolves the
   // old promise as 'timeout' (no button), matching the engine hook
@@ -216,6 +252,7 @@ function AppInner(){
   const [openIds,setOpenIds]=useState<Set<string>>(new Set());
   const [picker,setPicker]=useState<null|{title:string;items:SelectionItem[];onPick:(name:string)=>void;onDelete?:(name:string)=>void;deleteNoun?:string}>(null);
   const [jobPicker,setJobPicker]=useState(false);
+  const [overwritePrompt,setOverwritePrompt]=useState<{items:{key:string;label:string}[];checked:Set<string>;apply:(overwrite:Set<string>)=>void}|null>(null);
   const [jobNameFieldNonce,setJobNameFieldNonce]=useState(0);
   const [roiDrawing,setRoiDrawing]=useState(false);
   // Capture-condition card: which condition's image-source picker is open.
@@ -705,10 +742,23 @@ function AppInner(){
     logDebug('error','camera','capture_failed',{source:source.name,kind:source.kind});
     throw new Error(`撮像できませんでした（${source.name} / ${source.kind}）。実行タブでカメラが表示されているか確認してください`);
   };
-  const captureRef=useRef(capture);captureRef.current=capture;
+  const lastCaptureUriByBlockRef=useRef(new Map<string,string>());
+  const captureWithCleanup=async(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean}):Promise<FrameRef>=>{
+    const frame=await capture(captureUnitId,unit,options);
+    const key=unit?.name??captureUnitId;
+    const previous=lastCaptureUriByBlockRef.current.get(key);
+    if(frame.uri)lastCaptureUriByBlockRef.current.set(key,frame.uri);
+    // Only the last valid frame per block stays in the cache; a
+    // monitoring loop must not accumulate superseded captures.
+    if(previous&&previous!==frame.uri)void deleteCacheFile(previous);
+    return frame;
+  };
+  const captureRef=useRef(captureWithCleanup);captureRef.current=captureWithCleanup;
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture:(id,unit,opts)=>captureRef.current(id,unit,opts),
     wait:(unit)=>openWaitPrompt(unit),
+    onSetupConfirm:(unit)=>openSetupConfirm(unit),
+    onVibrate:(pattern,repeat)=>vibratePattern(pattern,repeat),
     onStateGuidance:(info)=>openStateGuidance(info),
     communicate:(unit)=>communicate(unit),
     inspectNative,
@@ -816,6 +866,7 @@ function AppInner(){
           if(session)r.logDir=await finalizeRunLog(session,r);
           await saveRun(r);
           setLastRun(r);completed=true;
+          void pruneTransientCache(r.units.filter(u=>u.judgement==='OK'&&u.overlayFrame?.uri).map(u=>u.overlayFrame!.uri!));
           if(!simulation)await storePersistentValues(system,job,r.variables);
           setStatus(runCancelledRef.current?`${r.jobName}: 途中終了（${r.judgement}）`:`${r.jobName}: ${r.judgement}`);
           logDebug('info','job','run_done',{job:r.jobName,judgement:r.judgement,logDir:r.logDir});
@@ -891,6 +942,18 @@ function AppInner(){
                 {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
                 candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
                 pkg.payload=importedJob;
+              }else if(pkg.kind==='bundle'){
+                const bundlePayload=pkg.payload as {system:SystemDef;job:Job};
+                const bundleSystem=reassignIds(bundlePayload.system) as SystemDef;
+                importedJob=reassignIds(bundlePayload.job) as Job;
+                importedJob.name=uniqueJobName(importedJob.name,cur.jobs.map(j=>j.name));
+                let migrated=migrateInlinePreprocess(bundleSystem,[...cur.jobs,importedJob]);
+                migrated=migrateInlineRois(migrated.system,migrated.jobs);
+                migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+                {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+                {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
+                candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+                pkg.payload={system:candidateSystem,job:importedJob};
               }else if(pkg.kind==='system'){
                 const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,cur.jobs);return[m.system,m.jobs] as const})());
                 {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}
@@ -947,6 +1010,8 @@ function AppInner(){
                   return captureRef.current(captureUnitId,unit,{simulation:Boolean(req.simulation)});
                 },
                 wait:(unit)=>openWaitPrompt(unit),
+                onSetupConfirm:(unit)=>openSetupConfirm(unit),
+                onVibrate:(pattern,repeat)=>vibratePattern(pattern,repeat),
                 onStateGuidance:(info)=>openStateGuidance(info),
                 communicate:(unit)=>communicate(unit),
                 inspectNative,
@@ -1032,12 +1097,12 @@ function AppInner(){
                 buttons?:string[];
                 showCancel?:boolean;
                 timeoutSeconds?:number;
-                tab?:'jobs'|'sources'|'roi'|'preprocess'|'models'|'run'|'logs'|'settings';
+                tab?:'jobs'|'sources'|'roi'|'preprocess'|'models'|'variables'|'run'|'logs'|'settings';
                 jobName?:string;
                 showResult?:boolean;
                 async?:boolean;
               };
-              const validTabs=new Set(['jobs','sources','roi','preprocess','models','run','logs','settings']);
+              const validTabs=new Set(['jobs','sources','roi','preprocess','models','variables','run','logs','settings']);
               if(req.tab&&validTabs.has(req.tab))setTab(req.tab);
               if(req.jobName){
                 const target=cur.jobs.find(j=>j.name===req.jobName);
@@ -1139,6 +1204,7 @@ function AppInner(){
   useEffect(()=>{if(!running&&guidanceRef.current)settleGuidance({action:'timeout'})},[running]);
   const exportCsv=async()=>{const name=`inspection-log-${Date.now()}.csv`;const uri=await exportTextFile(name,runsToCsv(await allRunsForJob(job.id)),'text/csv');Alert.alert('CSV出力',uri?`${name} を出力しました`:'キャンセルしました')};
   const exportJob=async()=>{const bytes=exportPackage(makePackage('job',job));const uri=await exportTextFile(`${job.name}.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}.json を出力しました`:'キャンセルしました')};
+  const exportBundle=async()=>{const bytes=exportPackage(makePackage('bundle',{system,job}));const uri=await exportTextFile(`${job.name}-bundle.json`,new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?`${job.name}-bundle.json を出力しました`:'キャンセルしました')};
   const exportSystem=async()=>{const bytes=exportPackage(makePackage('system',system));const uri=await exportTextFile('system.json',new TextDecoder().decode(bytes),'application/json');Alert.alert('エクスポート',uri?'system.json を出力しました':'キャンセルしました')};
   const importFromFile=async()=>{
     const DocumentPicker=loadNativeModule('document-picker');
@@ -1164,6 +1230,18 @@ function AppInner(){
                 {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
         candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
         pkg.payload=importedJob;
+      }else if(pkg.kind==='bundle'){
+        const bundlePayload=pkg.payload as {system:SystemDef;job:Job};
+        const bundleSystem=reassignIds(bundlePayload.system) as SystemDef;
+        importedJob=reassignIds(bundlePayload.job) as Job;
+        importedJob.name=uniqueJobName(importedJob.name,jobs.map(j=>j.name));
+        let migrated=migrateInlinePreprocess(bundleSystem,[...jobs,importedJob]);
+        migrated=migrateInlineRois(migrated.system,migrated.jobs);
+        migrated=migrateMeanFilterSteps(migrated.system,migrated.jobs);
+        {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);migrated={system:ac.system,jobs:ac.jobs};areaColorConverted.push(...ac.converted)}
+        {const mm=migrateModelUris(migrated.system,migrated.jobs);migrated={system:mm.system,jobs:mm.jobs};modelConverted.push(...mm.converted)}
+        candidateSystem=migrated.system;candidateJobs=migrated.jobs;importedJob=migrated.jobs[migrated.jobs.length-1];
+        pkg.payload={system:candidateSystem,job:importedJob};
       }else if(pkg.kind==='system'){
         const migrated=migrateMeanFilterSteps(...(()=>{const m=migrateInlineRois(reassignIds(pkg.payload) as SystemDef,jobs);return[m.system,m.jobs] as const})());
         {const ac=migrateAreaColorToGray(migrated.system,migrated.jobs);candidateSystem=ac.system;candidateJobs=ac.jobs;areaColorConverted.push(...ac.converted)}
@@ -1187,23 +1265,35 @@ function AppInner(){
       logDebug(result.errors.length?'error':'info','job','import_validate',{kind:pkg.kind,errors:result.errors.length,warnings:result.warnings.length,needsReassign:result.needsReassign.length});
       if(result.errors.length){Alert.alert('インポートできません',result.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
       const notes=[...result.warnings,...result.needsReassign].map(e=>`${e.path}: ${e.message}`);
-      const doImport=()=>{
-        if(pkg.kind==='job'&&importedJob){
-          setSystem(candidateSystem);
+      const doImport=(finalSystem:SystemDef)=>{
+        if((pkg.kind==='job'||pkg.kind==='bundle')&&importedJob){
+          setSystem(finalSystem);
           setJobs(candidateJobs);setJobId(importedJob.id);
-          Alert.alert('インポート完了',`ジョブ「${importedJob.name}」を追加しました`);
+          Alert.alert('インポート完了',pkg.kind==='bundle'?`システム定義を取り込み、ジョブ「${importedJob.name}」を追加しました`:`ジョブ「${importedJob.name}」を追加しました`);
         }else if(pkg.kind==='system'){
-          setSystem(candidateSystem);setJobs(candidateJobs);
-          Alert.alert('インポート完了','システム定義を置き換えました');
+          setSystem(finalSystem);setJobs(candidateJobs);
+          Alert.alert('インポート完了','システム定義を取り込みました');
         }else if(pkg.kind==='units'&&importedJob){
-          setSystem(candidateSystem);setJobs(candidateJobs);setJobId(importedJob.id);
+          setSystem(finalSystem);setJobs(candidateJobs);setJobId(importedJob.id);
           Alert.alert('インポート完了',`ジョブ「${importedJob.name}」にユニットを追加しました`);
         }else{
           Alert.alert('インポート','未対応のパッケージ種別です');
         }
       };
-      if(notes.length)Alert.alert('警告があります',notes.join('\n'),[{text:'やめる',style:'cancel'},{text:'取り込む',onPress:doImport}]);
-      else doImport();
+      const confirmNotes=(finalSystem:SystemDef,finalNotes:string[])=>{
+        if(finalNotes.length)Alert.alert('警告があります',finalNotes.join('\n'),[{text:'やめる',style:'cancel'},{text:'取り込む',onPress:()=>doImport(finalSystem)}]);
+        else doImport(finalSystem);
+      };
+      const collisions=(pkg.kind==='system'||pkg.kind==='bundle')?findSystemCollisions(system,candidateSystem):[];
+      if(collisions.length){
+        setOverwritePrompt({items:collisions,checked:new Set(collisions.map(c=>c.key)),apply:(overwrite)=>{
+          const merged=mergeSystemDefinitions(system,candidateSystem,overwrite) as SystemDef;
+          const mergedPkg=pkg.kind==='bundle'?{...pkg,payload:{system:merged,job:importedJob}}:{...pkg,payload:merged};
+          const mergedResult=validatePackage(mergedPkg,{system:merged,jobs:candidateJobs});
+          if(mergedResult.errors.length){Alert.alert('インポートできません',mergedResult.errors.map(e=>`${e.path}: ${e.message}`).join('\n'));return}
+          confirmNotes(merged,[...mergedResult.warnings,...mergedResult.needsReassign].map(e=>`${e.path}: ${e.message}`));
+        }});
+      }else confirmNotes(candidateSystem,notes);
     }catch(e){logDebug('error','job','import_failed',{error:e});Alert.alert('インポート失敗',e instanceof Error?e.message:String(e))}
   };
 
@@ -1218,7 +1308,7 @@ function AppInner(){
 
   return <View style={styles.root}>
     <View style={[styles.header,landscape&&{paddingTop:8,paddingBottom:8,flexDirection:'row',alignItems:'baseline',gap:12}]}><Text style={[styles.title,landscape&&{fontSize:18}]}>HandyGazePix</Text><Text>{status}</Text></View>
-    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
+    <View style={styles.tabs}>{(['jobs','sources','roi','preprocess','models','variables','run','logs','settings'] as const).map(t=>{const meta=({jobs:['▦','ジョブ'],sources:['◉','画像'],roi:['⬚','ROI'],preprocess:['≋','前処理'],models:['◆','モデル'],variables:['(x)','変数'],run:['▶','実行'],logs:['☰','ログ'],settings:['⚙','設定']} as any)[t];return <Pressable key={t} onPress={()=>{logDebug('info','nav',`tab:${t}`);setFocusPreprocessId(null);setFocusRoiId(null);setFocusModelId(null);setTab(t);if(t==='logs')refreshLog()}} style={[styles.tab,landscape&&{paddingVertical:2},tab===t&&styles.tabActive]}><TabIcon tab={t} active={tab===t}/><Text numberOfLines={1} style={[styles.tabLabel,tab===t&&styles.tabTextActive]}>{meta[1]}</Text></Pressable>})}</View>
     <ScrollView ref={mainScrollRef} scrollEnabled={!roiDrawing} contentContainerStyle={styles.body}>
       {tab==='jobs'&&<>
         <Text style={styles.label}>現在のジョブ（全{jobs.length}件）</Text>
@@ -1236,7 +1326,6 @@ function AppInner(){
           variableNames={[...system.variables,...job.variables].map(v=>`${v.scope}.${v.name}`)}
           onChange={finalJudgementExpression=>updateJob({...job,finalJudgementExpression})}
         />
-        <VariablesEditor title="ジョブ変数" note="このジョブの中だけで使う変数です。式では job.名前 で参照し、四則演算ブロックで代入できます。永続化すると実行をまたいで値を保持します。" scope="job" variables={job.variables} currentValues={variableCurrentValues} onChange={variables=>updateJob({...job,variables})} onRename={(oldName,newName)=>renameVariable('job',oldName,newName)} onDelete={v=>deleteVariable('job',v)} onResetValue={v=>resetVariableValue('job',v)} makeId={()=>uid('var')}/>
         <Text style={styles.label}>ジョブの正常性</Text>
         {jobHealth.errors.length===0&&jobHealth.warnings.length===0&&jobHealth.needsReassign.length===0?<Text>正常です（エラー・警告なし）</Text>:<>
           {jobHealth.errors.map((e,i)=><Text key={`e${i}`} style={{color:'red'}}>エラー: {e.path}: {e.message}</Text>)}
@@ -1244,7 +1333,7 @@ function AppInner(){
           {jobHealth.warnings.map((e,i)=><Text key={`w${i}`} style={{color:'#e65100'}}>警告: {e.path}: {e.message}</Text>)}
         </>}
         {renderUnitList(job.units,{kind:'root'},[],0)}
-        <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
+        <Button title="ジョブをエクスポート" onPress={exportJob}/><Button title="システム＋ジョブを1ファイルでエクスポート" onPress={exportBundle}/><Button title="ジョブ／システムをインポート" onPress={importFromFile}/>
       </>}
       {tab==='sources'&&<>
         <Button title="画像ソース追加" onPress={addSource}/>
@@ -1429,6 +1518,11 @@ function AppInner(){
           </>}
         </View>})}
       </>}
+      {tab==='variables'&&<>
+        <Text style={styles.section}>変数</Text>
+        <VariablesEditor title="システム変数（グローバル）" note="全ジョブ共通の変数です。式では system.名前 で参照し、四則演算ブロックで代入できます。状態遷移の状態や累計カウンタはここに置き、永続化するとアプリ再起動後も値を保持します。" scope="system" variables={system.variables} currentValues={variableCurrentValues} onChange={variables=>setSystem({...system,variables})} onRename={(oldName,newName)=>renameVariable('system',oldName,newName)} onDelete={v=>deleteVariable('system',v)} onResetValue={v=>resetVariableValue('system',v)} makeId={()=>uid('var')}/>
+        <VariablesEditor title="ジョブ変数" note="このジョブの中だけで使う変数です。式では job.名前 で参照し、四則演算ブロックで代入できます。永続化すると実行をまたいで値を保持します。" scope="job" variables={job.variables} currentValues={variableCurrentValues} onChange={variables=>updateJob({...job,variables})} onRename={(oldName,newName)=>renameVariable('job',oldName,newName)} onDelete={v=>deleteVariable('job',v)} onResetValue={v=>resetVariableValue('job',v)} makeId={()=>uid('var')}/>
+      </>}
       {tab==='run'&&<>
         {/* CameraPanel mounts only when this job actually captures
             from a phone/USB camera (runPreview, name-first resolution
@@ -1440,7 +1534,7 @@ function AppInner(){
             shutter press (2026-12-25). */}
         {runPreview.needsCameraPreview&&<View style={showResult&&lastRun&&lastRun.jobId===job.id&&!running?{height:1,opacity:0,overflow:'hidden'}:[styles.cameraBox,{height:cameraBoxHeight}]}><CameraPanel ref={cameraRef} position={cameraPosition} resizeMode={landscape?'contain':'cover'} settings={effectiveCameraSettings} prefocusCenter={prefocusCenter&&!(showResult&&lastRun&&lastRun.jobId===job.id&&!running)} onPermissionChange={setHasPermission}/></View>}
         {showResult&&lastRun&&lastRun.jobId===job.id&&!running
-          ? <ResultView run={lastRun} maxHeight={resultMaxHeight} onRecapture={()=>setShowResult(false)}/>
+          ? <ResultView run={lastRun} maxHeight={resultMaxHeight} pageSize={system.resultPageSize??20} onRecapture={()=>setShowResult(false)}/>
           : <>
         {runPreview.needsCameraPreview
           ? <View style={{flexDirection:'row',alignItems:'stretch',gap:8}}>
@@ -1481,7 +1575,7 @@ function AppInner(){
           {liveSaved.lastUri?<Image source={{uri:liveSaved.lastUri}} style={{width:'100%',height:140,resizeMode:'contain',backgroundColor:'#111',borderRadius:8}}/>:null}
         </View>}
         <Button disabled={running} title={running?'実行中…':'1回実行'} onPress={()=>run(false,1)}/>
-        <Button disabled={running} title={running?'実行中…':'規定回数実行（5回）'} onPress={()=>run(false,5)}/>
+        <Button disabled={running} title={running?'実行中…':`規定回数実行（${system.repeatRunCount??5}回）`} onPress={()=>run(false,system.repeatRunCount??5)}/>
         <Button disabled={running} title={running?'実行中…':'シミュレーション実行'} onPress={()=>run(true,1)}/>
         <Button disabled={!running&&!promptState} title="途中終了" onPress={cancelRun}/>
         {lastRun&&lastRun.jobId===job.id&&<Button title="前回の結果を表示" onPress={()=>setShowResult(true)}/>}
@@ -1501,8 +1595,7 @@ function AppInner(){
         <View style={{flexDirection:'row',gap:6}}>{(['ALL','OK','NG'] as const).map(f=><Pressable key={f} style={[styles.chip,runFilter===f&&styles.chipActive]} onPress={()=>setRunFilter(f)}><Text>{f==='ALL'?'すべて':f}</Text></Pressable>)}</View>
         <View style={styles.row}><Button title="CSV出力" onPress={exportCsv}/><Button title="このジョブのログをクリア" onPress={()=>Alert.alert('クリア',`${job.name}の実行ログを削除しますか`,[{text:'キャンセル'},{text:'削除',style:'destructive',onPress:async()=>{try{await clearRuns(job.id);await refreshRuns();Alert.alert('クリア','削除しました')}catch(e){Alert.alert('クリア失敗',String(e))}}}])}/></View>
         {collapseControls(runCards.map(r=>r.runId))}
-        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
-        <VariablesEditor title="システム変数（グローバル）" note="全ジョブ共通の変数です。式では system.名前 で参照し、四則演算ブロックで代入できます。状態遷移の状態や累計カウンタはここに置き、永続化するとアプリ再起動後も値を保持します。" scope="system" variables={system.variables} currentValues={variableCurrentValues} onChange={variables=>setSystem({...system,variables})} onRename={(oldName,newName)=>renameVariable('system',oldName,newName)} onDelete={v=>deleteVariable('system',v)} onResetValue={v=>resetVariableValue('system',v)} makeId={()=>uid('var')}/>
+        {runCards.map(r=><View key={r.runId} style={styles.card}>{header(r.runId,`${r.startedAt.slice(5,19)} ${r.jobName}: ${r.judgement}`)}{openIds.has(r.runId)&&<ResultView run={r} compact pageSize={system.resultPageSize??20} maxHeight={landscape?resultMaxHeight:undefined}/>}</View>)}
         <Text style={styles.section}>デバッグログ</Text>
         <Text>セッション: {loggerInfo.sessionId}{loggerInfo.previousCrashed?' / 前回クラッシュの可能性あり':''}</Text>
         {loggerInfo.previousSession?.lastBreadcrumb&&<Text>前回の最後の節目: {loggerInfo.previousSession.lastBreadcrumb}</Text>}
@@ -1526,6 +1619,11 @@ function AppInner(){
         <Text style={styles.label}>世代数（1〜50）</Text>
         <TextInput key={`loggen-${system.debugLog?.generations??50}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.debugLog?.generations??50)} onEndEditing={e=>{const gen=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(gen)||gen<=0)return;const applied=setDebugLogConfig({generations:gen});setSystem({...system,debugLog:{maxFileKiB:Math.round(applied.maxFileBytes/1024),generations:applied.generations}});setLoggerInfo(getLoggerInfo())}}/>
         <Text>合計上限は約{Math.round((system.debugLog?.maxFileKiB??200)*(system.debugLog?.generations??50)/1024)}MiB。世代数を減らすと古い世代は削除されます。</Text>
+        <Text style={styles.section}>結果表示</Text>
+        <Text style={styles.label}>結果ブロックを一度に表示する数（1〜500、既定20）</Text>
+        <TextInput key={`resultpage-${system.resultPageSize??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.resultPageSize??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>500)return;setSystem({...system,resultPageSize:v})}}/>
+        <Text style={styles.label}>規定回数実行の回数（1〜1000、既定5）</Text>
+        <TextInput key={`repeatcount-${system.repeatRunCount??5}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.repeatRunCount??5)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>1000)return;setSystem({...system,repeatRunCount:v})}}/>
         <Text style={styles.section}>ブロックログ出力（オーバーレイ描画上限）</Text>
         <Text style={styles.label}>最大マスク数（1〜200）</Text>
         <TextInput key={`ovmasks-${system.runLog?.overlayMaxMasks??20}`} style={styles.input} keyboardType="numeric" defaultValue={String(system.runLog?.overlayMaxMasks??20)} onEndEditing={e=>{const v=Math.round(Number(e.nativeEvent.text));if(!Number.isFinite(v)||v<1||v>200)return;setSystem({...system,runLog:{overlayMaxMasks:v,overlayMaxRunsPerMask:system.runLog?.overlayMaxRunsPerMask??3000,overlayMaxBlobs:system.runLog?.overlayMaxBlobs??500}})}}/>
@@ -1578,6 +1676,22 @@ function AppInner(){
       </>}
     </View></Modal>
     <Modal visible={previewUri!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12}}><Text style={styles.section}>処理後画像</Text>{previewUri&&<Image source={{uri:previewUri}} style={{width:'100%',height:landscape?Math.round(windowHeight*0.62):480,resizeMode:'contain',backgroundColor:'#111'}}/>}<Button title="閉じる" onPress={()=>setPreviewUri(null)}/></View></Modal>
+    <Modal visible={overwritePrompt!==null} animationType="slide" supportedOrientations={['portrait','landscape']}><View style={{flex:1,padding:16,paddingTop:modalPaddingTop,gap:12,backgroundColor:'#f4f6f8'}}>
+      <Text style={styles.section}>上書きするものにチェック</Text>
+      <Text style={styles.meta}>チェックあり＝上書き、なし＝今のまま。新しい定義は追加されます。</Text>
+      <View style={{flexDirection:'row',gap:8,flexWrap:'wrap'}}>
+        <Button title="OK" onPress={()=>{const prompt=overwritePrompt;setOverwritePrompt(null);prompt?.apply(prompt.checked)}}/>
+        <Button title="キャンセル" onPress={()=>setOverwritePrompt(null)}/>
+        <Button title="全選択" onPress={()=>setOverwritePrompt(prev=>prev?{...prev,checked:new Set(prev.items.map(i=>i.key))}:prev)}/>
+        <Button title="全解除" onPress={()=>setOverwritePrompt(prev=>prev?{...prev,checked:new Set<string>()}:prev)}/>
+      </View>
+      <ScrollView style={{flex:1}}>
+        {(overwritePrompt?.items??[]).map(item=><Pressable key={item.key} style={{flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12,borderBottomWidth:1,borderBottomColor:'#ddd'}} onPress={()=>setOverwritePrompt(prev=>{if(!prev)return prev;const checked=new Set(prev.checked);if(checked.has(item.key))checked.delete(item.key);else checked.add(item.key);return{...prev,checked}})}>
+          <Text style={{fontSize:22}}>{overwritePrompt?.checked.has(item.key)?'☑':'☐'}</Text>
+          <Text style={{fontSize:16,flex:1}}>{item.label}</Text>
+        </Pressable>)}
+      </ScrollView>
+    </View></Modal>
     <SelectionPicker visible={jobPicker} title={`ジョブを選択（全${jobs.length}件）`} items={jobs.map(j=>({label:`${j.name}（${j.units.length}ブロック）${j.id===job.id?'（選択中）':''}`,value:j.id,deletable:jobs.length>1&&!isReferenced(references,'job',j.name)&&!isReferenced(references,'job',j.id)}))} selectedValue={job.id} onPick={id=>{setJobId(id);setJobPicker(false)}} deleteNoun="ジョブ" onDelete={id=>deleteDefinition('job',id)} extraAction={{title:'ジョブ追加',onPress:()=>{addJob();setJobPicker(false)}}} onCancel={()=>setJobPicker(false)}/>
     <SelectionPicker visible={picker!==null} title={picker?.title??''} items={picker?.items??[]} onPick={item=>{picker?.onPick(item);setPicker(null)}} onDelete={picker?.onDelete} deleteNoun={picker?.deleteNoun} onCancel={()=>setPicker(null)}/>
     <SelectionPicker visible={insertTarget!==null} title="ブロックを選択" items={unitTemplates.map(t=>t.label)} onPick={label=>{const target=insertTarget;if(!target)return;const t=unitTemplates.find(x=>x.label===label);if(!t)return;const all=collectUnits(job.units);const prior=collectPrecedingUnits(job.units,target);const made=t.make();let n=1;while(all.some(x=>x.name===`${made.name}${String(n).padStart(3,'0')}`))n++;made.name=`${made.name}${String(n).padStart(3,'0')}`;if(made.kind==='capture'){made.captureUnitName=system.captureUnits[0]?.name??'';made.captureUnitId=system.captureUnits[0]?.id}if(made.kind==='inspection'||made.kind==='preprocess'||made.kind==='position-correction')made.captureBlockName=prior.filter(x=>x.kind==='capture'||x.kind==='preprocess'||x.kind==='position-correction').slice(-1)[0]?.name;if(made.kind==='logic')made.targetBlockNames=prior.filter(x=>x.kind==='inspection').map(x=>x.name);if(made.kind==='state-machine'&&!system.variables.some(v=>v.scope==='system'&&v.name==='状態'))setSystem(prev=>prev.variables.some(v=>v.scope==='system'&&v.name==='状態')?prev:{...prev,variables:[...prev.variables,{id:uid('var'),name:'状態',scope:'system',type:'string',initial:[''],persist:true}]});updateUnits(insertUnitIntoTarget(job.units,target,made));setInsertTarget(null)}} onCancel={()=>setInsertTarget(null)}/>
@@ -1593,6 +1707,15 @@ function AppInner(){
       landscape={landscape}
       onPressButton={(button,buttonIndex)=>settlePrompt({action:'pressed',button,buttonIndex})}
       onCancel={()=>settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1})}
+    />
+    <SetupConfirmSheet
+      visible={Boolean(setupState)}
+      title={setupState?.title??''}
+      message={setupState?.message??''}
+      operators={setupState?.operators??[]}
+      checks={setupState?.checks??[]}
+      landscape={landscape}
+      onDone={settleSetup}
     />
   </View>;
 }

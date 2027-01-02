@@ -283,8 +283,16 @@ function judgementColor(j: string): string {
 function displayFrame(run: RunResult, highlightUnit: string | null) {
   const units = run.units;
   if (highlightUnit) {
-    const u = units.find((x) => x.unitName === highlightUnit && x.overlayFrame);
-    if (u?.overlayFrame) return u.overlayFrame;
+    // Last OK occurrence: a monitoring block runs many times, and
+    // its valid frame is the successful poll, not the first one.
+    for (let i = units.length - 1; i >= 0; i--) {
+      const u = units[i];
+      if (u.unitName === highlightUnit && u.overlayFrame && u.judgement === 'OK') return u.overlayFrame;
+    }
+    for (let i = units.length - 1; i >= 0; i--) {
+      const u = units[i];
+      if (u.unitName === highlightUnit && u.overlayFrame) return u.overlayFrame;
+    }
   }
   for (let i = units.length - 1; i >= 0; i--) {
     if (units[i].overlay?.length && units[i].overlayFrame) return units[i].overlayFrame!;
@@ -301,10 +309,13 @@ export function ResultView({
   onRecapture,
   compact = false,
   maxHeight,
+  pageSize = 20,
 }: {
   run: RunResult;
   onRecapture?: () => void;
   compact?: boolean;
+  /** Result blocks shown at once (system.resultPageSize). */
+  pageSize?: number;
   /** Overlay image height cap. The run tab passes a screen-height
    * based value in landscape so the result fits the short screen;
    * unset keeps the portrait defaults (420, compact 300). */
@@ -312,10 +323,16 @@ export function ResultView({
 }) {
   const [highlight, setHighlight] = useState<string | null>(null);
   const [openKeys, setOpenKeys] = useState<Set<string>>(() => new Set());
+  const [page, setPage] = useState(0);
   useEffect(() => {
     setOpenKeys(new Set());
     setHighlight(null);
+    setPage(0);
   }, [run.runId]);
+  const safePageSize = Math.max(1, Math.min(500, Math.floor(pageSize) || 20));
+  const pageCount = Math.max(1, Math.ceil(run.units.length / safePageSize));
+  const safePage = Math.min(page, pageCount - 1);
+  const pageUnits = run.units.slice(safePage * safePageSize, (safePage + 1) * safePageSize);
   const allUnitKeys = useMemo(
     () => run.units.map((u, i) => `${u.unitId}-${i}`),
     [run.units],
@@ -324,11 +341,12 @@ export function ResultView({
   const placed: PlacedItem[] = useMemo(() => {
     const out: PlacedItem[] = [];
     for (const u of run.units) {
-      // Only items belonging to the displayed frame size are drawn;
-      // blocks on a different capture appear when their row is tapped.
-      if (frame && u.overlayFrame
-        && (u.overlayFrame.width !== frame.width || u.overlayFrame.height !== frame.height)
-        && highlight !== u.unitName) continue;
+      // Only items drawn on the displayed capture itself: overlay
+      // coordinates belong to the frame the block ran on, so items
+      // from other captures (other states, earlier polls) must not
+      // pile onto the last image. Tap a block row to see its frame.
+      if (frame && u.overlayFrame && u.overlayFrame.uri !== frame.uri) continue;
+      if (frame && !u.overlayFrame) continue;
       for (const item of u.overlay ?? []) out.push({ unitName: u.unitName, item });
     }
     return out;
@@ -360,6 +378,36 @@ export function ResultView({
       ) : (
         <Text>撮像画像がないため、結果テキストのみ表示します</Text>
       )}
+      {(() => {
+        // Only valid frames: the last OK frame per block. Failed
+        // monitoring polls stay in the log, not on this screen.
+        const byUnit = new Map<string, { uri: string; unitName: string }>();
+        for (const u of run.units) {
+          if (u.overlayFrame?.uri && u.judgement === 'OK') {
+            byUnit.set(u.unitName, { uri: u.overlayFrame.uri, unitName: u.unitName });
+          }
+        }
+        const seenUri = new Set<string>();
+        const frames = [...byUnit.values()].filter((f) => {
+          if (seenUri.has(f.uri)) return false;
+          seenUri.add(f.uri);
+          return true;
+        });
+        if (frames.length < 2) return null;
+        return (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {frames.map((f, i) => (
+              <Pressable
+                key={f.uri}
+                style={[styles.smallChip, frame?.uri === f.uri && styles.smallChipActive]}
+                onPress={() => setHighlight(f.unitName)}
+              >
+                <Text style={styles.smallChipText}>画像{i + 1}（{f.unitName}）</Text>
+              </Pressable>
+            ))}
+          </View>
+        );
+      })()}
       {onRecapture && (
         <AppButton title="再撮像（プレビューに戻る）" variant="cancel" onPress={onRecapture} />
       )}
@@ -388,7 +436,26 @@ export function ResultView({
           </Pressable>
         </View>
       )}
-      {run.units.map((u: UnitResult, i: number) => {
+      {pageCount > 1 && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Pressable style={styles.smallChip} disabled={safePage === 0} onPress={() => setPage(0)}>
+            <Text style={styles.smallChipText}>最初</Text>
+          </Pressable>
+          <Pressable style={styles.smallChip} disabled={safePage === 0} onPress={() => setPage(safePage - 1)}>
+            <Text style={styles.smallChipText}>←</Text>
+          </Pressable>
+          <Text style={{ flex: 1, textAlign: 'center', fontSize: 13, color: '#555' }}>
+            {safePage + 1} / {pageCount}（{safePage * safePageSize + 1}〜{Math.min(run.units.length, (safePage + 1) * safePageSize)}件目）
+          </Text>
+          <Pressable style={styles.smallChip} disabled={safePage >= pageCount - 1} onPress={() => setPage(safePage + 1)}>
+            <Text style={styles.smallChipText}>→</Text>
+          </Pressable>
+          <Pressable style={styles.smallChip} disabled={safePage >= pageCount - 1} onPress={() => setPage(pageCount - 1)}>
+            <Text style={styles.smallChipText}>最後</Text>
+          </Pressable>
+        </View>
+      )}
+      {pageUnits.map((u: UnitResult, i: number) => {
         const key = `${u.unitId}-${i}`;
         const isOpen = openKeys.has(key);
         const lines = isOpen ? formatOutputsSummary(u.outputs) : [];
@@ -453,5 +520,6 @@ const styles = StyleSheet.create({
   smallChip: {
     backgroundColor: '#e3edf7', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5,
   },
+  smallChipActive: { backgroundColor: '#90caf9' },
   smallChipText: { fontSize: 12, color: '#123c5a', fontWeight: '600' },
 });

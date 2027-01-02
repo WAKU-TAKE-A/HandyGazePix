@@ -74,7 +74,7 @@ export interface ModelDef { id:string; name:string; kind:ModelKind; file:string;
  * resolved system ROIs they apply inside (undefined = full frame).
  * Never written to setting JSON; blocks carry roiRefs names instead. */
 export interface PreprocessGroup { steps:PreprocessStep[]; rois?:Roi[]; }
-export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'track'|'inspection'|'image-save'|'logic'|'switch'|'state-machine'|'repeat'|'break'|'continue'|'wait'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
+export type UnitKind = 'capture'|'preprocess'|'position-correction'|'mask-op'|'track'|'inspection'|'image-save'|'logic'|'switch'|'state-machine'|'repeat'|'break'|'continue'|'wait'|'setup-confirm'|'vibrate'|'arithmetic'|'job-call'|'job-end'|'communication'|'plc';
 export interface JudgementCondition { output:string; min?:number; max?:number; equals?:Scalar; }
 /** Job block. ROI/preprocess editing lives only in the system tabs: blocks
  * reference system definitions by name (roiRefs / preprocessRefName).
@@ -94,7 +94,7 @@ export interface FlowUnit { id:string; name:string; kind:UnitKind; saveLog?:bool
 export interface VariableDef { id:string; name:string; scope:'job'|'system'; type:'number'|'string'|'boolean'|'datetime'; initial:Scalar[]; persist?:boolean; keepPrevious?:boolean; }
 export interface Job { id:string; name:string; version:number; units:FlowUnit[]; variables:VariableDef[]; finalJudgementExpression:string; imageSave:'OK'|'NG'|'all'|'none'; }
 export interface MasterImage { id:string; name:string; uri:string; width:number; height:number; origin:'capture'|'file'; sourceId?:string; sourceName?:string; captureConditionName?:string; createdAt:string; }
-export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; models?:ModelDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; runLog?:{overlayMaxMasks:number; overlayMaxRunsPerMask:number; overlayMaxBlobs:number}; }
+export interface SystemDef { version:number; sources:ImageSource[]; captureUnits:CaptureUnit[]; rois:Roi[]; preprocessDefs?:PreprocessDef[]; models?:ModelDef[]; masterImages?:MasterImage[]; variables:VariableDef[]; debugLog?:{maxFileKiB:number; generations:number}; runLog?:{overlayMaxMasks:number; overlayMaxRunsPerMask:number; overlayMaxBlobs:number}; resultPageSize?:number; repeatRunCount?:number; }
 /** Frame / raster with a domain: `domain` is the valid region of the
  * image (preprocess ROI = domain restriction; outside is invalid/blank,
  * neither 0 nor the raw image). Undefined domain = full frame valid.

@@ -415,14 +415,6 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
             <Text style={styles.meta}>式はこの名前で参照します。改名の確定は入力欄を離れたときです。</Text>
           </View>
 
-          <View style={styles.row}>
-            <Text style={styles.label}>ログを保存（画像・数値）</Text>
-            <Switch
-              value={Boolean(unit.saveLog)}
-              onValueChange={(v) => onChange({ ...unit, saveLog: v })}
-            />
-          </View>
-
           {(unit.kind === 'inspection' || unit.kind === 'preprocess' || unit.kind === 'position-correction' || unit.kind === 'mask-op' || unit.kind === 'track' || unit.kind === 'image-save') ? (
             <View style={styles.field}>
               <Text style={styles.label}>{unit.kind === 'inspection' || unit.kind === 'image-save' ? '撮像ブロック（必須）' : unit.kind === 'mask-op' ? '基準画像ブロック（システムROI使用時・任意）' : unit.kind === 'track' ? '基準画像ブロック（任意）' : '入力画像ブロック（必須）'}</Text>
@@ -612,6 +604,13 @@ export function UnitSettingsEditor({ unit, onChange, existingNames = [], capture
               onChange={(text) => onChange({ ...unit, judgementExpression: text === '' ? undefined : text })}
             />
             <Text style={styles.meta}>出力キーをそのまま参照できます。上下限と両方ある場合は両方成立でOKです。</Text>
+          </View>
+          <View style={styles.row}>
+            <Text style={styles.label}>ログを保存（画像・数値）</Text>
+            <Switch
+              value={Boolean(unit.saveLog)}
+              onValueChange={(v) => onChange({ ...unit, saveLog: v })}
+            />
           </View>
           <Text style={styles.meta}>判定式以外の設定はこのフォームで完結します。JSONモードはエージェント向けの確認・一括編集用です。</Text>
         </>

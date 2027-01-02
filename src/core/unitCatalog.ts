@@ -338,10 +338,11 @@ export const UNIT_KINDS: UnitTypeDef[] = [
   },
   {
     kind: 'state-machine', label: '状態遷移（作業支援）', implemented: 'js',
-    note: 'cases配列を状態一覧として使う（label=状態名、unitsまたはjobNameがその状態の処理、guidanceが手順提示文、terminal=trueの状態に入ると処理実行後にOK終了）。現在状態はparams.stateVariable（system.名前のシステム変数、必須）に持ち、遷移のたびに書き戻す。空ならinitialStateから開始。transitionsは上から評価し、conditionなしは無条件。一致なしはcontinuous=trueならpollIntervalMs待って同じ状態を再実行（連続監視）、falseならNG。手順提示画面のボタン（次へ/戻る/ジャンプ/終了）でも遷移でき、イベント記録（transitions出力）にreason付きで残る。状態timeoutSeconds超過でtimeoutNextへ、処理例外はerrorNextへ。',
+    note: 'cases配列を状態一覧として使う（label=状態名、unitsまたはjobNameがその状態の処理、guidanceが手順提示文、terminal=trueの状態に入ると処理実行後にOK終了）。現在状態はparams.stateVariable（system.名前のシステム変数、必須）に持ち、遷移のたびに書き戻す。既定は毎回initialStateから開始し、resumeState=trueのときだけ変数の現在値から再開する。transitionsは上から評価し、conditionなしは無条件。一致なしはcontinuous=trueならpollIntervalMs待って同じ状態を再実行（連続監視）、falseならNG。手順提示画面のボタン（次へ/戻る/ジャンプ/終了）でも遷移でき、イベント記録（transitions出力）にreason付きで残る。状態timeoutSeconds超過でtimeoutNextへ、処理例外はerrorNextへ。',
     params: [
       str('stateVariable', '状態変数（system.名前）', { default: 'system.状態', effect: 'control', description: '現在状態を持つシステム変数。設定タブで文字列変数として宣言し、永続化すると再起動後も状態が残る' }),
       str('initialState', '開始状態', { default: '', effect: 'control', description: '状態変数が空のときの開始状態（状態一覧の名前）' }),
+      bool('resumeState', '前回の状態から再開', { default: false, effect: 'control', description: '有効にすると状態変数の現在値から再開する。無効（既定）は毎回initialStateから開始する' }),
       bool('continuous', '連続監視（一致まで再実行）', { default: false, effect: 'control', description: '遷移条件が一致するまでpollIntervalMs間隔で同じ状態を再実行する。ボタン遷移も受け付ける' }),
       int('pollIntervalMs', '監視間隔', { min: 50, max: 60000, default: 500, unit: 'ms', effect: 'control' }),
       int('maxTransitions', '最大遷移回数', { min: 1, max: 100000, default: 100, effect: 'control' }),
@@ -386,6 +387,25 @@ export const UNIT_KINDS: UnitTypeDef[] = [
       en('timeoutAction', 'タイムアウト時の動作', ['ng-next', 'abort'], { default: 'ng-next', effect: 'control' }),
     ],
     outputs: [out('action', '操作', 'string'), out('button', '押下ボタン', 'string'), out('buttonIndex', 'ボタン番号', 'integer'), out('reason', '理由', 'string')],
+  },
+  {
+    kind: 'setup-confirm', label: '段取り確認', implemented: 'js',
+    note: '作業者選択と確認項目チェックを専用シートで表示し、全項目チェックで「確認完了」が押せる。「途中終了」はジョブをNG終了する。シミュレーションではシートを出さず、作業者は候補の先頭・全項目完了として扱う。',
+    params: [
+      str('operators', '作業者候補（カンマ区切り・空で選択なし）', { default: '', effect: 'control', description: '例: 山田, 佐藤, 鈴木' }),
+      str('checks', '確認項目（カンマ区切り）', { default: '', effect: 'control', description: '例: 治具セット済み, 初品確認済み' }),
+      str('message', '表示文', { default: '段取りを確認してください', effect: 'control' }),
+    ],
+    outputs: [out('operator', '作業者', 'string'), out('checksText', '完了項目（カンマ区切り）', 'string'), out('allDone', '全項目完了', 'boolean'), out('action', '操作', 'string')],
+  },
+  {
+    kind: 'vibrate', label: '振動', implemented: 'js',
+    note: '画面を見ずに結果を確認するための振動。success=短く1回、error=長め2回、short=短く、long=長く。シミュレーションでは振動しない。',
+    params: [
+      en('pattern', 'パターン', ['success', 'error', 'short', 'long'], { default: 'success', effect: 'control' }),
+      int('repeat', '回数', { min: 1, max: 10, default: 1, effect: 'control' }),
+    ],
+    outputs: [out('pattern', 'パターン', 'string'), out('repeat', '回数', 'integer')],
   },
   {
     kind: 'arithmetic', label: '四則演算', implemented: 'js',

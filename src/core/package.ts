@@ -16,7 +16,7 @@ export const SCHEMA_VERSION = 2;
 export interface ExportPackage {
   format: 'handygazepix';
   schemaVersion: number;
-  kind: 'job' | 'units' | 'system';
+  kind: 'job' | 'units' | 'system' | 'bundle';
   exportedAt?: string;
   payload: unknown;
   assets?: Record<string, string>;
@@ -148,4 +148,46 @@ export function appendUnits<T extends { name: string; units: any[] }>(job: T, ap
   }));
   const units = fixRefs(dedup(appended));
   return { job: { ...job, units: [...job.units, ...units] }, units, renameMap };
+}
+
+// --- System definition merge with per-definition overwrite choice ---
+// Importing a system (or bundle) no longer silently replaces every
+// definition: definitions that exist only in the incoming system are
+// added, definitions only in the current system are kept, and name
+// collisions are overwritten only when the user checks them.
+export const SYSTEM_COLLECTIONS = [
+  { key: 'sources', label: '画像ソース' },
+  { key: 'captureUnits', label: '撮像条件' },
+  { key: 'rois', label: 'ROI' },
+  { key: 'preprocessDefs', label: '前処理定義' },
+  { key: 'models', label: 'モデル' },
+  { key: 'masterImages', label: 'マスター画像' },
+  { key: 'variables', label: 'システム変数' },
+] as const;
+
+export interface SystemCollision { key: string; label: string }
+
+export function findSystemCollisions(current: any, incoming: any): SystemCollision[] {
+  const out: SystemCollision[] = [];
+  for (const { key, label } of SYSTEM_COLLECTIONS) {
+    const currentNames = new Set((current?.[key] ?? []).map((d: any) => d.name));
+    for (const def of incoming?.[key] ?? []) {
+      if (currentNames.has(def.name)) out.push({ key: `${key}:${def.name}`, label: `${label}「${def.name}」` });
+    }
+  }
+  return out;
+}
+
+export function mergeSystemDefinitions(current: any, incoming: any, overwrite: Set<string>): any {
+  const merged: any = { ...current };
+  for (const { key } of SYSTEM_COLLECTIONS) {
+    const result = [...(current?.[key] ?? [])];
+    for (const def of incoming?.[key] ?? []) {
+      const index = result.findIndex((d: any) => d.name === def.name);
+      if (index < 0) result.push(def);
+      else if (overwrite.has(`${key}:${def.name}`)) result[index] = def;
+    }
+    merged[key] = result;
+  }
+  return merged;
 }

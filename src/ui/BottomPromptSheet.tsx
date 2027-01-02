@@ -18,7 +18,7 @@ type ButtonTone = 'primary' | 'danger' | 'neutral' | 'outline';
 
 function buttonTone(label: string): ButtonTone {
   if (/NG|不合格|中止|中断|失敗|エラー/i.test(label)) return 'danger';
-  if (/スキップ|再試行|やり直し|再撮像|スキップ/i.test(label)) return 'neutral';
+  if (/スキップ|再試行|やり直し/i.test(label)) return 'neutral';
   if (/OK|合格|次へ|撮像|実行|確認|はい/i.test(label)) return 'primary';
   return 'outline';
 }

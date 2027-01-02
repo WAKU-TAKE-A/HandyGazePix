@@ -5,6 +5,7 @@ import { uid } from '../core/defaults';
 import type { FlowCase, FlowUnit } from '../core/types';
 import { ExpressionInput, type ExpressionBlockSource } from './ExpressionInput';
 import { SelectionPicker } from './SelectionPicker';
+import { stateMachineMermaid } from '../core/stateDiagram';
 
 // State list editor for state-machine blocks, mirroring the switch
 // case editor in App: state tabs on top, the selected state's
@@ -25,6 +26,7 @@ export function StateMachineEditor({ unit, onChange, priorBlocks, variableNames,
   const active = cases.find((c) => c.id === activeId) ?? cases[0];
   const [picker, setPicker] = useState<null | { title: string; items: { label: string; value: string }[]; selected?: string; onPick: (value: string) => void }>(null);
   const [timeoutDraft, setTimeoutDraft] = useState<string | null>(null);
+  const [showDiagram, setShowDiagram] = useState(false);
 
   const setCases = (next: FlowCase[], params?: Record<string, unknown>) =>
     onChange({ ...unit, cases: next, ...(params ? { params: { ...(unit.params ?? {}), ...params } } : {}) });
@@ -93,6 +95,14 @@ export function StateMachineEditor({ unit, onChange, priorBlocks, variableNames,
           <Text style={styles.addChipText}>＋ 状態</Text>
         </Pressable>
       </ScrollView>
+      <View style={styles.row}>
+        <Button title={showDiagram ? '図を閉じる' : '図（Mermaid）'} onPress={() => setShowDiagram((v) => !v)} />
+      </View>
+      {showDiagram && (
+        <ScrollView horizontal style={styles.diagramBox}>
+          <Text selectable style={styles.diagramText}>{stateMachineMermaid(unit)}</Text>
+        </ScrollView>
+      )}
       {active && (
         <View style={styles.body}>
           <View style={styles.row}>
@@ -145,7 +155,7 @@ export function StateMachineEditor({ unit, onChange, priorBlocks, variableNames,
                     allowEmpty
                     placeholder="遷移条件式（空欄=無条件）"
                     value={t.condition ?? ''}
-                    blocks={priorBlocks}
+                    blocks={[...priorBlocks, ...(active.units ?? [])]}
                     variableNames={variableNames}
                     onChange={(text) => patchActive({
                       transitions: (active.transitions ?? []).map((x, i) => (i === ti ? { ...x, condition: text.trim() ? text : undefined } : x)),
@@ -223,6 +233,8 @@ export function StateMachineEditor({ unit, onChange, priorBlocks, variableNames,
 }
 
 const styles = StyleSheet.create({
+  diagramBox: { backgroundColor: '#f4f6f8', borderWidth: 1, borderColor: '#c5d8eb', borderRadius: 8, padding: 10, maxHeight: 320 },
+  diagramText: { fontFamily: 'monospace', fontSize: 12, color: '#123c5a' },
   frame: { marginTop: 4, marginLeft: 8, borderLeftWidth: 3, borderLeftColor: '#6a1b9a', borderWidth: 1, borderColor: '#d7c4e8', borderRadius: 10, backgroundColor: '#faf7fd', overflow: 'hidden' },
   tabRow: { paddingHorizontal: 8, paddingTop: 8, paddingBottom: 4, gap: 6, alignItems: 'center' },
   chip: { backgroundColor: '#ede7f6', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 7 },
