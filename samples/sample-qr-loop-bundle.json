@@ -1,0 +1,265 @@
+{
+  "format": "handygazepix",
+  "schemaVersion": 2,
+  "kind": "bundle",
+  "payload": {
+    "system": {
+      "version": 2,
+      "masterImages": [],
+      "models": [],
+      "preprocessDefs": [
+        {
+          "id": "pre-def-001",
+          "name": "前処理定義001",
+          "steps": [
+            {
+              "id": "pre-def-diff",
+              "type": "smoothed-difference",
+              "params": {
+                "small_ksize_x": 3,
+                "small_ksize_y": 3,
+                "large_ksize_x": 31,
+                "large_ksize_y": 31,
+                "offset": 128
+              }
+            }
+          ]
+        }
+      ],
+      "debugLog": {
+        "maxFileKiB": 1024,
+        "generations": 10
+      },
+      "runLog": {
+        "overlayMaxMasks": 20,
+        "overlayMaxRunsPerMask": 3000,
+        "overlayMaxBlobs": 500
+      },
+      "sources": [
+        {
+          "id": "src-back",
+          "name": "スマホ背面カメラ",
+          "kind": "phone-back",
+          "capabilities": [
+            "preview",
+            "capture",
+            "focus"
+          ]
+        }
+      ],
+      "captureUnits": [
+        {
+          "id": "cap-back",
+          "name": "撮像条件001",
+          "sourceId": "src-back",
+          "focusMode": "center",
+          "settings": {
+            "captureMode": "snapshot"
+          }
+        },
+        {
+          "id": "cap-back-photo",
+          "name": "撮像条件002",
+          "sourceId": "src-back",
+          "focusMode": "center",
+          "settings": {
+            "captureMode": "photo"
+          }
+        }
+      ],
+      "rois": [
+        {
+          "id": "roi-001",
+          "name": "ROI001",
+          "shape": "rect",
+          "x": 40,
+          "y": 30,
+          "width": 240,
+          "height": 180,
+          "maskMode": "inside"
+        },
+        {
+          "id": "roi-002",
+          "name": "ROI002",
+          "shape": "rect",
+          "x": 0,
+          "y": 0,
+          "width": 9999,
+          "height": 9999,
+          "maskMode": "inside",
+          "anchor": "full"
+        }
+      ],
+      "variables": [
+        {
+          "id": "var-total-ng",
+          "name": "累計NG数",
+          "scope": "system",
+          "type": "number",
+          "initial": [
+            0
+          ],
+          "persist": true
+        },
+        {
+          "id": "var-state",
+          "name": "状態",
+          "scope": "system",
+          "type": "string",
+          "initial": [
+            ""
+          ],
+          "persist": true
+        }
+      ]
+    },
+    "job": {
+      "id": "job-sample-qr-loop",
+      "name": "サンプルQR確認と撮像ループ",
+      "version": 1,
+      "imageSave": "none",
+      "finalJudgementExpression": "状態遷移001.state = \"完了\"",
+      "variables": [],
+      "units": [
+        {
+          "id": "u-state-machine",
+          "name": "状態遷移001",
+          "kind": "state-machine",
+          "params": {
+            "stateVariable": "system.状態",
+            "initialState": "QR待ち",
+            "continuous": true,
+            "pollIntervalMs": 500,
+            "maxTransitions": 1000,
+            "timeoutSeconds": 0,
+            "maxDepth": 10
+          },
+          "cases": [
+            {
+              "id": "case-qr",
+              "label": "QR待ち",
+              "guidance": "QRコードを画面に映してください",
+              "transitions": [
+                {
+                  "condition": "コード読取001.count >= 1",
+                  "next": "QR確認"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u-capture-1",
+                  "name": "撮像001",
+                  "kind": "capture",
+                  "captureUnitName": "撮像条件001"
+                },
+                {
+                  "id": "u-barcode-1",
+                  "name": "コード読取001",
+                  "kind": "inspection",
+                  "inspectionType": "barcode",
+                  "captureBlockName": "撮像001",
+                  "params": {},
+                  "roiRefs": [
+                    "ROI002"
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "case-qr-confirm",
+              "label": "QR確認",
+              "guidance": "QRが読めました。これでよいですか？",
+              "transitions": [
+                {
+                  "condition": "手動待機001.button = \"はい\"",
+                  "next": "撮像か終了"
+                },
+                {
+                  "next": "QR待ち"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u-wait-1",
+                  "name": "手動待機001",
+                  "kind": "wait",
+                  "params": {
+                    "message": "QRが読めました。これでよいですか？",
+                    "buttons": "はい,いいえ",
+                    "timeoutSeconds": 0
+                  }
+                }
+              ]
+            },
+            {
+              "id": "case-choose",
+              "label": "撮像か終了",
+              "guidance": "撮像しますか、終了しますか？",
+              "transitions": [
+                {
+                  "condition": "手動待機002.button = \"撮像\"",
+                  "next": "撮像確認"
+                },
+                {
+                  "next": "完了"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u-wait-2",
+                  "name": "手動待機002",
+                  "kind": "wait",
+                  "params": {
+                    "message": "撮像しますか、終了しますか？",
+                    "buttons": "撮像,終了",
+                    "timeoutSeconds": 0
+                  }
+                }
+              ]
+            },
+            {
+              "id": "case-capture",
+              "label": "撮像確認",
+              "guidance": "撮像しました。これでよいですか？",
+              "transitions": [
+                {
+                  "condition": "手動待機003.button = \"問題なし\"",
+                  "next": "撮像か終了"
+                },
+                {
+                  "next": "撮像確認"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u-capture-3",
+                  "name": "撮像003",
+                  "kind": "capture",
+                  "captureUnitName": "撮像条件002"
+                },
+                {
+                  "id": "u-wait-3",
+                  "name": "手動待機003",
+                  "kind": "wait",
+                  "params": {
+                    "message": "撮像しました。これでよいですか？",
+                    "buttons": "問題なし,再撮像",
+                    "timeoutSeconds": 0
+                  }
+                }
+              ]
+            },
+            {
+              "id": "case-done",
+              "label": "完了",
+              "guidance": "完了しました",
+              "terminal": true,
+              "transitions": [],
+              "units": []
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
