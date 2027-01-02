@@ -182,10 +182,32 @@
               "transitions": [
                 {
                   "condition": "手動待機001.button = \"はい\"",
-                  "next": "撮像か終了"
+                  "next": "QR記録"
                 },
                 {
                   "next": "QR待ち"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u-wait-1",
+                  "name": "手動待機001",
+                  "kind": "wait",
+                  "params": {
+                    "message": "QRが読めました。これでよいですか？",
+                    "buttons": "はい,いいえ",
+                    "timeoutSeconds": 0
+                  }
+                }
+              ]
+            },
+            {
+              "id": "case-qr-record",
+              "label": "QR記録",
+              "guidance": "QRを記録しました",
+              "transitions": [
+                {
+                  "next": "撮像か終了"
                 }
               ],
               "units": [
@@ -195,16 +217,6 @@
                   "kind": "arithmetic",
                   "params": {
                     "expression": "job.前回QR = コード読取001.valuesText"
-                  }
-                },
-                {
-                  "id": "u-wait-1",
-                  "name": "手動待機001",
-                  "kind": "wait",
-                  "params": {
-                    "message": "QRが読めました。これでよいですか？",
-                    "buttons": "はい,いいえ",
-                    "timeoutSeconds": 0
                   }
                 }
               ]
