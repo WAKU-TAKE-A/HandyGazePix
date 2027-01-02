@@ -708,6 +708,39 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
         if (unit.params?.pollIntervalMs !== undefined && unit.params?.continuous !== true) {
           c.warn(`${p}.params.pollIntervalMs`, '連続監視（continuous）が無効のため監視間隔（pollIntervalMs）は効きません', 'ineffective-setting');
         }
+        // Reverse reachability: when a terminal state exists, every
+        // state should be able to reach one. A state that cannot is
+        // a trap (the flow enters and can never finish OK), and a
+        // non-terminal state with no outgoing transition is a dead
+        // end. Both are structural defects a graph check can see;
+        // whether the flow returns where the operator expects is
+        // intent, which no graph check can judge.
+        {
+          const terminals = cases.filter((kase: any) => kase?.terminal && isValidName(kase?.label)).map((kase: any) => kase.label);
+          if (terminals.length) {
+            const canFinish = new Set<string>(terminals);
+            let grew = true;
+            while (grew) {
+              grew = false;
+              for (const kase of cases) {
+                if (!isValidName(kase?.label) || canFinish.has(kase.label)) continue;
+                const nexts = [...(kase?.transitions ?? []).map((t: any) => t?.next), kase?.timeoutNext, kase?.errorNext];
+                if (nexts.some((n: any) => typeof n === 'string' && canFinish.has(n))) { canFinish.add(kase.label); grew = true; }
+              }
+            }
+            for (const [j, kase] of cases.entries()) {
+              if (isValidName(kase?.label) && !canFinish.has(kase.label)) {
+                c.warn(`${p}.cases[${j}]`, `状態「${kase.label}」からは終了状態へ到達できません（入るとOKで終われない袋小路です）`, 'no-path-to-terminal');
+              }
+            }
+          }
+          for (const [j, kase] of cases.entries()) {
+            const outgoing = [...(kase?.transitions ?? []), kase?.timeoutNext, kase?.errorNext].filter(Boolean);
+            if (isValidName(kase?.label) && !kase?.terminal && outgoing.length === 0) {
+              c.warn(`${p}.cases[${j}]`, `状態「${kase.label}」は終了状態ではなく、遷移先もありません（行き止まりです）`, 'dead-end-state');
+            }
+          }
+        }
         // Reachability from the initial state via declared transitions
         // (button goto is a UI affordance and deliberately excluded:
         // a state only reachable by hand is still a design smell).

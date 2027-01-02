@@ -4032,6 +4032,17 @@ test('state-machine validation: variable, destinations, duplicates, reachability
   const v2=validateJob(ok,{system:smSystem(),jobs:[ok]});
   assert.deepEqual(v2.errors,[],JSON.stringify(v2.errors));
   assert.deepEqual(v2.warnings,[],JSON.stringify(v2.warnings));
+  // Trap: a reachable cycle that can never reach the terminal, and
+  // a dead-end state with no outgoing transition.
+  const trap=smJob([
+    {id:'c1',label:'工程1',guidance:'x',transitions:[{next:'工程2'}],units:[]},
+    {id:'c2',label:'工程2',guidance:'x',transitions:[{next:'工程1'}],units:[]},
+    {id:'c3',label:'行き止まり',guidance:'x',units:[]},
+    {id:'c4',label:'完了',terminal:true,units:[]},
+  ]);
+  const v3=validateJob(trap,{system:smSystem(),jobs:[trap]});
+  assert.ok(v3.warnings.some(w=>w.code==='no-path-to-terminal'),JSON.stringify(v3.warnings));
+  assert.ok(v3.warnings.some(w=>w.code==='dead-end-state'),JSON.stringify(v3.warnings));
 });
 
 test('aggregate: per-job OK rate, duration, per-state stay stats',()=>{
