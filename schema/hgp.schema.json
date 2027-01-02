@@ -917,6 +917,101 @@
       ]
     },
     {
+      "kind": "setup-confirm",
+      "label": "段取り確認",
+      "implemented": "js",
+      "note": "作業者選択と確認項目チェックを専用シートで表示し、全項目チェックで「確認完了」が押せる。「途中終了」はジョブをNG終了する。シミュレーションではシートを出さず、作業者は候補の先頭・全項目完了として扱う。",
+      "params": [
+        {
+          "key": "operators",
+          "label": "作業者候補（カンマ区切り・空で選択なし）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: 山田, 佐藤, 鈴木"
+        },
+        {
+          "key": "checks",
+          "label": "確認項目（カンマ区切り）",
+          "type": "string",
+          "effect": "control",
+          "default": "",
+          "description": "例: 治具セット済み, 初品確認済み"
+        },
+        {
+          "key": "message",
+          "label": "表示文",
+          "type": "string",
+          "effect": "control",
+          "default": "段取りを確認してください"
+        }
+      ],
+      "outputs": [
+        {
+          "key": "operator",
+          "label": "作業者",
+          "type": "string"
+        },
+        {
+          "key": "checksText",
+          "label": "完了項目（カンマ区切り）",
+          "type": "string"
+        },
+        {
+          "key": "allDone",
+          "label": "全項目完了",
+          "type": "boolean"
+        },
+        {
+          "key": "action",
+          "label": "操作",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "kind": "vibrate",
+      "label": "振動",
+      "implemented": "js",
+      "note": "画面を見ずに結果を確認するための振動。success=短く1回、error=長め2回、short=短く、long=長く。シミュレーションでは振動しない。",
+      "params": [
+        {
+          "key": "pattern",
+          "label": "パターン",
+          "type": "enum",
+          "options": [
+            "success",
+            "error",
+            "short",
+            "long"
+          ],
+          "effect": "control",
+          "default": "success"
+        },
+        {
+          "key": "repeat",
+          "label": "回数",
+          "type": "integer",
+          "effect": "control",
+          "min": 1,
+          "max": 10,
+          "default": 1
+        }
+      ],
+      "outputs": [
+        {
+          "key": "pattern",
+          "label": "パターン",
+          "type": "string"
+        },
+        {
+          "key": "repeat",
+          "label": "回数",
+          "type": "integer"
+        }
+      ]
+    },
+    {
       "kind": "arithmetic",
       "label": "四則演算",
       "implemented": "js",
@@ -3827,6 +3922,8 @@
             "break",
             "continue",
             "wait",
+            "setup-confirm",
+            "vibrate",
             "arithmetic",
             "job-call",
             "job-end",

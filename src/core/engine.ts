@@ -13,6 +13,8 @@ import { buildOverlay, overlayLimitsFromRunLog, withScalarSummaries } from './ov
 import { resolveByNameOrId } from './captureRefs';
 import { findUnitType } from './unitCatalog';
 import { effectiveWaitButtons, resolveWaitOutcome, type WaitHookResult } from './waitPrompt';
+import { parseSetupList, type SetupConfirmOutcome } from './setupConfirm';
+export type { SetupConfirmOutcome } from './setupConfirm';
 import { isDetectionRoiInspectionType, isRoiProducerUnit, regionsFromDetectionResult } from './detectionRegions';
 import { computeCropRects, type CropRectItem, type ImageSaveFormat, type ImageSaveMaskOutside, type ImageSaveTarget } from './imageSave';
 import { EntityTracker, type CrossLineMode, type TrackOutputMode } from './tracker';
@@ -33,6 +35,8 @@ export type StateGuidanceResult={action:'next'|'back'|'goto'|'end'|'timeout'; ne
 export interface EngineHooks{
  capture:(captureUnitId:string,unit?:FlowUnit,options?:{simulation?:boolean})=>Promise<FrameRef>;
  wait?:(unit:FlowUnit,signal:{cancelled:boolean})=>Promise<WaitHookResult>;
+ onSetupConfirm?:(unit:FlowUnit)=>Promise<SetupConfirmOutcome>;
+ onVibrate?:(pattern:string,repeat:number)=>void;
  onStateGuidance?:(info:StateGuidanceInfo)=>Promise<StateGuidanceResult>;
  communicate?:(unit:FlowUnit,ctx:RunContext)=>Promise<Record<string,Value>>;
  inspectNative?:(unit:FlowUnit,frame:FrameRef)=>Promise<Record<string,Value>|null>;
@@ -184,6 +188,28 @@ export class ExecutionEngine{
      if(outcome.abort)throw new EndSignal('NG');
     }
    }
+   else if(unit.kind==='setup-confirm'){
+    const operators=parseSetupList(unit.params?.operators);
+    const checks=parseSetupList(unit.params?.checks);
+    if(ctx.simulation){
+     outputs={operator:operators[0]??'',checksText:checks.join(','),allDone:true,action:'simulated'};
+    }else{
+     if(!this.hooks.onSetupConfirm)throw new Error('段取り確認シートを表示できません（onSetupConfirmフック未配線）');
+     const outcome=await this.hooks.onSetupConfirm(unit);
+     const checked=outcome.checked??[];
+     outputs={operator:outcome.operator??'',checksText:checked.join(','),allDone:checks.every(c=>checked.includes(c)),action:outcome.action};
+     if(outcome.action==='cancelled')throw new EndSignal('NG');
+    }
+   }
+   else if(unit.kind==='vibrate'){
+    const pattern=typeof unit.params?.pattern==='string'&&unit.params.pattern?unit.params.pattern:'success';
+    const repeat=Math.min(10,Math.max(1,Math.round(Number(unit.params?.repeat??1))||1));
+    if(!ctx.simulation){
+     if(!this.hooks.onVibrate)throw new Error('振動できません（onVibrateフック未配線）');
+     this.hooks.onVibrate(pattern,repeat);
+    }
+    outputs={pattern,repeat};
+   }
    else if(unit.kind==='job-call'){try{const r=await this.callSubJob(typeof unit.params?.jobName==='string'?unit.params.jobName:undefined,typeof unit.params?.jobId==='string'?unit.params.jobId:undefined,Number(unit.params?.maxDepth??10),ctx);outputs={judgement:r.judgement,...(r.judgementReasons?.length?{judgementReasons:r.judgementReasons as unknown as Value}:{})};judgement=r.judgement==='OK'?'OK':'NG'}catch(e){blockError=e instanceof Error?e.message:String(e);outputs={error:blockError,judgementReasons:[blockError] as unknown as Value};judgement='NG'}}
    else if(unit.kind==='job-end')throw new EndSignal((unit.params?.judgement as Judgement)??'OK');
    else if(unit.kind==='communication'||unit.kind==='plc'){
@@ -289,7 +315,7 @@ export class ExecutionEngine{
    // alone; opening the guidance sheet too would flash it and then
    // close it when the prompt opens. A state without guidance text
    // is transient (e.g. recording) and gets no sheet either.
-   const hasWait=(kase.units??[]).some(u=>u.kind==='wait');
+   const hasWait=(kase.units??[]).some(u=>u.kind==='wait'||u.kind==='setup-confirm');
    if(ctx.simulation||!this.hooks.onStateGuidance||hasWait||!kase.guidance){guidancePromise=null;return}
    try{
     guidancePromise=this.hooks.onStateGuidance({blockName:unit.name,state:kase.label,guidance:kase.guidance,states:cases.map(c=>c.label),elapsedMs:Date.now()-enteredAt,buttons:['次へ','戻る','終了']});

@@ -4135,3 +4135,48 @@ test('state-machine mermaid export',()=>{
   assert.match(text,/s0 --> s1: コード読取001\.count >= 1/);
   assert.match(text,/s1 --> \[\*\]/);
 });
+
+test('setup-confirm: simulation outputs, confirmed, cancelled ends NG',async()=>{
+  const mk=(hooks)=>{
+    const system=defSys();const job=defJob();
+    job.units=[{id:'u1',name:'段取り確認001',kind:'setup-confirm',params:{operators:'山田,佐藤',checks:'治具セット済み,初品確認済み',message:'確認'}}];
+    job.finalJudgementExpression='段取り確認001.allDone = true';
+    return {job,engine:new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')},...hooks})};
+  };
+  let called=0;
+  const sim=mk({onSetupConfirm:async()=>{called++;return{action:'confirmed',operator:'佐藤',checked:[]}}});
+  const r1=await sim.engine.run(sim.job.id,true);
+  assert.equal(called,0);
+  assert.equal(r1.judgement,'OK',JSON.stringify(r1.units));
+  assert.equal(r1.units[0].outputs.operator,'山田');
+  assert.equal(r1.units[0].outputs.checksText,'治具セット済み,初品確認済み');
+  assert.equal(r1.units[0].outputs.allDone,true);
+  assert.equal(r1.units[0].outputs.action,'simulated');
+  const real=mk({onSetupConfirm:async()=>({action:'confirmed',operator:'佐藤',checked:['治具セット済み','初品確認済み']})});
+  const r2=await real.engine.run(real.job.id,false);
+  assert.equal(r2.judgement,'OK',JSON.stringify(r2.units));
+  assert.equal(r2.units[0].outputs.operator,'佐藤');
+  assert.equal(r2.units[0].outputs.action,'confirmed');
+  const cancel=mk({onSetupConfirm:async()=>({action:'cancelled',operator:'',checked:[]})});
+  const r3=await cancel.engine.run(cancel.job.id,false);
+  assert.equal(r3.judgement,'NG');
+  const empty=defJob();
+  empty.units=[{id:'u1',name:'段取り確認001',kind:'setup-confirm',params:{operators:'',checks:'',message:'x'}}];
+  const v=validateJob(empty,{system:defSys(),jobs:[empty]});
+  assert.ok(v.warnings.some(w=>w.code==='empty-checks'),JSON.stringify(v.warnings));
+});
+
+test('vibrate: hook called with pattern/repeat, not in simulation',async()=>{
+  const system=defSys();const job=defJob();
+  job.units=[{id:'u1',name:'振動001',kind:'vibrate',params:{pattern:'error',repeat:2}}];
+  job.finalJudgementExpression='振動001.pattern = "error"';
+  const calls=[];
+  const engine=new ExecutionEngine(system,[job],{capture:async()=>{throw new Error('no capture')},onVibrate:(p,r)=>calls.push([p,r])});
+  const r1=await engine.run(job.id,true);
+  assert.deepEqual(calls,[]);
+  assert.equal(r1.units[0].outputs.pattern,'error');
+  assert.equal(r1.units[0].outputs.repeat,2);
+  const r2=await engine.run(job.id,false);
+  assert.equal(r2.judgement,'OK',JSON.stringify(r2.units));
+  assert.deepEqual(calls,[['error',2]]);
+});

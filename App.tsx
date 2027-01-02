@@ -1,5 +1,5 @@
 import React, { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Alert, FlatList, Image, Modal, Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, useWindowDimensions, Vibration, View } from 'react-native';
 import { AppButton as Button } from './src/ui/AppButton';
 import { CameraPanel, type CameraPanelHandle } from './src/platform/CameraPanel';
 import { breadcrumb, clearDebugLogs, getLoggerInfo, logDebug, readDebugLogText, readDebugLogRange, setDebugLogConfig } from './src/platform/logger';
@@ -32,6 +32,8 @@ import { StateMachineEditor } from './src/ui/StateMachineEditor';
 import { StateGuidanceSheet } from './src/ui/StateGuidanceSheet';
 import { summarizeRuns, type JobRunStats } from './src/core/aggregate';
 import { BottomPromptSheet } from './src/ui/BottomPromptSheet';
+import { SetupConfirmSheet } from './src/ui/SetupConfirmSheet';
+import { parseSetupList, type SetupConfirmOutcome } from './src/core/setupConfirm';
 import { effectiveWaitButtons, type WaitPromptOutcome } from './src/core/waitPrompt';
 import { ExpressionInput } from './src/ui/ExpressionInput';
 import { RoiEditor } from './src/ui/RoiEditor';
@@ -84,6 +86,8 @@ const unitTemplates: {label:string; make:()=>FlowUnit}[] = [
   {label:'状態遷移（作業支援）',make:()=>({id:uid('unit'),name:'状態遷移',kind:'state-machine',params:{stateVariable:'system.状態',initialState:'工程1',continuous:true,pollIntervalMs:500,maxTransitions:100,timeoutSeconds:0,maxDepth:10},cases:[{id:uid('case'),label:'工程1',guidance:'工程1の作業をしてください',transitions:[{next:'工程2'}],units:[]},{id:uid('case'),label:'工程2',guidance:'工程2の作業をしてください',transitions:[{next:'完了'}],units:[]},{id:uid('case'),label:'完了',guidance:'完了しました',terminal:true,units:[]}]})},
   {label:'繰り返し',make:()=>({id:uid('unit'),name:'繰り返し',kind:'repeat',params:{count:3,maxCount:100,timeoutSeconds:60},body:[]})},
   {label:'手動待機',make:()=>({id:uid('unit'),name:'手動待機',kind:'wait',params:{message:'ステップ2',timeoutSeconds:0,timeoutAction:'ng-next'}})},
+  {label:'段取り確認',make:()=>({id:uid('unit'),name:'段取り確認',kind:'setup-confirm',params:{operators:'',checks:'治具セット済み,初品確認済み',message:'段取りを確認してください'}})},
+  {label:'振動',make:()=>({id:uid('unit'),name:'振動',kind:'vibrate',params:{pattern:'success',repeat:1}})},
   {label:'四則演算',make:()=>({id:uid('unit'),name:'四則演算',kind:'arithmetic',params:{expression:'job.NG数 = job.NG数 + 1'}})},
   {label:'通信',make:()=>({id:uid('unit'),name:'通信',kind:'communication',params:{protocol:'http',url:'http://127.0.0.1/',payload:'{}'}})},
   {label:'PLC',make:()=>({id:uid('unit'),name:'PLC',kind:'plc',params:{series:'Q',frame:'3E-binary',host:'192.168.0.10',port:5000,device:'D',address:100,operation:'read',pollIntervalMs:100,edge:'rising',handshake:false}})},
@@ -100,7 +104,7 @@ class ErrorBoundary extends Component<{children:ReactNode},{error:Error|null}>{
   componentDidCatch(error:Error){logDebug('error','boot','react_render_error',{error})}
   render(){if(this.state.error)return <View style={styles.root}><View style={styles.body}><Text style={styles.section}>画面エラー</Text><Text selectable>{this.state.error.message}</Text><Text>詳細はログに記録しました。再起動後、ログタブで確認・共有できます。</Text></View></View>;return this.props.children}
 }
-const JS_BUILD='2026-12-23.68';
+const JS_BUILD='2026-12-23.69';
 function updateInfo(){try{const U=require('expo-updates');return `更新ID: ${U.updateId??'埋め込み'} / チャンネル: ${U.channel??'-'} / 作成: ${U.createdAt?new Date(U.createdAt).toLocaleString():'-'}`}catch{return '更新情報なし'}}
 export default function App(){return <ErrorBoundary><AppInner/></ErrorBoundary>}
 function AppInner(){
@@ -189,6 +193,37 @@ function AppInner(){
     showCancel:unit.params?.showCancel!==false,
     timeoutSeconds:Number(unit.params?.timeoutSeconds??0),
   });
+  type SetupState={title:string;message:string;operators:string[];checks:string[];resolve:(v:SetupConfirmOutcome)=>void};
+  const [setupState,setSetupState]=useState<SetupState|null>(null);
+  const setupRef=useRef<SetupState|null>(null);
+  const settleSetup=(outcome:SetupConfirmOutcome)=>{
+    const cur=setupRef.current;
+    setupRef.current=null;
+    setSetupState(null);
+    cur?.resolve(outcome);
+  };
+  const openSetupConfirm=(unit:FlowUnit):Promise<SetupConfirmOutcome>=>new Promise(resolve=>{
+    if(setupRef.current)settleSetup({action:'cancelled',operator:'',checked:[]});
+    if(guidanceRef.current)settleGuidance({action:'timeout'});
+    const next:SetupState={
+      title:unit.name,
+      message:String(unit.params?.message??'段取りを確認してください'),
+      operators:parseSetupList(unit.params?.operators),
+      checks:parseSetupList(unit.params?.checks),
+      resolve,
+    };
+    setupRef.current=next;
+    setSetupState(next);
+  });
+  // Vibration patterns (React Native core API, no native module):
+  // success/short = one short buzz, error = two long buzzes,
+  // long = one long buzz. Pattern arrays are [wait, vibrate, ...] ms.
+  const vibratePattern=(pattern:string,repeat:number)=>{
+    const base=pattern==='error'?[0,400,150,400]:pattern==='long'?[0,600]:pattern==='short'?[0,80]:[0,150];
+    const seq:number[]=[];
+    for(let i=0;i<repeat;i++){if(i>0)seq.push(250);seq.push(...base.slice(1))}
+    Vibration.vibrate([0,...seq]);
+  };
   // State-machine guidance sheet (work support): one pending promise
   // per state entry; a new state replaces the sheet and resolves the
   // old promise as 'timeout' (no button), matching the engine hook
@@ -722,6 +757,8 @@ function AppInner(){
   const engine=useMemo(()=>new ExecutionEngine(system,jobs,{
     capture:(id,unit,opts)=>captureRef.current(id,unit,opts),
     wait:(unit)=>openWaitPrompt(unit),
+    onSetupConfirm:(unit)=>openSetupConfirm(unit),
+    onVibrate:(pattern,repeat)=>vibratePattern(pattern,repeat),
     onStateGuidance:(info)=>openStateGuidance(info),
     communicate:(unit)=>communicate(unit),
     inspectNative,
@@ -973,6 +1010,8 @@ function AppInner(){
                   return captureRef.current(captureUnitId,unit,{simulation:Boolean(req.simulation)});
                 },
                 wait:(unit)=>openWaitPrompt(unit),
+                onSetupConfirm:(unit)=>openSetupConfirm(unit),
+                onVibrate:(pattern,repeat)=>vibratePattern(pattern,repeat),
                 onStateGuidance:(info)=>openStateGuidance(info),
                 communicate:(unit)=>communicate(unit),
                 inspectNative,
@@ -1668,6 +1707,15 @@ function AppInner(){
       landscape={landscape}
       onPressButton={(button,buttonIndex)=>settlePrompt({action:'pressed',button,buttonIndex})}
       onCancel={()=>settlePrompt({action:'cancelled',button:'途中終了',buttonIndex:-1})}
+    />
+    <SetupConfirmSheet
+      visible={Boolean(setupState)}
+      title={setupState?.title??''}
+      message={setupState?.message??''}
+      operators={setupState?.operators??[]}
+      checks={setupState?.checks??[]}
+      landscape={landscape}
+      onDone={settleSetup}
     />
   </View>;
 }

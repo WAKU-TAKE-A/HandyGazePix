@@ -585,6 +585,10 @@ export function validateJob(job: any, ctx: ValidationContext = {}): ValidationRe
           if (executed) c.error(p, 'ジョブ呼出にはparams.jobNameが必要です');
         } else if (executed) checkJobTarget(p, targetName, targetId);
       }
+      if (unit.kind === 'setup-confirm') {
+        const checks = typeof unit.params?.checks === 'string' ? unit.params.checks.split(/[,、\r\n]+/).map((x: string) => x.trim()).filter(Boolean) : [];
+        if (!checks.length) c.warn(`${p}.params.checks`, '段取り確認の確認項目（checks）が空です。作業者選択だけの確認になります', 'empty-checks');
+      }
       if (unit.kind === 'arithmetic') {
         checkStringField(c, `${p}.params.expression`, unit.params?.expression, 'params.expression');
         const lines = (typeof unit.params?.expression === 'string' ? unit.params.expression : '').split('\n').filter((l: string) => l.trim());

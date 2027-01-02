@@ -389,6 +389,25 @@ export const UNIT_KINDS: UnitTypeDef[] = [
     outputs: [out('action', '操作', 'string'), out('button', '押下ボタン', 'string'), out('buttonIndex', 'ボタン番号', 'integer'), out('reason', '理由', 'string')],
   },
   {
+    kind: 'setup-confirm', label: '段取り確認', implemented: 'js',
+    note: '作業者選択と確認項目チェックを専用シートで表示し、全項目チェックで「確認完了」が押せる。「途中終了」はジョブをNG終了する。シミュレーションではシートを出さず、作業者は候補の先頭・全項目完了として扱う。',
+    params: [
+      str('operators', '作業者候補（カンマ区切り・空で選択なし）', { default: '', effect: 'control', description: '例: 山田, 佐藤, 鈴木' }),
+      str('checks', '確認項目（カンマ区切り）', { default: '', effect: 'control', description: '例: 治具セット済み, 初品確認済み' }),
+      str('message', '表示文', { default: '段取りを確認してください', effect: 'control' }),
+    ],
+    outputs: [out('operator', '作業者', 'string'), out('checksText', '完了項目（カンマ区切り）', 'string'), out('allDone', '全項目完了', 'boolean'), out('action', '操作', 'string')],
+  },
+  {
+    kind: 'vibrate', label: '振動', implemented: 'js',
+    note: '画面を見ずに結果を確認するための振動。success=短く1回、error=長め2回、short=短く、long=長く。シミュレーションでは振動しない。',
+    params: [
+      en('pattern', 'パターン', ['success', 'error', 'short', 'long'], { default: 'success', effect: 'control' }),
+      int('repeat', '回数', { min: 1, max: 10, default: 1, effect: 'control' }),
+    ],
+    outputs: [out('pattern', 'パターン', 'string'), out('repeat', '回数', 'integer')],
+  },
+  {
     kind: 'arithmetic', label: '四則演算', implemented: 'js',
     params: [str('expression', '代入式（複数行可）', { default: '', effect: 'control', description: '例: job.NG数 = job.NG数 + 1' })],
     outputs: [],
